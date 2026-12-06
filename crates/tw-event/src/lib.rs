@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::net::IpAddr;
 
 mod time;
@@ -184,6 +185,12 @@ pub struct Event {
     pub fingerprints: Vec<Fingerprint>,
     /// TLS ServerHello fields, when the source logged any.
     pub server_hello: Option<ServerHello>,
+    /// Optional fields that no detection requires, kept by name as the
+    /// source wrote them: the FoxIO-licensed JA4+ values (`ja4s`, `ja4h`,
+    /// `ja4l`, `ja4t`, ...) that appear in Zeek logs only when an operator
+    /// installs FoxIO's Zeek package themselves. hushwatch ships no JA4+
+    /// code and computes none of these (see `docs/landscape.md`).
+    pub optional_fields: BTreeMap<String, String>,
     /// One line for a human: rule description, signature, query.
     pub summary: Option<String>,
     /// The original record.
@@ -205,6 +212,7 @@ impl Event {
             domains: Vec::new(),
             fingerprints: Vec::new(),
             server_hello: None,
+            optional_fields: BTreeMap::new(),
             summary: None,
             raw,
         }
