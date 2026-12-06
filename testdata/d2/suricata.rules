@@ -1,0 +1,2 @@
+# hushwatch D2 test rule (our own, sid in the local range).
+alert http any any -> any any (msg:"hushwatch test: canary URI"; http.uri; content:"/canary-token"; sid:9000001; rev:1;)

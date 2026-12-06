@@ -1,0 +1,3 @@
+# Test data must stay byte-exact (generated files are compared with the
+# generator output; Zeek and Suricata outputs are evidence).
+testdata/** -text

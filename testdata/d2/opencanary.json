@@ -1,0 +1,1 @@
+{"dst_host":"198.51.100.200","dst_port":80,"local_time":"2026-12-01 10:00:07.004000","local_time_adjusted":"2026-12-01 10:00:07.004000","logdata":{"HOSTNAME":"files.example.org","PATH":"/admin/login","SKIN":"nasLogin","USERAGENT":"hushwatch-testgen/0.1"},"logtype":3000,"node_id":"canary-test-01","src_host":"192.0.2.10","src_port":49160,"utc_time":"2026-12-01 10:00:07.004000"}

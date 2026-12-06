@@ -1,0 +1,1 @@
+{"ts":1796119204.003,"uid":"Chjp54321RBFAbzSac","id.orig_h":"192.0.2.10","id.orig_p":49154,"id.resp_h":"198.51.100.22","id.resp_p":22,"version":2,"auth_attempts":0,"client":"SSH-2.0-TestClient_1.0","server":"SSH-2.0-TestServer_1.0","cipher_alg":"aes128-ctr","mac_alg":"hmac-sha2-256","compression_alg":"none","kex_alg":"curve25519-sha256","host_key_alg":"ssh-ed25519"}
