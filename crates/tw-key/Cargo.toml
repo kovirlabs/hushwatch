@@ -1,0 +1,20 @@
+[package]
+name = "tw-key"
+description = "Join keys: Community ID v1, fingerprints taken from sources, entity IDs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tw-event.workspace = true
+sha1.workspace = true
+base64.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
