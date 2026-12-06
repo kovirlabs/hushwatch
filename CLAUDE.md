@@ -184,10 +184,14 @@ publication is an open question.
 
 ## Git
 
-- No remote yet; local only. Never push, never add a remote.
-- `main` is Evan's. Work on `d<n>-<short-topic>` (or `s<n>-...` for the
-  signal milestones). Agents never merge into `main`, tag or publish;
-  Evan merges.
+- Remote: `kovirlabs/hushwatch` on GitHub, **public** (added by Evan
+  2026-12-06). Everything pushed is public: the data rule above applies to
+  every commit.
+- **Agents push their own branches and open pull requests without
+  asking.** Never push to `main`. Work on `d<n>-<short-topic>` (or
+  `s<n>-...` for the signal milestones).
+- **Agents merge a pull request only when Evan asks for that merge.** They
+  never tag or publish.
 - Small commits, one logical change each. Run fmt, clippy and tests
   before each commit. Commit messages end with:
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
@@ -272,7 +276,7 @@ D7 and S7 after D10. Changes from the spec:
 
 ## Open decisions (TBD)
 
-- GitHub owner and remote (`kovirlabs/hushwatch`?).
+- ~~GitHub owner and remote~~: decided 2026-12-06: `kovirlabs/hushwatch`, public.
 - Crate prefix: keep `tw-*` or rename to `hw-*` before publication.
 - UniFi legacy (undocumented) API for client block and VLAN move.
 - ~~Number of spare NICs on the R440~~: decided 2026-12-06: embedded
