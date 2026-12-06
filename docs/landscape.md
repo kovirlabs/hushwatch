@@ -168,6 +168,46 @@ choice. Consequences:
 4. **JARM** (row above) is recorded as the stronger server fingerprint;
    only feed values are used.
 
+### JA4+ licence terms and the arm's-length option (documentation only)
+
+Read on 2026-12-06 from FoxIO's `License FAQ.md` in `FoxIO-LLC/ja4`
+(last changed 2026-07-21; the FAQ says it is not legal advice):
+
+- **JA4 (TLS client)** is BSD-3-Clause; FoxIO "does not have patent
+  claims and is not planning to pursue patent coverage" for it.
+- **JA4S, JA4L, JA4LS, JA4H, JA4X, JA4SSH, JA4T, JA4TS, JA4TScan,
+  JA4Scan, JA4D, JA4D6 and all future additions** are under FoxIO
+  License 1.1: free for academic and **internal business use** (a company
+  securing itself); **selling it, or using it to provide value to paying
+  customers even without exposing the fingerprints, needs a FoxIO OEM
+  licence** ("indirectly monetizing").
+- "All JA4+ methods **and associated detection logic** are patent
+  pending."
+- **GPL combination:** a GPL program and JA4+ may be distributed together
+  only if they communicate "at arm's length" (sockets, pipes, an API,
+  shell commands; not linking or shared memory). JA4+ provided as a
+  plugin **distributed separately** is permitted, and an end user may
+  combine the two themselves; Arkime's optional JA4+ plugin is FoxIO's
+  example.
+
+**What hushwatch does (option recorded for Evan; none of the optional
+part is implemented):** hushwatch ships **no JA4+ code** and computes
+none of the FoxIO-licensed methods. If an operator installs FoxIO's Zeek
+`ja4` package themselves, `tw-ingest` reads the extra fields it writes
+(`ssl.log` `ja4s`, `ja4s_r`; `http.log` `ja4h`; `conn.log` `ja4l`,
+`ja4t`, `ja4ts`; field names read from the package's scripts) into
+`Event::optional_fields` when present. They are optional extras: **no
+detection requires them**, and they never become entities. `ssl.log`
+`ja4` from that package is the BSD-3 client method and is read as JA4.
+The default set stays JA4, (JA4, JA3S) pairs, HASSH/HASSHServer and
+certificate hashes.
+
+Open for Evan: whether hushwatch will ever be sold or run as a paid
+service (then any deployment using the FoxIO plugin needs a FoxIO OEM
+licence). For counsel: what "associated detection logic is patent
+pending" covers, i.e. whether detections that merely consume JA4+ values
+(or resemble them) could be affected.
+
 Patent and licence doubts recorded for Evan: JA3/JA3S/HASSH carry no
 patent statement in their repositories (absence is not a guarantee;
 unverified); the p0f licence needs confirming from the author's site;
