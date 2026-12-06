@@ -43,12 +43,12 @@ added. These are planning estimates, not measurements.
 
 On `1u` hushwatch runs as Proxmox VMs or containers with a **64 to 96 GB
 budget**. The spec's table (20 to 24 cores, 48 to 64 GB) fits inside it:
-full service set, stock Wazuh indexer until `tidx` (D9) replaces it.
+full service set, stock Wazuh indexer until `hushwatch-index` (D9) replaces it.
 Documented recommended figures alone: indexer 16 GB (4.14) or 32 GB (5.0),
 manager 4 GB, dashboard 8 GB, Zabbix Small 8 GiB = 36 to 52 GB before Zeek,
-Suricata, tidewatch, the Proxmox host and headroom. With Wazuh 4.14 the
+Suricata, hushwatch-engine, the Proxmox host and headroom. With Wazuh 4.14 the
 64 GB base is enough by documentation; **if Wazuh 5.0's 32 GB indexer
-recommendation applies, plan on the 96 GB ceiling** until tidx removes the
+recommendation applies, plan on the 96 GB ceiling** until hushwatch-index removes the
 Java indexer. Storage: Wazuh's own estimate is 1.5 to 7.4 GB per
 monitored device for 90 days of alerts; 1.5 TB NVMe covers the spec's
 "2 TB for 30 to 90 days" claim only in part, so the extra 2 TB on the host
@@ -60,9 +60,9 @@ figure it cites is from the 5.0 page.
 
 Full service set fits only with the documented minimums: indexer 4 +
 manager 2 + dashboard 4 + Zabbix Small 8 + CrowdSec 0.1 = **about 18 GB**
-before Zeek, Suricata (not documented), tidewatch (not measured) and the
+before Zeek, Suricata (not documented), hushwatch-engine (not measured) and the
 OS. Planning estimate: **32 GB for the full set with the stock indexer; 16
-GB only with a reduced set** (no Zabbix server, or `tidx` in place of the
+GB only with a reduced set** (no Zabbix server, or `hushwatch-index` in place of the
 indexer and dashboard). Zeek + Suricata at 1 Gbps want about 10 workers by
 the Security Onion rule of thumb, more cores than most mini PCs have; at
 home link rates (a few hundred Mbps) the same rule gives 1 to 2 workers
@@ -72,25 +72,25 @@ each.
 
 **The full stock set does not fit.** Documented minimums alone (indexer 4,
 manager 2, dashboard 4, Zabbix Small 8, CrowdSec 0.1) sum to about 18 GB,
-more than the Pi's 16 GB, before Zeek, Suricata, tidewatch and the OS. The
+more than the Pi's 16 GB, before Zeek, Suricata, hushwatch-engine and the OS. The
 documented recommended indexer alone is 16 GB (4.14) or 32 GB (5.0).
 
 What does not fit on `pi`, and what that implies:
 
 | Does not fit | Why (documented) | Implication |
 | --- | --- | --- |
-| Wazuh indexer (Java) at its recommended size | 16 GB (4.14) / 32 GB (5.0) recommended; heap half of RAM | **`tidx` (D9) is the `pi` profile's store.** It moves up in priority if `pi` is the first target. Until then, `pi` runs without the indexer and dashboard: tidewatch keeps its own short window, and alerts are forwarded to a store elsewhere or read through the console. Wazuh's all-in-one at 8 GiB (1 to 25 agents) is the only documented Wazuh layout that fits, and it leaves about 8 GB for everything else |
-| Wazuh dashboard | 4 GB minimum, 8 GB recommended | Replaced on `pi` by the hushwatch console (D10), which talks to tidewatch, not to an indexer |
-| Zabbix server + database | Small profile 8 GiB | Not on `pi`. Sensor health comes from tidewatch's absence detection (S2) and a Zabbix agent reporting to a Zabbix server elsewhere, if one exists |
+| Wazuh indexer (Java) at its recommended size | 16 GB (4.14) / 32 GB (5.0) recommended; heap half of RAM | **`hushwatch-index` (D9) is the `pi` profile's store.** It moves up in priority if `pi` is the first target. Until then, `pi` runs without the indexer and dashboard: hushwatch-engine keeps its own short window, and alerts are forwarded to a store elsewhere or read through the console. Wazuh's all-in-one at 8 GiB (1 to 25 agents) is the only documented Wazuh layout that fits, and it leaves about 8 GB for everything else |
+| Wazuh dashboard | 4 GB minimum, 8 GB recommended | Replaced on `pi` by the hushwatch console (D10), which talks to hushwatch-engine, not to an indexer |
+| Zabbix server + database | Small profile 8 GiB | Not on `pi`. Sensor health comes from hushwatch-engine's absence detection (S2) and a Zabbix agent reporting to a Zabbix server elsewhere, if one exists |
 | Velociraptor server | 8 GB VM in its example | Not on `pi`; optional elsewhere |
 | Zeek + Suricata at 1 Gbps | 200 Mbps per worker (Security Onion rule); the Pi has 4 cores | `pi` is for home link rates. Line-rate IDS at 1 Gbps on a Pi is unproven; a third-party Pi 5 Suricata figure (about 150 Mbps, vendor blog) is not evidence. D1/D3 measure it on the Pi |
 | A second NIC for the mirror port | One onboard Gigabit port; the single PCIe lane carries the NVMe | The mirror port needs a USB 3.0 Gigabit adapter, or the Pi sees only its own traffic. To be tested |
 
 **Reduced `pi` service set (proposed, Evan decides):** Zeek (1 worker),
 Suricata (1 to 2 workers), Wazuh manager (no indexer), CrowdSec,
-OpenCanary, tidewatch, tw-respond, and tidx once D9 exists. Documented
+OpenCanary, hushwatch-engine, tw-respond, and hushwatch-index once D9 exists. Documented
 minimums for the stock parts: manager 2 GB + CrowdSec 0.1 GB; Zeek,
-Suricata, OpenCanary not documented; tidewatch and tidx not measured.
+Suricata, OpenCanary not documented; hushwatch-engine and hushwatch-index not measured.
 
 Other `pi` risks from documentation: the Pi 5 boots a 16K-page kernel by
 default, and no Wazuh or OpenSearch document covers 16K pages (a

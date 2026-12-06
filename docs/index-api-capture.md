@@ -1,4 +1,4 @@
-# OpenSearch calls tidx must answer (D0 capture)
+# OpenSearch calls hushwatch-index must answer (D0 capture)
 
 Captured 2026-12-06 against a **separate throwaway lab** Wazuh 4.14.10
 stack (compose project `hushwatch-lab-capture`, its own network, only the
@@ -50,7 +50,7 @@ lab was removed after the capture (`docker compose down -v`).
   (`PUT /_ingest/pipeline/filebeat-7.10.2-wazuh-alerts-pipeline`) moves
   them to `wazuh-alerts-4.x-<date>`. Processor types in that pipeline (read
   from the lab indexer): `json`, `date`, `date_index_name`, `geoip`,
-  `remove`, `set`. **tidx must either run this pipeline (at least
+  `remove`, `set`. **hushwatch-index must either run this pipeline (at least
   `date_index_name`, `date`, `json`, `set`, `remove`; `geoip` needs a GeoIP
   database) or recognise it.** Filebeat also calls `GET /`,
   `GET /_cat/templates/wazuh`, `PUT /_template/wazuh` (legacy template).
@@ -80,7 +80,7 @@ lab was removed after the capture (`docker compose down -v`).
   `match_phrase`, `match_all` (see the table for each
   index pattern); aggregations `date_histogram`, `terms`, `filter`,
   `filters`, `max`, `geohash_grid`, `geo_centroid`. These are the minimum
-  tidx's query translation must cover for the pages visited.
+  hushwatch-index's query translation must cover for the pages visited.
 
 ## Gaps (not captured; to do before or in D9)
 

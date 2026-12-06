@@ -46,9 +46,9 @@ Every tool below is open source and already exists, except the three Rust parts 
 | Deception | OpenCanary, canary tokens (fake credentials, shares, DNS names) | Near-zero false-alarm tripwires that autonomous agents tend to touch | High-confidence alerts |
 | Health | Zabbix | Resource and service metrics; sensor-down alarms | Metrics and triggers |
 | Rules | Sigma rule library, Suricata rule sets | Portable detection rules | Rule hits |
-| Storage and search | **tidx** (new, Rust on Tantivy) | One-process store on embedded Tantivy with the OpenSearch-compatible API Wazuh needs; no Java | Searchable events |
-| Correlation | **tidewatch** (new, Rust) | Joins, scores and links events; owns the graph and vector stores | Detections with evidence |
-| Response | **tidewatch-respond** (new, Rust) | Runs fixed playbooks through the firewall API and CrowdSec | Logged, expiring actions |
+| Storage and search | **hushwatch-index** (new, Rust on Tantivy) | One-process store on embedded Tantivy with the OpenSearch-compatible API Wazuh needs; no Java | Searchable events |
+| Correlation | **hushwatch-engine** (new, Rust) | Joins, scores and links events; owns the graph and vector stores | Detections with evidence |
+| Response | **hushwatch-engine-respond** (new, Rust) | Runs fixed playbooks through the firewall API and CrowdSec | Logged, expiring actions |
 | Enforcement | Firewall (pfSense or OPNsense), CrowdSec bouncer, pfBlockerNG | Blocks addresses, domains and flows; expires decisions | Firewall rules and DNS blocks |
 | Forensics | Velociraptor | Pulls evidence from a host on demand | Collections |
 | Triage | Local or cloud LLM, read-only | Writes the incident summary and timeline for a human | Text in the alert |
@@ -67,20 +67,20 @@ The stack recreates every Security Onion function with parts that build for both
 | File analysis | Strelka with YARA | YARA-X, ClamAV | Rust, C |
 | Host visibility | Elastic Agent | Wazuh agent, osquery | C, C++ |
 | Ingest and parsing | Logstash (Java) | `tw-ingest` | Rust |
-| Storage and search | Elasticsearch (Java) | `tidx on embedded Tantivy; Quickwit optional for archives` | Rust |
+| Storage and search | Elasticsearch (Java) | `hushwatch-index on embedded Tantivy; Quickwit optional for archives` | Rust |
 | Detection rules | Sigma, YARA, Suricata | `tw-rules` with Sigma | Rust |
-| Correlation and alerting | ElastAlert, detections | `tidewatch` | Rust |
-| Hunting, cases, approvals | SOC web app, Kibana | `tw-console`: Tauri app over the tidewatch API | Rust and web front end |
+| Correlation and alerting | ElastAlert, detections | `hushwatch-engine` | Rust |
+| Hunting, cases, approvals | SOC web app, Kibana | `tw-console`: Tauri app over the hushwatch-engine API | Rust and web front end |
 | Health monitoring | InfluxDB, Telegraf, Grafana | Zabbix | C |
 | Honeypots | OpenCanary | OpenCanary, canary tokens | Python |
 | Forensics | Elastic Defend, osquery | Velociraptor | Go |
 | Deployment | Salt, x86 container images | Multi-arch container images |  |
 
-Avoid anything that brings Java back: the stock Wazuh indexer once `tidx` is ready, Logstash, Graylog, TheHive and Cortex.
+Avoid anything that brings Java back: the stock Wazuh indexer once `hushwatch-index` is ready, Logstash, Graylog, TheHive and Cortex.
 
-**Tantivy, not Quickwit, as the storage base.** This follows the earlier tidx design. `tidx` embeds Tantivy, the Rust search library Quickwit itself is built on, and skips Quickwit's distributed layer. Three reasons: one process keeps the RAM target low on a single node; the Wazuh dashboard's saved objects and its vulnerability-state indices need documents updated in place by ID, which Quickwit's append-only design handles poorly; and Tantivy's aggregation module already accepts most Elasticsearch-style aggregation JSON. Quickwit stays an option later as a second backend for cheap long-term archives.
+**Tantivy, not Quickwit, as the storage base.** This follows the earlier hushwatch-index design. `hushwatch-index` embeds Tantivy, the Rust search library Quickwit itself is built on, and skips Quickwit's distributed layer. Three reasons: one process keeps the RAM target low on a single node; the Wazuh dashboard's saved objects and its vulnerability-state indices need documents updated in place by ID, which Quickwit's append-only design handles poorly; and Tantivy's aggregation module already accepts most Elasticsearch-style aggregation JSON. Quickwit stays an option later as a second backend for cheap long-term archives.
 
-**Tauri for the console.** `tw-console` is a Tauri app: a Rust back end with a web front end, built for Windows, macOS and Linux on both architectures. It replaces separate Python tools such as DFIR-IRIS for cases, and gives one place for alerts, hunting, case notes and tier-2 and tier-3 approvals. A Tauri app is a desktop program, not a web server, so the same front end is also served read-only by the tidewatch API for viewing from a phone or another machine.
+**Tauri for the console.** `tw-console` is a Tauri app: a Rust back end with a web front end, built for Windows, macOS and Linux on both architectures. It replaces separate Python tools such as DFIR-IRIS for cases, and gives one place for alerts, hunting, case notes and tier-2 and tier-3 approvals. A Tauri app is a desktop program, not a web server, so the same front end is also served read-only by the hushwatch-engine API for viewing from a phone or another machine.
 
 Build rules for every repo:
 
@@ -135,13 +135,13 @@ Guardrails:
 
 ## Repos and crates
 
-Two repos of your own plus two you already planned for paralanes. `tidx` and `tidewatch` are working names from earlier notes and have not had a name check yet.
+Two repos of your own plus two you already planned for paralanes. `hushwatch-index` and `hushwatch-engine` are working names from earlier notes and have not had a name check yet.
 
 | Repo | Crate | Owns |
 | --- | --- | --- |
-| `tidx` | `tidx-server` | The subset of the OpenSearch API that Wazuh and its dashboard call, translated to Tantivy queries and aggregations |
-|  | `tidx-store` | Tantivy indexes: daily read-only indices plus a small writable class for dashboard objects and state data, with retention by age |
-| `tidewatch` | `tw-ingest` | Readers for Zeek JSON, Suricata EVE, Wazuh alerts, identity logs, canary hits; one normalised event type |
+| `hushwatch-index` | `hushwatch-index-server` | The subset of the OpenSearch API that Wazuh and its dashboard call, translated to Tantivy queries and aggregations |
+|  | `hushwatch-index-store` | Tantivy indexes: daily read-only indices plus a small writable class for dashboard objects and state data, with retention by age |
+| `hushwatch-engine` | `tw-ingest` | Readers for Zeek JSON, Suricata EVE, Wazuh alerts, identity logs, canary hits; one normalised event type |
 |  | `tw-key` | Community ID, JA4 and entity-ID extraction; the join keys |
 |  | `tw-window` | Sliding-window counters and per-entity baselines |
 |  | `tw-graph` | Entity graph, embedded; first-seen edge detection |
@@ -154,11 +154,11 @@ Two repos of your own plus two you already planned for paralanes. `tidx` and `ti
 
 Design rules carried over from paralanes:
 
-- The graph and vector stores are embedded in the `tidewatch` process at first. An external graph or vector database is added only if one process cannot hold the data, which on one 1U is unlikely for a home or small-office network.
-- Every stage of `tidewatch` runs on `stagelanes` with batched handoff; nothing in the hot path waits on the LLM, the disk or the network.
+- The graph and vector stores are embedded in the `hushwatch-engine` process at first. An external graph or vector database is added only if one process cannot hold the data, which on one 1U is unlikely for a home or small-office network.
+- Every stage of `hushwatch-engine` runs on `stagelanes` with batched handoff; nothing in the hot path waits on the LLM, the disk or the network.
 - `tw-respond` is a separate process with its own credentials, so a bug or compromise in ingest cannot act on the firewall directly.
 
-A third repo, `tw-console`, holds the Tauri app. Its front end talks only to the tidewatch HTTP API, so it never touches the stores or the firewall directly.
+A third repo, `tw-console`, holds the Tauri app. Its front end talks only to the hushwatch-engine HTTP API, so it never touches the stores or the firewall directly.
 
 ## Hosting
 
@@ -190,9 +190,9 @@ Yes, for a home or small-office network up to about 1 Gbps. Your Dell PowerEdge 
 | Zeek, 1 Gbps or less | 4 | 4 to 8 GB | Estimate; scale with measured traffic |
 | Suricata (if not on the firewall) | 2 to 4 | 2 to 4 GB | Estimate |
 | Wazuh manager | 2 to 4 | 4 GB | Wazuh suggests 2 GB and 2 cores minimum, 4 GB and 8 cores for up to 500 events per second ([Wazuh list](https://groups.google.com/g/wazuh/c/PgLojZcw-oo)) |
-| Index: Wazuh indexer, or tidx later | 4 | 16 GB | Wazuh recommends 32 GB and 8 cores for its Java indexer ([Wazuh](https://documentation.wazuh.com/5.0-rc/installation-guide/wazuh-indexer/index.html)); tidx aims to need far less |
+| Index: Wazuh indexer, or hushwatch-index later | 4 | 16 GB | Wazuh recommends 32 GB and 8 cores for its Java indexer ([Wazuh](https://documentation.wazuh.com/5.0-rc/installation-guide/wazuh-indexer/index.html)); hushwatch-index aims to need far less |
 | Zabbix server and database | 1 to 2 | 2 to 4 GB | Estimate |
-| tidewatch (ingest, windows, graph, vectors) | 4 | 8 to 16 GB | Estimate; to be measured |
+| hushwatch-engine (ingest, windows, graph, vectors) | 4 | 8 to 16 GB | Estimate; to be measured |
 | Velociraptor server, canaries, CrowdSec | 1 | 2 GB | Estimate |
 | Proxmox host and headroom | 2 | 8 GB |  |
 | **Total** | **20 to 24** | **48 to 64 GB** |  |
@@ -205,7 +205,7 @@ Storage: 2 TB of NVMe holds roughly 30 to 90 days of logs for a home network, de
 
 1. **Firewall** (OPNsense preferred): routing, Suricata inline, CrowdSec bouncer, DNS blocking, syslog export, and the API that `tw-respond` calls.
 2. **Switch** mirrors the LAN uplink to a spare NIC on the 1U.
-3. **1U under Proxmox**, one VM or container per service: Zeek, Wazuh manager, index (tidx when ready), Zabbix, tidewatch, tw-respond, Velociraptor, canaries.
+3. **1U under Proxmox**, one VM or container per service: Zeek, Wazuh manager, index (hushwatch-index when ready), Zabbix, hushwatch-engine, tw-respond, Velociraptor, canaries.
 4. **Triage LLM** on the Ryzen or Mac over the LAN, or a cloud API.
 
 This keeps the firewall simple enough to stay up when the 1U is down. If the 1U fails, the network still routes and Suricata still blocks; only correlation and automatic response stop.
@@ -216,7 +216,7 @@ The stack is useful from D1, before any Rust is written. Each later milestone ad
 
 | # | Milestone | Gate |
 | --- | --- | --- |
-| D0 | Name check for `tidx` and `tidewatch`; repos created; landscape check of existing open-source correlation engines; capture proxy run in front of a stock Wazuh indexer to record the API calls tidx must answer | Go or no-go written down per repo |
+| D0 | Name check for `hushwatch-index` and `hushwatch-engine`; repos created; landscape check of existing open-source correlation engines; capture proxy run in front of a stock Wazuh indexer to record the API calls hushwatch-index must answer | Go or no-go written down per repo |
 | D1 | Off-the-shelf baseline: firewall with Suricata and CrowdSec, Zeek on a mirror port, Wazuh with the stock indexer, Zabbix, canaries | Every source arrives on the 1U with Community ID; a canary touch raises an alert |
 | D2 | `tw-ingest` and `tw-key`: one normalised event stream with join keys | Zeek, Suricata and Wazuh events for the same flow join on Community ID in a test capture |
 | D3 | `tw-window` and detections 1 to 3 (canary, spraying, fast recon) in log-only mode | Replayed lab attacks are flagged; false-alarm count on two weeks of real traffic recorded |
@@ -225,7 +225,7 @@ The stack is useful from D1, before any Rust is written. Each later milestone ad
 | D6 | Beaconing by JA4 (detection 4) | A lab C2 beacon with rotating IPs is caught by fingerprint and timing |
 | D7 | `tw-vector` and detection 6, from your own red-team captures | A held-out lab session is matched to its labelled family |
 | D8 | `tw-triage` with a local or cloud LLM, text only | Summaries written; a prompt-injection test string in a log line changes nothing but the text |
-| D9 | `tidx` on embedded Tantivy replaces the Wazuh indexer | Wazuh dashboard works unchanged against tidx; RAM use recorded against the Java indexer |
+| D9 | `hushwatch-index` on embedded Tantivy replaces the Wazuh indexer | Wazuh dashboard works unchanged against hushwatch-index; RAM use recorded against the Java indexer |
 | D10 | tw-console in Tauri: alerts, hunting, cases, approvals | Runs on Windows, macOS and Linux on both architectures; a tier-2 approval made in the console is executed by tw-respond and logged |
 
 Milestones S1 to S6 from the [companion spec](SPEC-signal.md) run between D6 and D7; its late tier, S7 (user behaviour), comes after D10.
@@ -252,9 +252,9 @@ Risks:
 | Prompt injection through log content | LLM output misleads a human | LLM is text-only, evidence marked untrusted, summary always shown beside raw evidence |
 | Encrypted traffic | Zeek sees fingerprints and metadata only | Host telemetry and identity logs fill the gap |
 | One 1U is a single point of failure | Correlation and response stop | Firewall keeps routing and blocking on its own; Zabbix alerts when a sensor or service stops |
-| Scope creep across tidx, tidewatch and paralanes | Nothing ships | D1 delivers value with no new code; each Rust part replaces one stock part at a time |
+| Scope creep across hushwatch-index, hushwatch-engine and paralanes | Nothing ships | D1 delivers value with no new code; each Rust part replaces one stock part at a time |
 | Lab attack traffic leaks onto the real network | Self-inflicted incident | Isolated VLAN with no route out for replays |
-| Tantivy is maintained by the Quickwit team, now part of Datadog | Upstream slows or stops | Tantivy is open source and can be forked; tidx's API layer isolates the engine so it can be replaced |
+| Tantivy is maintained by the Quickwit team, now part of Datadog | Upstream slows or stops | Tantivy is open source and can be forked; hushwatch-index's API layer isolates the engine so it can be replaced |
 | Packages missing on ARM64 | Pi sensors lag the x86 release | Build from source in the image build; CI fails a release unless both architectures pass |
 
 ## Sources

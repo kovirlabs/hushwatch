@@ -7,7 +7,7 @@ read from LICENSE/COPYING files or registry metadata, not from memory.
 
 Companion D0 documents: `docs/budget.md` (per-profile resource budget),
 `docs/respond-survey.md` (UniFi Network API and CrowdSec for
-`tw-respond`), `docs/tidx-api-capture.md` (OpenSearch calls tidx must
+`tw-respond`), `docs/index-api-capture.md` (OpenSearch calls hushwatch-index must
 answer).
 
 ## Summary and decisions
@@ -33,7 +33,7 @@ the job exist and are reused rather than rebuilt (table below).
 | `tw-vector` | Go (D7), `hnsw_rs` (MIT/Apache) or `usearch` (Apache-2.0) | `instant-distance` is archived |
 | `tw-triage` | Go (D8) | No reuse needed |
 | `tw-respond` | **Go: CrowdSec first, then UniFi official API** | See `docs/respond-survey.md` |
-| `tidx` (D9) | **Go, build on Tantivy (MIT)** | Quickwit (now Apache-2.0) stays an option for archives; OpenSearch API surface measured in `docs/tidx-api-capture.md` |
+| `hushwatch-index` (D9) | **Go, build on Tantivy (MIT)** | Quickwit (now Apache-2.0) stays an option for archives; OpenSearch API surface measured in `docs/index-api-capture.md` |
 | Console (D10) | Go, Tauri (MIT/Apache) | — |
 | Security Onion | **No-go as code** (ELv2); ideas only | Licence; x86-64 only |
 
@@ -57,6 +57,10 @@ publication, `tidewatch` and `tidx` probably need new names; a
 `hushwatch-*` crate prefix would avoid all the conflicts found. (Open
 question for Evan.)
 
+**Decided (Evan, 2026-12-06):** `tidewatch` becomes `hushwatch-engine`
+and `tidx` becomes `hushwatch-index`. The table above keeps the old names
+as the record of the check.
+
 ## Existing projects and licences
 
 ### Correlation, hunting and NSM platforms
@@ -71,7 +75,7 @@ question for Evan.)
 | ElastAlert 2 | Apache-2.0 | Rule alerting over Elasticsearch/OpenSearch | Ideas only |
 | Wazuh 4.x correlation | GPL-2.0 (code, rules, decoders) | In-rule state: `frequency`/`timeframe`, `if_matched_sid`/`if_matched_group`, `same_*`/`different_*`; keyed by rule, not flow; no cross-source join or graph | Separate process; rulelanes reproduces it |
 | Wazuh 5.0 | v5.0.0-rc3 (2026-12-04), **not GA**; engine `src/engine/` AGPL-3.0-or-later, shared modules GPL-2.0-only OR AGPL-3.0-or-later, the rest GPL-2.0 | New engine, Sigma-based rules on the indexer | Separate process; watch |
-| Wazuh indexer / dashboard 4.14.11 | Apache-2.0 (OpenSearch forks) | Store and UI that tidx and the console replace | Separate process until D9/D10 |
+| Wazuh indexer / dashboard 4.14.11 | Apache-2.0 (OpenSearch forks) | Store and UI that hushwatch-index and the console replace | Separate process until D9/D10 |
 
 ### Beaconing
 
@@ -248,7 +252,7 @@ read-only here.
 | Stage pipeline | stagelanes | 0.1.0 | Uses it from D3 |
 | FFT, histogram distance | bytelanes | CPU reference + wgpu | Uses it from S1 |
 | Join keys, normalised event, Zeek/Suricata/Wazuh/canary readers | — | — | **D2 (this repo)** |
-| Windows, graph, vectors, triage, respond, tidx, console | — | — | D3 to D10 |
+| Windows, graph, vectors, triage, respond, hushwatch-index, console | — | — | D3 to D10 |
 
 Duplication to avoid: hushwatch does not decode Wazuh XML, does not
 collect NetFlow, and does not write a Sigma engine. Detection 3 on flows

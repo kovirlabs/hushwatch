@@ -11,7 +11,7 @@ Four ideas carry it:
 3. **Listen for absence and echoes**: expected signals that stop, and devices that absorb or reflect ambient traffic differently.
 4. **Make normal devices hard to impersonate** with heartbeats on a secret hopping schedule, so a cloned or replayed device sticks out by its timing.
 
-All of it runs inside `tidewatch` as extra stages and uses the same signal operations planned for `diagsteno`.
+All of it runs inside `hushwatch-engine` as extra stages and uses the same signal operations planned for `diagsteno`.
 
 ## Events as signals
 
@@ -107,7 +107,7 @@ Design:
 2. **Schedule.** Beat n is due a base interval after the last accepted beat, shifted by a jitter derived from the key and the counter: an HMAC of n mapped into a range such as ±25 seconds around a 60-second base. This is the same idea as counter-based one-time passwords (HOTP), applied to timing.
 3. **Optional hopping.** The same HMAC can also choose the destination port or collector from a small set, so the path hops as well as the timing.
 4. **Payload.** Device ID, counter, a short status, and an HMAC over all of them. The HMAC authenticates; the timing is a second, independent check.
-5. **Verifier.** `tidewatch` holds the keys, computes each window with a tolerance for network delay, and anchors to the previous accepted beat rather than the wall clock, so clock drift does not cause false alarms.
+5. **Verifier.** `hushwatch-engine` holds the keys, computes each window with a tolerance for network delay, and anchors to the previous accepted beat rather than the wall clock, so clock drift does not cause false alarms.
 
 | Observed | Likely meaning |
 | --- | --- |
@@ -127,7 +127,7 @@ The sender is a small Rust agent, `tw-beat`, built for x86-64 and ARM64 on Linux
 
 Beacon detection and bearing-fault detection are the same problem: a faint periodic event under broadband noise. So these detectors and `diagsteno` share one set of operations in `bytelanes`, each with a CPU reference and a GPU path for large batches.
 
-| Operation | Used by tidewatch for | Used by diagsteno for |
+| Operation | Used by hushwatch-engine for | Used by diagsteno for |
 | --- | --- | --- |
 | FFT and short-time FFT | Spectrogram of binned counts | Vibration spectra, waterfall plots |
 | Lomb-Scargle periodogram | Rhythm in irregular event times | Irregularly sampled sensor data |
@@ -138,7 +138,7 @@ Beacon detection and bearing-fault detection are the same problem: a faint perio
 | CUSUM, two-sided | Persistent excess or fading | Slow drift in a machine feature |
 | HMAC schedule | Heartbeat windows | Not used |
 
-The tidewatch stage that calls these runs on `stagelanes` like the others; batches go to the GPU only above the crossover size measured in the paralanes atlas.
+The hushwatch-engine stage that calls these runs on `stagelanes` like the others; batches go to the GPU only above the crossover size measured in the paralanes atlas.
 
 ## Milestones
 

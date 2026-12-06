@@ -2,9 +2,9 @@
 
 One install that turns one machine into a lighter Security Onion: network
 and host sensing (Zeek, Suricata, Wazuh, Zabbix, canaries), a Rust
-correlation engine (`tidewatch`) that builds hashed, windowed, graph and
+correlation engine (`hushwatch-engine`) that builds hashed, windowed, graph and
 vector views of behaviour, a contained and reversible response engine, a
-Java-free search store (`tidx`), and one console. A local or cloud LLM
+Java-free search store (`hushwatch-index`), and one console. A local or cloud LLM
 explains; it never decides or acts.
 
 Read `docs/SPEC.md` (main spec) and `docs/SPEC-signal.md` (signal-processing
@@ -16,8 +16,8 @@ this file wins and the disagreement is noted in the next status file.
 
 ## Decisions made by Evan (2026-12-06)
 
-- **hushwatch is the whole appliance, in one repo.** `tidewatch` (the
-  engine), `tidx` (the store, D9) and the console (D10) are components
+- **hushwatch is the whole appliance, in one repo.** `hushwatch-engine` (the
+  engine), `hushwatch-index` (the store, D9) and the console (D10) are components
   inside this workspace, not separate repos. The spec's "Repos and crates"
   table is superseded by the layout below.
 - **One machine, three size profiles.** Everything must fit on one box:
@@ -27,12 +27,37 @@ this file wins and the disagreement is noted in the next status file.
   | `mini` | NUC or mini PC, x86-64 | Home or small office |
   | `1u` (maximum) | One 1U server, e.g. Dell R440 | Small to mid-size business |
   The spec's 48 to 64 GB budget is the `1u` profile only. The `pi`
-  profile cannot hold the stock Java Wazuh indexer (Wazuh recommends
-  32 GB for it), so the `pi` profile depends on `tidx` or on a reduced
-  set of services; D0 writes the per-profile budget.
-- **Enforcement is UniFi + CrowdSec.** The gateway is a UniFi gateway, not
-  OPNsense or pfSense. `tw-respond`'s first adapters are the UniFi Network
-  API and CrowdSec; the OPNsense adapter stays in the plan, after them.
+  profile cannot hold the stock services (about 18 GB; the Java Wazuh
+  indexer alone recommends 16 GB in 4.14 and 32 GB in 5.0), so the `pi`
+  profile depends on `hushwatch-index` and a reduced service set. See
+  `docs/budget.md`.
+- **The `pi` profile is the first target (2026-12-06).** The prototype
+  stays light: it must run on a Raspberry Pi 5 16 GB before anything is
+  added that only fits on `mini` or `1u`. `hushwatch-index` (spec D9)
+  therefore moves up to come straight after D3 (see Milestones). Until it
+  exists, the `pi` profile runs the Wazuh manager without the indexer or
+  dashboard, and `hushwatch-engine` reads the manager's alerts file
+  directly. On the Pi, services run as containers on the host OS, not in
+  VMs.
+- **Names (2026-12-06).** The correlation engine is `hushwatch-engine`
+  (the spec's "tidewatch") and the store is `hushwatch-index` (the spec's
+  "tidx"); both old names were taken (`docs/landscape.md`, name check).
+  Status files written before this date use the old names.
+- **Enforcement is UniFi + CrowdSec, with an OPNsense lab.** The production
+  gateway is UniFi and stays the main router. `tw-respond`'s adapters are
+  CrowdSec, OPNsense and the UniFi Network API. The official UniFi API has
+  no client block, VLAN move or expiry (`docs/respond-survey.md`), so the
+  UniFi adapter is limited to firewall groups, and `tw-respond` enforces
+  expiry itself; use of UniFi's undocumented legacy API is an open
+  question.
+- **Lab topology on the R440 (2026-12-06, Evan to build).** Two Proxmox VMs:
+  (1) a sensor VM (Ubuntu, Zeek and Suricata in IDS mode) on a dedicated
+  NIC cabled to a mirror port on the UniFi switch, by PCI passthrough or a
+  bridge with `bridge-ageing 0` and offloads off; (2) an OPNsense VM whose
+  WAN is a VLAN from the UniFi and whose LAN is an isolated lab VLAN with
+  no route out. The OPNsense VM is the development target for `tw-respond`
+  (REST API, CrowdSec plugin, inline Suricata) and the lab segment for all
+  attack replays. It never routes production traffic.
 - **Licence: GPL-3.0-only** (`LICENSE`). `rulelanes` (GPL-3.0-only) may be
   a crate dependency.
 - **Reuse the sibling repos rather than rebuild them** (see Repo map).
@@ -83,8 +108,8 @@ crates/
   tw-respond/   SEPARATE BINARY: playbooks, tiers, never-touch, rate limit,
                 audit; adapters: UniFi, CrowdSec, later OPNsense      (D4)
   tw-beat/      keyed hopping heartbeat agent, no_std core            (S6)
-  tidewatch/    the engine binary wiring the stages on stagelanes
-  tidx-store/, tidx-server/   Tantivy store + OpenSearch-compatible API (D9)
+  hushwatch-engine/    the engine binary wiring the stages on stagelanes
+  hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
 console/        Tauri app (D10)
 deploy/         compose files and multi-arch images, one profile per size
 lab/            throwaway lab stacks and replay tooling (never the live stack)
@@ -93,8 +118,9 @@ docs/           SPEC.md, SPEC-signal.md, landscape.md, status/
 runs/<machine>/ run files
 ```
 
-Crate names `tw-*` are working names; D0 checks them along with
-`hushwatch`, `tidewatch` and `tidx`.
+The `tw-*` crate prefix is kept for now (free on crates.io, but no longer
+an abbreviation of anything); whether to rename it to `hw-*` before any
+publication is an open question.
 
 ## Hard rules
 
@@ -135,7 +161,7 @@ Crate names `tw-*` are working names; D0 checks them along with
 - **`unsafe` is forbidden** (`#![forbid(unsafe_code)]` in every crate of
   this repo). **No `#[cfg(target_os)]`** outside a module named `platform`.
 - **No Java** anywhere in the final stack (the stock Wazuh indexer is
-  allowed until `tidx` replaces it).
+  allowed until `hushwatch-index` replaces it).
 - **Detections are deterministic and explained.** Every detection names
   the rule, the evidence (raw events, counts, window), the threshold
   crossed and its confidence. Every detection has labelled generated
@@ -211,7 +237,7 @@ The Zeek and Suricata commands that made `testdata/d2/zeek` and
 | --- | --- | --- |
 | Ryzen 7 5700X desktop, Windows 11, Docker Desktop (WSL2), rustc 1.99.1 | Development; D0 and D2; offline pcap replay through Zeek/Suricata containers | Off 9:30pm to 9am; Docker cannot capture from the physical NIC; Windows cannot isolate a core, so tail-latency figures are provisional |
 | Evan's Ubuntu dev server | D1 sensing on a mirror port, burn-in, Linux measurements | Available on request |
-| Raspberry Pi 5 16 GB + NVMe | `pi` profile target | Not yet in hand (TBD) |
+| Raspberry Pi 5 16 GB + NVMe | `pi` profile target; the first target | Not yet in hand (TBD). One Gigabit port; the single PCIe lane carries the NVMe, so the mirror port needs a USB 3.0 Gigabit adapter. No Proxmox, no VMs: containers on the host OS. OPNsense has no official ARM64 build, so the firewall is never on the Pi |
 | Dell PowerEdge R440 (2x Xeon Silver 4214) under Proxmox | `1u` profile target; hushwatch runs as Proxmox VMs or containers | 64 GB RAM, up to 96 GB provisionable through Proxmox; 1.5 TB NVMe plus about 2 TB more on the host (Evan, 2026-12-06) |
 
 ## Milestones in this repo
@@ -228,11 +254,25 @@ D7 and S7 after D10. Changes from the spec:
   it is done on the Ubuntu server, not here. D2 does not wait for it:
   D2's gate uses generated pcaps replayed offline through Zeek and
   Suricata containers, plus generated Wazuh events for the same flows.
-- **D4** targets UniFi + CrowdSec first.
+- **Order changed for the `pi` profile (Evan, 2026-12-06):** D3, then
+  **D9 (`hushwatch-index`)**, then D4 onward. D9's gate gains: runs within
+  the `pi` budget on ARM64, with RAM measured on a Pi 5 once one is in
+  hand. D10 (console) is the `pi` profile's screen in place of the Wazuh
+  dashboard.
+- **D1** gains a `pi` run: the reduced `pi` service set on a Pi 5 with a
+  USB 3.0 Gigabit adapter on the mirror port, RAM and packet loss
+  measured.
+- **D4** develops against the lab OPNsense VM and CrowdSec, in dry-run
+  first; the UniFi adapter covers firewall groups on the production
+  gateway.
 
 ## Open decisions (TBD)
 
 - GitHub owner and remote (`kovirlabs/hushwatch`?).
+- Crate prefix: keep `tw-*` or rename to `hw-*` before publication.
+- UniFi legacy (undocumented) API for client block and VLAN move.
+- Number of spare NICs on the R440 (one for the mirror port, ideally one
+  for the lab VLAN trunk).
 - Whether the always-on host for burn-in is the Ubuntu server or a Pi.
 - ~~R440 RAM and storage~~: decided 2026-12-06: 64 GB (up to 96 GB via Proxmox), 1.5 TB NVMe + about 2 TB on the host.
 - Never-touch list and automatic tier-2 list contents.
