@@ -1,0 +1,13 @@
+target/
+captures/
+*.pcap
+*.pcapng
+!testdata/**/*.pcap
+
+# Third-party checkouts and throwaway lab stacks (not ours; may hold certs).
+/lab/wazuh-docker/
+/lab/out/
+*.env
+*.pem
+*.key
+secrets/

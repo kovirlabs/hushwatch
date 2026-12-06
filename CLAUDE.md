@@ -1,0 +1,217 @@
+# hushwatch
+
+One install that turns one machine into a lighter Security Onion: network
+and host sensing (Zeek, Suricata, Wazuh, Zabbix, canaries), a Rust
+correlation engine (`tidewatch`) that builds hashed, windowed, graph and
+vector views of behaviour, a contained and reversible response engine, a
+Java-free search store (`tidx`), and one console. A local or cloud LLM
+explains; it never decides or acts.
+
+Read `docs/SPEC.md` (main spec) and `docs/SPEC-signal.md` (signal-processing
+companion) before any change. They are the source of truth, with the
+decisions below layered on top. Where this file and the specs disagree,
+this file wins and the disagreement is noted in the next status file.
+
+> DRAFT. Items marked TBD are open decisions for Evan.
+
+## Decisions made by Evan (2026-12-06)
+
+- **hushwatch is the whole appliance, in one repo.** `tidewatch` (the
+  engine), `tidx` (the store, D9) and the console (D10) are components
+  inside this workspace, not separate repos. The spec's "Repos and crates"
+  table is superseded by the layout below.
+- **One machine, three size profiles.** Everything must fit on one box:
+  | Profile | Hardware | Role |
+  | --- | --- | --- |
+  | `pi` (minimum) | Raspberry Pi 5, 16 GB RAM, NVMe, ARM64 | Home network |
+  | `mini` | NUC or mini PC, x86-64 | Home or small office |
+  | `1u` (maximum) | One 1U server, e.g. Dell R440 | Small to mid-size business |
+  The spec's 48 to 64 GB budget is the `1u` profile only. The `pi`
+  profile cannot hold the stock Java Wazuh indexer (Wazuh recommends
+  32 GB for it), so the `pi` profile depends on `tidx` or on a reduced
+  set of services; D0 writes the per-profile budget.
+- **Enforcement is UniFi + CrowdSec.** The gateway is a UniFi gateway, not
+  OPNsense or pfSense. `tw-respond`'s first adapters are the UniFi Network
+  API and CrowdSec; the OPNsense adapter stays in the plan, after them.
+- **Licence: GPL-3.0-only** (`LICENSE`). `rulelanes` (GPL-3.0-only) may be
+  a crate dependency.
+- **Reuse the sibling repos rather than rebuild them** (see Repo map).
+
+## Repo map
+
+| Repo | What it is | Used here as |
+| --- | --- | --- |
+| `hushwatch` (this repo) | The appliance: engine, store, response, console, deployment | — |
+| `../rulelanes` | Wazuh decoder/rule engine on stagelanes, checked against `wazuh-logtest`; Sigma planned. GPL-3.0 | The rule-matching core of `tw-rules`. Path dependency, read-only |
+| `../flowlanes` | NetFlow/IPFIX collector with detectors; takes live IPFIX from the UniFi gateway. Apache-2.0 | An event source for `tw-ingest` (its JSON events); its detectors are reused, not duplicated. Path dependency or process, read-only |
+| `../stagelanes` | Pinned-core stages, rings, block pools. Apache-2.0 | Runs every hot-path stage. Path dependency, read-only |
+| `../bytelanes` | Signal ops with CPU reference and wgpu GPU path (FFT etc.). Apache-2.0 | FFT, periodograms, histogram distance for S-milestones. Path dependency, read-only |
+| `../diagsteno` | Sensor stream engine sharing the bytelanes signal ops | Reference for the shared ops; no code dependency |
+| `../paralanes` | Umbrella: atlas of CPU/GPU crossover measurements, roadmap (§9 "one-box monitor"), appliance image | Read-only background. Its crossover sizes decide when a batch goes to the GPU |
+| `../wazuh-unifi-decoder`, `../wazuh-unifi-rules` | Evan's MIT Wazuh decoder and rules for UniFi CEF syslog (rule IDs 100010 to 100399) | Identity and gateway events arrive through these. Pin as git submodules under `third_party/` if needed |
+
+**Never edit a sibling repo from here.** If hushwatch needs a change in
+one, write it under "Requests for other repos" in the status file and stop
+that task. Rule ID ranges already taken: 100010 to 100399 (UniFi),
+100500 to 100599 (flowlanes). hushwatch's own Wazuh rules, if any, use
+100600 to 100799.
+
+## Workspace layout (target; create pieces as milestones need them)
+
+```
+crates/
+  tw-event/     normalised event type shared by everything
+  tw-ingest/    readers: Zeek JSON, Suricata EVE, Wazuh alerts, flowlanes events,
+                identity logs, OpenCanary/canary tokens
+  tw-key/       Community ID, JA4 fields, entity IDs (join keys)
+  tw-window/    sliding-window counters, per-entity baselines        (D3)
+  tw-rules/     built-in detections; rulelanes for Wazuh syntax; Sigma (D3+)
+  tw-graph/     embedded entity graph, first-seen edges               (D5)
+  tw-signal/    CUSUM, spectrogram, Lomb-Scargle, fusion via bytelanes (S1-S5)
+  tw-vector/    session embeddings, nearest neighbour                 (D7)
+  tw-triage/    evidence bundle, LLM summary, text out only           (D8)
+  tw-respond/   SEPARATE BINARY: playbooks, tiers, never-touch, rate limit,
+                audit; adapters: UniFi, CrowdSec, later OPNsense      (D4)
+  tw-beat/      keyed hopping heartbeat agent, no_std core            (S6)
+  tidewatch/    the engine binary wiring the stages on stagelanes
+  tidx-store/, tidx-server/   Tantivy store + OpenSearch-compatible API (D9)
+console/        Tauri app (D10)
+deploy/         compose files and multi-arch images, one profile per size
+lab/            throwaway lab stacks and replay tooling (never the live stack)
+testdata/       generated logs and pcaps only
+docs/           SPEC.md, SPEC-signal.md, landscape.md, status/
+runs/<machine>/ run files
+```
+
+Crate names `tw-*` are working names; D0 checks them along with
+`hushwatch`, `tidewatch` and `tidx`.
+
+## Hard rules
+
+- **No action outside Evan's network.** Containment only; no hack-back.
+- **No LLM in the decision or action path.** LLM output never changes a
+  score, tier or action. Evidence given to it is marked untrusted.
+- **`tw-respond` is a separate process with its own credentials.** Ingest
+  and correlation can never call the firewall or CrowdSec directly.
+- **Every automatic action expires, is logged and is undoable** with one
+  command. Never-touch list, 10 actions per 10 minutes rate limit, and
+  two weeks of dry-run per new playbook, as in SPEC "Response policy".
+- **Do not touch Evan's live stack.** The Docker Desktop containers
+  `single-node-wazuh.*` (manager, indexer, dashboard; they receive the
+  UniFi syslog on 514/udp) and `rulelanes-oracle-manager` belong to Evan
+  and to rulelanes. Never stop, restart, reconfigure or write to them.
+  Lab work uses separate containers with their own compose project name
+  and ports, removed when the task ends. Reading from the live indexer's
+  API is allowed only for D0's API survey and only with Evan's say-so.
+- **Never call the live UniFi controller or a real firewall** until D4,
+  and then only in dry-run until Evan approves live mode.
+- **Data rule.** Tests use generated logs and generated pcaps. Real
+  captures, logs, addresses, MACs or host names from Evan's network (or
+  any real network) are never committed, never sent to an outside
+  service, and never pasted into a status file. `captures/` is ignored.
+- **No Wazuh content in this repo.** Wazuh's code, decoders and rules are
+  GPL-2.0-only and not compatible with GPL-3.0. Read them from a container
+  at run time. Same care for other GPL-2.0-only code (Suricata, Zeek
+  scripts): use them as separate programs, never vendor them.
+- **Licence compatibility.** Every dependency must be GPL-3.0 compatible:
+  MIT, Apache-2.0, BSD, ISC, Zlib, MPL-2.0, LGPL-3.0, GPL-3.0. Not
+  GPL-2.0-only, SSPL, BUSL, Elastic License, or proprietary. Check JA4+:
+  JA4 (TLS client) is BSD-3, but other JA4+ methods carry the FoxIO
+  licence; verify before using any of them.
+- **Cross-architecture.** Everything builds for `x86_64-unknown-linux-gnu`
+  and `aarch64-unknown-linux-gnu`. Engine crates also build and test on
+  Windows for development. Architecture-specific code lives in one module
+  with a plain-Rust fallback tested against the same results.
+- **`unsafe` is forbidden** (`#![forbid(unsafe_code)]` in every crate of
+  this repo). **No `#[cfg(target_os)]`** outside a module named `platform`.
+- **No Java** anywhere in the final stack (the stock Wazuh indexer is
+  allowed until `tidx` replaces it).
+- **Detections are deterministic and explained.** Every detection names
+  the rule, the evidence (raw events, counts, window), the threshold
+  crossed and its confidence. Every detection has labelled generated
+  scenarios, including ones that must not fire. Thresholds are
+  configuration with documented defaults, not constants in code.
+- **No silent loss.** Events in = events out + counted rejects, per
+  source. Malformed lines are counted, not dropped quietly.
+- **No unmeasured numbers.** A performance, memory or detection-rate
+  figure appears only with the run file that produced it. Run files record
+  machine, OS and build, Rust version, the exact command, and carry no
+  local paths or user names. Resource figures in the specs are estimates
+  until a run replaces them. A negative result is a result.
+- **Look up current docs** (crate APIs, Wazuh, Zeek, Suricata, UniFi API,
+  Community ID spec, Docker images) before using them. Do not write them
+  from memory. Pin container images by digest.
+- **One milestone per session unless Evan says otherwise.** Stop at the
+  gate.
+
+## Git
+
+- No remote yet; local only. Never push, never add a remote.
+- `main` is Evan's. Work on `d<n>-<short-topic>` (or `s<n>-...` for the
+  signal milestones). Agents never merge into `main`, tag or publish;
+  Evan merges.
+- Small commits, one logical change each. Run fmt, clippy and tests
+  before each commit. Commit messages end with:
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
+
+## Status files
+
+Each milestone writes `docs/status/D<n>.md` (or `S<n>.md`):
+
+```markdown
+# D<n>: <title>
+Machine: <name>   Date: <YYYY-MM-DD>
+## Built
+## Gate results
+check | pass/fail | command that produced it
+## Corrections to the spec
+## Open questions for Evan
+## Requests for other repos
+```
+
+Run files go in `runs/<machine>/<YYYY-MM-DD>-<name>.json`. Never edit a
+run file after it is committed.
+
+## Commands
+
+```
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+(Add milestone-specific commands here as they appear.)
+
+## Machines
+
+| Machine | Use | Limits |
+| --- | --- | --- |
+| Ryzen 7 5700X desktop, Windows 11, Docker Desktop (WSL2), rustc 1.99.1 | Development; D0 and D2; offline pcap replay through Zeek/Suricata containers | Off 9:30pm to 9am; Docker cannot capture from the physical NIC; Windows cannot isolate a core, so tail-latency figures are provisional |
+| Evan's Ubuntu dev server | D1 sensing on a mirror port, burn-in, Linux measurements | Available on request |
+| Raspberry Pi 5 16 GB + NVMe | `pi` profile target | Not yet in hand (TBD) |
+| Dell PowerEdge R440 | `1u` profile target | RAM and storage TBD |
+
+## Milestones in this repo
+
+Main spec D0 to D10, with the signal milestones S1 to S6 between D6 and
+D7 and S7 after D10. Changes from the spec:
+
+- **D0** adds: a reuse map against `rulelanes` and `flowlanes`; a
+  per-profile resource budget (`pi`, `mini`, `1u`); the UniFi Network API
+  and CrowdSec survey for `tw-respond` (documentation only). The capture
+  proxy runs in front of a **separate lab** Wazuh indexer, not the live
+  one.
+- **D1** (off-the-shelf baseline) needs a Linux host with a mirror port;
+  it is done on the Ubuntu server, not here. D2 does not wait for it:
+  D2's gate uses generated pcaps replayed offline through Zeek and
+  Suricata containers, plus generated Wazuh events for the same flows.
+- **D4** targets UniFi + CrowdSec first.
+
+## Open decisions (TBD)
+
+- GitHub owner and remote (`kovirlabs/hushwatch`?).
+- Whether the always-on host for burn-in is the Ubuntu server or a Pi.
+- R440 RAM and storage.
+- Never-touch list and automatic tier-2 list contents.
+- Triage LLM: local (Ryzen, Mac) or cloud API.
+- Which identity logs exist beyond UniFi (Microsoft 365, Google, VPN).
