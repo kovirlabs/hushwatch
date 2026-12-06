@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/tw-event",
+    "crates/tw-key",
+    "crates/tw-ingest",
+    "crates/tw-testgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+rust-version = "1.85"
+
+[workspace.dependencies]
+tw-event = { path = "crates/tw-event" }
+tw-key = { path = "crates/tw-key" }
+tw-ingest = { path = "crates/tw-ingest" }
+tw-testgen = { path = "crates/tw-testgen" }
+# MIT OR Apache-2.0.
+serde = { version = "1.0.229", features = ["derive"] }
+# MIT OR Apache-2.0.
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+# MIT OR Apache-2.0 (RustCrypto). SHA-1 is what Community ID v1 specifies.
+sha1 = "0.11.0"
+# MIT OR Apache-2.0.
+base64 = "0.23.1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
