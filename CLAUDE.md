@@ -238,7 +238,9 @@ The Zeek and Suricata commands that made `testdata/d2/zeek` and
 | Machine | Use | Limits |
 | --- | --- | --- |
 | Ryzen 7 5700X desktop, Windows 11, Docker Desktop (WSL2), rustc 1.99.1 | Development; D0 and D2; offline pcap replay through Zeek/Suricata containers | Off 9:30pm to 9am; Docker cannot capture from the physical NIC; Windows cannot isolate a core, so tail-latency figures are provisional |
-| Evan's Ubuntu dev server | D1 sensing on a mirror port, burn-in, Linux measurements | Available on request |
+| Dev VM on the R440 (Ubuntu 24.04, Proxmox) | Main development machine from 2026-12-06; D1 onward; Linux measurements | Setup steps in `docs/lab-setup.md`; sibling repos cloned next to hushwatch |
+| Sensor VM and OPNsense VM on the R440 | Mirror-port sensing (D1); lab firewall and isolated lab VLAN for replays and `tw-respond` (D4) | `docs/lab-setup.md` |
+| Evan's Ubuntu dev server | Spare Linux host | Available on request |
 | Raspberry Pi 5 16 GB + NVMe | `pi` profile target; the first target | Not yet in hand (TBD). One Gigabit port; the single PCIe lane carries the NVMe, so the mirror port needs a USB 3.0 Gigabit adapter. No Proxmox, no VMs: containers on the host OS. OPNsense has no official ARM64 build, so the firewall is never on the Pi |
 | Dell PowerEdge R440 (2x Xeon Silver 4214) under Proxmox | `1u` profile target; hushwatch runs as Proxmox VMs or containers | 64 GB RAM, up to 96 GB provisionable through Proxmox; 1.5 TB NVMe plus about 2 TB more on the host (Evan, 2026-12-06) |
 
