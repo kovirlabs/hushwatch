@@ -36,6 +36,10 @@ this file wins and the disagreement is noted in the next status file.
 - **Licence: GPL-3.0-only** (`LICENSE`). `rulelanes` (GPL-3.0-only) may be
   a crate dependency.
 - **Reuse the sibling repos rather than rebuild them** (see Repo map).
+- **Fingerprints (2026-12-06): JA4 (TLS client, BSD-3) only.** No FoxIO-licensed
+  JA4+ method (JA4S, JA4H, JA4X, JA4SSH, JA4T, JA4L, ...) is used or
+  reimplemented; FoxIO states they are patent pending. Replacements: JA3S,
+  HASSH/HASSHServer, X.509 hashes (see `docs/landscape.md`).
 
 ## Repo map
 
@@ -189,7 +193,7 @@ cargo test --workspace
 | Ryzen 7 5700X desktop, Windows 11, Docker Desktop (WSL2), rustc 1.99.1 | Development; D0 and D2; offline pcap replay through Zeek/Suricata containers | Off 9:30pm to 9am; Docker cannot capture from the physical NIC; Windows cannot isolate a core, so tail-latency figures are provisional |
 | Evan's Ubuntu dev server | D1 sensing on a mirror port, burn-in, Linux measurements | Available on request |
 | Raspberry Pi 5 16 GB + NVMe | `pi` profile target | Not yet in hand (TBD) |
-| Dell PowerEdge R440 | `1u` profile target | RAM and storage TBD |
+| Dell PowerEdge R440 (2x Xeon Silver 4214) under Proxmox | `1u` profile target; hushwatch runs as Proxmox VMs or containers | 64 GB RAM, up to 96 GB provisionable through Proxmox; 1.5 TB NVMe plus about 2 TB more on the host (Evan, 2026-12-06) |
 
 ## Milestones in this repo
 
@@ -211,7 +215,7 @@ D7 and S7 after D10. Changes from the spec:
 
 - GitHub owner and remote (`kovirlabs/hushwatch`?).
 - Whether the always-on host for burn-in is the Ubuntu server or a Pi.
-- R440 RAM and storage.
+- ~~R440 RAM and storage~~: decided 2026-12-06: 64 GB (up to 96 GB via Proxmox), 1.5 TB NVMe + about 2 TB on the host.
 - Never-touch list and automatic tier-2 list contents.
 - Triage LLM: local (Ryzen, Mac) or cloud API.
 - Which identity logs exist beyond UniFi (Microsoft 365, Google, VPN).
