@@ -22,7 +22,7 @@ the job exist and are reused rather than rebuilt (table below).
 | --- | --- | --- |
 | `tw-event`, `tw-ingest` | **Go, build** | Rust readers for Zeek JSON, Suricata EVE, Wazuh alerts, flowlanes, OpenCanary; nothing reusable in Rust with these sources and a no-silent-loss count. Vector (MPL-2.0) is a possible transport, not needed for D2 |
 | `tw-key` Community ID | **Go, build** (small) | The algorithm is SHA-1 over a packed tuple; the spec (BSD-3-Clause) ships baseline vectors. `community-id` crate (MIT/Apache) has one doc-test vector only; `communityid` crate is GPL-3.0 and tests the baselines but is low-activity. Writing it against the spec vectors is cheaper than auditing either |
-| `tw-key` JA4 | **Go: take `ja4` (TLS client) from Suricata EVE**; all other JA4+ methods **no-go** (Evan, 2026-12-06: not used, not reimplemented) | JA4 client is BSD-3, no patent claim. All other JA4+ methods are FoxIO License 1.1 (non-commercial, patent pending, not GPL-compatible). Replacements: JA3S, HASSH/HASSHServer, X.509 hashes (see "Fingerprint decision") |
+| `tw-key` JA4 | **Go: take `ja4` (TLS client) from Suricata EVE**; all other JA4+ methods **no-go** (Evan, 2026-12-06: not used, not reimplemented) | JA4 client is BSD-3, no patent claim. All other JA4+ methods are FoxIO License 1.1 (non-commercial, patent pending, not GPL-compatible). Final set (Evan): JA4, JA3S keyed with the client JA4, HASSH/HASSHServer, X.509 hashes, plus raw ServerHello fields; JARM feed values only (see "Fingerprint set") |
 | `tw-window` | Go, build (D3) | Nothing to reuse; flowlanes' windows are per flow record, inside flowlanes |
 | `tw-rules`: Wazuh XML | **Reuse `rulelanes`** (path dependency) | rulelanes is that engine |
 | `tw-rules`: Sigma | **Reuse candidate: `rsigma` (MIT)**, through rulelanes if rulelanes M5 adopts it | rsigma already compiles Sigma and does Sigma correlation rules (windows, group-by). rulelanes' own landscape says M5 should reuse or compare against rsigma. hushwatch does not start a third Sigma engine. Sigma rules (DRL 1.1) are shipped as data with author attribution kept in alerts |
@@ -119,16 +119,61 @@ on 2026-12-06:
 | Replacement | What it fingerprints | Licence (source) | Where hushwatch gets it | Decision |
 | --- | --- | --- | --- | --- |
 | JA3S | TLS server (ServerHello version, cipher, extensions; MD5) | BSD-3-Clause, `salesforce/ja3` LICENSE.txt (Copyright 2017 Salesforce); repository **archived**, README points to FoxIO for newer work | Suricata EVE `tls.ja3s` (Suricata has built-in JA3/JA3S, `HAVE_JA3` in the 8.0.8 image's build info) | **Use** as a field from Suricata; not recomputed |
-| JA3 (client) | TLS client | BSD-3-Clause (same repo) | Suricata EVE `tls.ja3` | Use as a secondary field only: browsers randomise extension order (the reason JA4 sorts), so JA3 is unstable for them |
+| JA3 (client) | TLS client | BSD-3-Clause (same repo) | Suricata EVE `tls.ja3` | **Not in the set** (Evan, 2026-12-06): browsers randomise extension order (the reason JA4 sorts), so JA3 is unstable; JA4 covers the client |
 | HASSH / HASSHServer | SSH client / server key-exchange algorithms (MD5) | BSD-3-Clause, `salesforce/hassh` LICENSE.txt (Copyright 2018 Salesforce); repository **archived** | Suricata EVE `ssh.client.hassh` / `ssh.server.hassh` (Suricata option `app-layer.protocols.ssh.hassh`) | **Use** as fields from Suricata; Zeek 9.0.2 has no built-in HASSH (only the archived Salesforce zkg package) |
-| X.509 certificate hash | Server certificate (SHA-256 by default) | Zeek, BSD-3-Clause | Zeek `x509.log` `fingerprint` (`X509::hash_function`, default `sha256_hash`, checked in the 9.0.2 image) | **Use** (D3+; `x509.log` reader is small) |
+| X.509 certificate hash | Server certificate (SHA-256 by default) | Zeek, BSD-3-Clause | Zeek `x509.log` `fingerprint` (`X509::hash_function`, default `sha256_hash`, checked in the 9.0.2 image) | **Use**; `x509.log` reader in D2. Only seen for TLS 1.2 and below (see point 3 below) |
 | TTL, TCP window, RTT | Host stack / path shape | Zeek BSD-3-Clause; p0f v3 (Michal Zalewski): the GitHub mirror `p0f/p0f` ("unofficial git repo") carries `docs/COPYING` = LGPL-2.1 text; the official site's licence statement was not confirmed (**unverified**) | Zeek (conn `history`, packet-level fields need a script: deferred) or p0f **as a separate program only**, its log read by `tw-ingest` | Defer to S-milestones (echo shape); p0f only as a separate process if at all |
 | HTTP header order | HTTP client | Our own feature, not a JA4H reimplementation | Zeek `http.log` does not log header order by default | **Not built in D2.** Whether an "ordered header names hash" is too close to JA4H is an open question for Evan; until answered, not built |
+| JARM | TLS server, **active**: sends 10 crafted ClientHellos to a server and hashes the ServerHello replies | BSD-3-Clause, `salesforce/jarm` LICENSE.txt (Copyright 2020 Salesforce; not archived, last push 2026-08-13); README: "an active ... TLS server fingerprinting tool" | Passive only: JARM values from threat-intel feeds, matched against servers hushwatch already sees | Stronger server fingerprint than JA3S because it does not depend on one client's hello. **Passive use of feed values: fine. Active probing: not done**, because probing an outside server may breach "no action outside your own network" (open question for Evan) |
+
+### Fingerprint set (Evan, 2026-12-06, final)
+
+The set is **JA4 (TLS client), JA3S, HASSH/HASSHServer, and certificate
+hashes from Zeek `x509.log`**. Design rule: do not settle for a weaker
+choice. Consequences:
+
+1. **JA3S is keyed on the pair (client JA4, JA3S), never on JA3S alone.**
+   A server's ServerHello depends on what the client offered, so the same
+   server shows different JA3S values to different clients; JA3S alone
+   would merge or split servers wrongly. `tw-key` exposes the pair as one
+   entity (`fp:ja4+ja3s:<ja4>|<ja3s>`); a JA3S without a JA4 on the same
+   flow gets no server fingerprint entity.
+2. **Raw ServerHello fields are kept as structured fields** (not hashed,
+   and **no JA4S-format string is built from them**), for `tw-vector` and
+   the distribution views. What Zeek 9.0.2 logs (checked in the image,
+   `base/protocols/ssl/main.zeek` and
+   `policy/protocols/ssl/ssl-log-ext.zeek`):
+
+   | Field | Zeek `ssl.log` name | Needs `ssl-log-ext` |
+   | --- | --- | --- |
+   | negotiated version (string) | `version` | no |
+   | chosen cipher | `cipher` | no |
+   | key exchange group / curve | `curve` | no |
+   | ALPN chosen by the server | `next_protocol` | no |
+   | ServerHello legacy version (number) | `server_version` | yes |
+   | ordered server extension list | `ssl_server_exts` | yes |
+   | `supported_versions` chosen (TLS 1.3) | `server_supported_version` | yes |
+   | key-share group (TLS 1.3) | `server_key_share_group` | yes |
+   | client side, same script: `client_version`, `client_ciphers`, `ssl_client_exts`, `client_curves`, `point_formats`, `orig_alpn`, `client_supported_versions`, `client_key_share_groups`, `sigalgs`, `psk_key_exchange_modes` | | yes |
+
+   `ssl-log-ext` is a stock Zeek policy script (BSD-3-Clause, shipped
+   with Zeek; loaded by name, not vendored). `tw-ingest` reads these
+   fields when present and leaves them empty when the script is not
+   loaded (D2).
+3. **TLS 1.3 encrypts the server certificate** (it is sent after the
+   handshake keys are set, RFC 8446 section 4.4.2), so `x509.log`
+   certificate hashes are only seen for TLS 1.2 and below (and for
+   certificates seen by other means). For TLS 1.3 servers the pair
+   (JA4, JA3S), the raw ServerHello fields and the SNI are what remain.
+4. **JARM** (row above) is recorded as the stronger server fingerprint;
+   only feed values are used.
 
 Patent and licence doubts recorded for Evan: JA3/JA3S/HASSH carry no
 patent statement in their repositories (absence is not a guarantee;
 unverified); the p0f licence needs confirming from the author's site;
-the header-order feature's distance from JA4H.
+the header-order feature's distance from JA4H; whether JARM may ever be used
+actively (probing a server outside the network: not done; feed values
+only).
 
 ### Other components (run as separate programs unless noted)
 

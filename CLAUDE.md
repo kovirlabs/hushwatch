@@ -36,10 +36,16 @@ this file wins and the disagreement is noted in the next status file.
 - **Licence: GPL-3.0-only** (`LICENSE`). `rulelanes` (GPL-3.0-only) may be
   a crate dependency.
 - **Reuse the sibling repos rather than rebuild them** (see Repo map).
-- **Fingerprints (2026-12-06): JA4 (TLS client, BSD-3) only.** No FoxIO-licensed
+- **Fingerprints (2026-12-06): JA4 is the only JA4+ method used.** No FoxIO-licensed
   JA4+ method (JA4S, JA4H, JA4X, JA4SSH, JA4T, JA4L, ...) is used or
-  reimplemented; FoxIO states they are patent pending. Replacements: JA3S,
-  HASSH/HASSHServer, X.509 hashes (see `docs/landscape.md`).
+  reimplemented; FoxIO states they are patent pending. Final set: JA4,
+  JA3S keyed on the pair (client JA4, JA3S) and never alone, HASSH and
+  HASSHServer, X.509 certificate hashes from Zeek `x509.log` (TLS 1.2 and
+  below only: TLS 1.3 encrypts the certificate). Raw ServerHello fields
+  (version, cipher, ordered extensions, ALPN, supported_versions, key-share
+  group) are kept as structured fields; no JA4S-format string is built.
+  JARM: threat-intel feed values only; active probing is an open question.
+  Rule: do not settle for a weaker choice. See `docs/landscape.md`.
 
 ## Repo map
 
