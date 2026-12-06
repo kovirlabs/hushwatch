@@ -51,9 +51,11 @@ this file wins and the disagreement is noted in the next status file.
   expiry itself; use of UniFi's undocumented legacy API is an open
   question.
 - **Lab topology on the R440 (2026-12-06, Evan to build).** Two Proxmox VMs:
-  (1) a sensor VM (Ubuntu, Zeek and Suricata in IDS mode) on a dedicated
-  NIC cabled to a mirror port on the UniFi switch, by PCI passthrough or a
-  bridge with `bridge-ageing 0` and offloads off; (2) an OPNsense VM whose
+  (1) a sensor VM (Ubuntu, Zeek and Suricata in IDS mode) on the R440's
+  second embedded port (BCM5720), cabled to a mirror port on the UniFi
+  switch, through a bridge with no IP, `bridge-ageing 0` and offloads off
+  (passthrough of one port of the embedded dual-port NIC is unlikely to
+  work, as both ports usually share an IOMMU group); (2) an OPNsense VM whose
   WAN is a VLAN from the UniFi and whose LAN is an isolated lab VLAN with
   no route out. The OPNsense VM is the development target for `tw-respond`
   (REST API, CrowdSec plugin, inline Suricata) and the lab segment for all
@@ -271,8 +273,12 @@ D7 and S7 after D10. Changes from the spec:
 - GitHub owner and remote (`kovirlabs/hushwatch`?).
 - Crate prefix: keep `tw-*` or rename to `hw-*` before publication.
 - UniFi legacy (undocumented) API for client block and VLAN move.
-- Number of spare NICs on the R440 (one for the mirror port, ideally one
-  for the lab VLAN trunk).
+- ~~Number of spare NICs on the R440~~: decided 2026-12-06: embedded
+  Broadcom BCM5720, 2 x 1 GbE. Port 1: Proxmox management plus a
+  VLAN-aware bridge (production VLAN for OPNsense WAN, lab VLAN for its
+  LAN). Port 2: the mirror port, on a bridge with no IP for the sensor VM.
+  A PCIe NIC (e.g. Intel i350) is optional later, for passthrough or more
+  ports.
 - Whether the always-on host for burn-in is the Ubuntu server or a Pi.
 - ~~R440 RAM and storage~~: decided 2026-12-06: 64 GB (up to 96 GB via Proxmox), 1.5 TB NVMe + about 2 TB on the host.
 - Never-touch list and automatic tier-2 list contents.
