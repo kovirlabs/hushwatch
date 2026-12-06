@@ -209,6 +209,13 @@ dependencies = [
 [[package]]
 name = "tw-ingest"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tw-event",
+ "tw-key",
+ "tw-testgen",
+]
 
 [[package]]
 name = "tw-key"

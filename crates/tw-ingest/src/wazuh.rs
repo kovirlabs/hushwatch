@@ -1,0 +1,97 @@
+//! Wazuh alerts (`alerts.json` lines, Wazuh 4.x shape).
+//!
+//! Network fields come from the Windows event channel decoder
+//! (`data.win.eventdata.sourceIp` ... as in Sysmon event 3) or from the
+//! generic decoder fields (`data.srcip`, `data.dstip`, `data.srcport`,
+//! `data.dstport`, `data.protocol`). Alerts without them (file integrity,
+//! rootcheck, ...) become events without a flow.
+
+use crate::Reject;
+use crate::util::{flow, id_string, opt_addr, path, port, s};
+use serde_json::Value;
+use tw_event::{Event, Source, parse_timestamp, proto};
+
+pub fn read(v: Value) -> Result<Event, Reject> {
+    let rule = v.get("rule").ok_or(Reject::MissingField("rule"))?;
+    let summary = s(rule.get("description")).map(str::to_string);
+    let ts = parse_timestamp(s(v.get("timestamp")).ok_or(Reject::MissingField("timestamp"))?)
+        .ok_or(Reject::BadValue("timestamp"))?;
+
+    let ed = path(&v, "data.win.eventdata");
+    let (src, dst, sp, dp, pname) = if let Some(ed) = ed.filter(|ed| ed.get("sourceIp").is_some()) {
+        (
+            opt_addr(ed.get("sourceIp"), "data.win.eventdata.sourceIp")?,
+            opt_addr(ed.get("destinationIp"), "data.win.eventdata.destinationIp")?,
+            port(ed.get("sourcePort"), "data.win.eventdata.sourcePort")?,
+            port(
+                ed.get("destinationPort"),
+                "data.win.eventdata.destinationPort",
+            )?,
+            s(ed.get("protocol")),
+        )
+    } else {
+        (
+            opt_addr(path(&v, "data.srcip"), "data.srcip")?,
+            opt_addr(path(&v, "data.dstip"), "data.dstip")?,
+            port(path(&v, "data.srcport"), "data.srcport")?,
+            port(path(&v, "data.dstport"), "data.dstport")?,
+            s(path(&v, "data.protocol")),
+        )
+    };
+    let flow = match (src, dst, pname) {
+        (Some(a), Some(b), Some(p)) => {
+            let p = proto::from_name(p).ok_or(Reject::BadValue("protocol"))?;
+            Some(flow(a, b, p, sp, dp)?)
+        }
+        _ => None,
+    };
+
+    let host = s(path(&v, "agent.name")).map(str::to_string);
+    let account = ed
+        .and_then(|ed| s(ed.get("user")).or(s(ed.get("targetUserName"))))
+        .or(s(path(&v, "data.dstuser")))
+        .or(s(path(&v, "data.srcuser")))
+        .map(str::to_string);
+    let dest_name = ed
+        .and_then(|ed| s(ed.get("destinationHostname")))
+        .map(str::to_string);
+    let id = id_string(v.get("id"));
+
+    let mut e = Event::new(Source::Wazuh, "alert", v);
+    e.ts_micros = Some(ts);
+    e.flow = flow;
+    e.source_id = id;
+    e.host = host;
+    e.account = account;
+    e.push_domain(dest_name.as_deref());
+    e.summary = summary;
+    Ok(e)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Format, read_line};
+
+    #[test]
+    fn generic_decoder_fields() {
+        let line = r#"{"timestamp":"2026-12-01T10:00:00.000+0000","rule":{"id":"100700","description":"x"},"agent":{"name":"gw"},"id":"1.2","data":{"srcip":"192.0.2.10","dstip":"198.51.100.1","srcport":"1234","dstport":"22","protocol":"TCP","srcuser":"bob"}}"#;
+        let e = read_line(Format::WazuhAlerts, line).unwrap();
+        let f = e.flow.unwrap();
+        assert_eq!((f.src_port, f.dst_port, f.proto), (Some(1234), Some(22), 6));
+        assert_eq!(e.account.as_deref(), Some("bob"));
+    }
+
+    #[test]
+    fn alert_without_network_fields_has_no_flow() {
+        let line = r#"{"timestamp":"2026-12-01T10:00:00.000+0000","rule":{"id":"550","description":"Integrity checksum changed."},"agent":{"name":"ws"},"syscheck":{"path":"C:\\x"}}"#;
+        let e = read_line(Format::WazuhAlerts, line).unwrap();
+        assert!(e.flow.is_none());
+        assert_eq!(e.host.as_deref(), Some("ws"));
+    }
+
+    #[test]
+    fn missing_rule_is_rejected() {
+        let r = read_line(Format::WazuhAlerts, r#"{"timestamp":"x"}"#);
+        assert_eq!(r.unwrap_err().reason(), "missing:rule");
+    }
+}

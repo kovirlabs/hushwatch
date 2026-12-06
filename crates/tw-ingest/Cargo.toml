@@ -1,10 +1,20 @@
 [package]
 name = "tw-ingest"
+description = "Readers: Zeek JSON logs, Suricata EVE, Wazuh alerts, flowlanes JSON, OpenCanary JSON, with per-source counts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 rust-version.workspace = true
+
+[dependencies]
+tw-event.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tw-key.workspace = true
+tw-testgen.workspace = true
 
 [lints]
 workspace = true
