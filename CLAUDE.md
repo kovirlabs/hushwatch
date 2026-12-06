@@ -190,6 +190,19 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+D2 (ingest and keys):
+
+```
+cargo test -p tw-ingest --test d2_join              # gate; re-runs pinned Zeek and Suricata in Docker
+HUSHWATCH_SKIP_LIVE=1 cargo test --workspace         # without Docker (committed outputs only)
+cargo run -p tw-testgen -- testdata/d2               # regenerate the pcap and generated events
+cargo check --workspace --all-targets --target aarch64-unknown-linux-gnu
+cargo check --workspace --all-targets --target x86_64-unknown-linux-gnu
+```
+
+The Zeek and Suricata commands that made `testdata/d2/zeek` and
+`testdata/d2/suricata` are in `testdata/d2/README.md`.
+
 (Add milestone-specific commands here as they appear.)
 
 ## Machines
