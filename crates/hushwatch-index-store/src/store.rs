@@ -15,7 +15,7 @@ use jiff::Timestamp;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
@@ -567,13 +567,29 @@ impl Store {
     }
 
     /// Removes dated indices that are too old, then the oldest until the
-    /// store fits its limit. The newest day of a series always stays.
+    /// store fits its limit. Today's always stay.
+    ///
+    /// The date in a name comes from an event, so it can be any date. One
+    /// that lies ahead is not believed: such an index is as old as the day
+    /// it was made, and the size limit may remove it at any time.
     pub fn expire(&self, now: i64) -> Result<Vec<String>> {
-        let mut dated: Vec<(i64, String)> = self
-            .names()
-            .into_iter()
-            .filter_map(|n| Some((index_day(&n)?, n)))
-            .collect();
+        const DAY: i64 = 86_400_000;
+        let mut dated: Vec<(i64, String)> = Vec::new();
+        let mut ahead = BTreeSet::new();
+        for i in self.all() {
+            let name = i.name().to_string();
+            let Some(mut end) = index_day(&name) else {
+                continue;
+            };
+            // A day is over at another time in another time zone, and weeks
+            // are not counted the same way everywhere.
+            let slack = if name.ends_with('w') { 14 } else { 2 };
+            if end > now + slack * DAY {
+                end = end.min((i.meta().created_ms.div_euclid(DAY) + 1) * DAY);
+                ahead.insert(name.clone());
+            }
+            dated.push((end, name));
+        }
         dated.sort();
         let mut gone = Vec::new();
         if self.cfg.keep_days > 0 {
@@ -589,8 +605,11 @@ impl Store {
         if self.cfg.max_bytes > 0 {
             let mut used = self.disk_bytes();
             for (end, n) in &dated {
-                if used <= self.cfg.max_bytes || *end > now {
+                if used <= self.cfg.max_bytes {
                     break;
+                }
+                if *end > now && !ahead.contains(n) {
+                    continue;
                 }
                 let size = self.index(n).map_or(0, |i| i.disk_bytes());
                 self.delete_index(n)?;

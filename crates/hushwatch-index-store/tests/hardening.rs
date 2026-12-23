@@ -415,3 +415,48 @@ fn f6_a_cut_off_log_tail_is_kept() {
         s.close().unwrap();
     }
 }
+
+/// A date in an index name comes from an event and may be any date.
+#[test]
+fn f11_an_index_named_after_the_future_is_not_kept_for_ever() {
+    const DAY: i64 = 86_400_000;
+    let d = tempfile::tempdir().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let day = |ms| hushwatch_index_store::dates::format(ms, "yyyy.MM.dd", &jiff::tz::TimeZone::UTC);
+    let today = format!("a-{}", day(now));
+    let tomorrow = format!("a-{}", day(now + DAY));
+    let names = [today.as_str(), &tomorrow, "a-2099.01.01", "b-2099.52w"];
+
+    // By age: counted from the day it was made.
+    let s = open(d.path());
+    for n in names {
+        s.create_index(n, &serde_json::json!({})).unwrap();
+    }
+    assert_eq!(s.expire(now).unwrap(), Vec::<String>::new());
+    assert_eq!(s.expire(now + 13 * DAY).unwrap(), Vec::<String>::new());
+    let mut gone = s.expire(now + 15 * DAY).unwrap();
+    gone.sort();
+    assert_eq!(
+        gone,
+        [&today, "a-2099.01.01", "b-2099.52w"].map(String::from)
+    );
+    drop(s);
+
+    // By size: they go, and today's index stays.
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::open(Config {
+        max_bytes: 1,
+        ..Config::new(d.path())
+    })
+    .unwrap();
+    for n in names {
+        s.create_index(n, &serde_json::json!({})).unwrap();
+    }
+    s.expire(now).unwrap();
+    let mut left = s.names();
+    left.sort();
+    assert_eq!(left, [today, tomorrow]);
+}
