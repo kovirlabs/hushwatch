@@ -61,8 +61,10 @@ impl Error {
         let mut v = json!({"type": self.kind, "reason": self.reason});
         if let Some(i) = &self.index {
             v["index"] = json!(i);
-            v["resource.id"] = json!(i);
-            v["resource.type"] = json!("index_or_alias");
+            if self.kind == "index_not_found_exception" {
+                v["resource.id"] = json!(i);
+                v["resource.type"] = json!("index_or_alias");
+            }
             v["index_uuid"] = json!("_na_");
         }
         v

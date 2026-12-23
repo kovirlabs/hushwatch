@@ -985,7 +985,7 @@ pub fn search(targets: &[Target], body: &Value, now: i64) -> Result<Value> {
 
     let scope = Scope::new(targets, now);
     let docs: Docs = scope.matches(&q)?.par_iter().map(Bits::to_vec).collect();
-    let agg = if aggs.is_empty() {
+    let agg = if aggs.is_empty() || targets.is_empty() {
         None
     } else {
         Some(aggs::run(&scope, &aggs, &docs)?)

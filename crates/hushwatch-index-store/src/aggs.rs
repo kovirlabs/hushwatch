@@ -724,6 +724,21 @@ fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
             missing,
             include,
             exclude,
+            format: _,
+        } if field == "_index" => {
+            if min.max(&1) != &1 || missing.is_some() || include.is_some() || exclude.is_some() {
+                return Err(Error::unsupported("options of [terms] on [_index]"));
+            }
+            index_terms(s, a, docs, *size, order)
+        }
+        What::Terms {
+            field,
+            size,
+            order,
+            min,
+            missing,
+            include,
+            exclude,
             format,
         } => terms(
             s,
@@ -1315,6 +1330,58 @@ pub fn names(c: &tantivy::columnar::StrColumn, ords: &[u64]) -> Result<Vec<Strin
         ));
     }
     Ok(out)
+}
+
+/// `terms` on `_index`: one bucket per index with a match.
+fn index_terms(
+    s: &Scope,
+    a: &Agg,
+    docs: &Docs,
+    size: usize,
+    order: &[(By, bool)],
+) -> Result<Value> {
+    let mut rows: Vec<(&str, u64, usize)> = Vec::new();
+    for (t, target) in s.targets.iter().enumerate() {
+        let n = s.segs.iter().zip(docs).filter(|(g, _)| g.0 == t);
+        let n: u64 = n.map(|(_, d)| d.len() as u64).sum();
+        if n > 0 {
+            rows.push((&target.name, n, t));
+        }
+    }
+    if order.iter().any(|o| matches!(o.0, By::Sub(..))) {
+        return Err(Error::unsupported("ordering [_index] by a sub-aggregation"));
+    }
+    rows.sort_by(|x, y| {
+        let cmp = |(by, desc): &(By, bool)| {
+            let o = if *by == By::Count {
+                x.1.cmp(&y.1)
+            } else {
+                x.0.cmp(y.0)
+            };
+            if *desc { o.reverse() } else { o }
+        };
+        order
+            .iter()
+            .map(cmp)
+            .find(|o| *o != Ordering::Equal)
+            .unwrap_or(Ordering::Equal)
+    });
+    let other: u64 = rows.iter().skip(size).map(|r| r.1).sum();
+    rows.truncate(size);
+    spend(s, rows.len())?;
+    let list = rows
+        .iter()
+        .map(|(name, _, t)| {
+            let part: Docs = s
+                .segs
+                .iter()
+                .zip(docs)
+                .map(|(g, d)| if g.0 == *t { d.clone() } else { vec![] })
+                .collect();
+            bucket(s, a, Map::from_iter([("key".into(), json!(name))]), &part)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(json!({"doc_count_error_upper_bound": 0, "sum_other_doc_count": other, "buckets": list}))
 }
 
 #[allow(clippy::too_many_arguments)]
