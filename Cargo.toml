@@ -5,6 +5,7 @@ members = [
     "crates/tw-key",
     "crates/tw-ingest",
     "crates/tw-testgen",
+    "crates/hushwatch-index-store",
 ]
 
 [workspace.package]
@@ -12,7 +13,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.dependencies]
 tw-event = { path = "crates/tw-event" }
@@ -27,6 +28,21 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha1 = "0.11.0"
 # MIT OR Apache-2.0.
 base64 = "0.23.1"
+
+# MIT. The search library under hushwatch-index.
+tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "lz4-compression", "zstd-compression", "columnar-zstd-compression"] }
+# Unlicense OR MIT. Time zones and calendar arithmetic.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# MIT OR Apache-2.0.
+regex = "1.13.2"
+# MIT OR Apache-2.0.
+crc32fast = "1.5.6"
+unicode-segmentation = "1.14"
+fs4 = "1.1.1"
+# MIT OR Apache-2.0.
+rayon = "1.11"
+# MIT OR Apache-2.0.
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
