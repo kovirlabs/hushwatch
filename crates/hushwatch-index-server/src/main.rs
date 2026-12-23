@@ -134,7 +134,8 @@ fn serve() -> Result<(), String> {
         app.cluster = n;
     }
     app.address = listen.to_string();
-    let app = http::router(Arc::new(app)).into_make_service();
+    let state = Arc::new(app);
+    let app = http::router(state.clone()).into_make_service();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -151,6 +152,13 @@ fn serve() -> Result<(), String> {
                 stop_signal().await;
                 eprintln!("hushwatch-index: stopping");
                 h.graceful_shutdown(Some(Duration::from_secs(5)));
+            }
+        });
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                let mut l = state.cursors.lock().unwrap_or_else(|e| e.into_inner());
+                l.sweep();
             }
         });
         let second = ui.map(|a| {

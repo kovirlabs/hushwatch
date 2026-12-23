@@ -332,6 +332,8 @@ fn a_reader_cannot_write_through_any_path() {
         }
     }
     for (m, p) in [
+        ("POST", "/x/_update/_count"),
+        ("POST", "/x/_alias/_search"),
         ("GET", "/_refresh"),
         ("GET", "/x/_refresh"),
         ("GET", "/x/_flush"),
@@ -482,6 +484,74 @@ fn a_scroll_belongs_to_who_opened_it() {
         404
     );
     assert_eq!(s.send(ADMIN, "POST", "/_search/scroll", &b, None).0, 200);
+    s.stop();
+}
+
+/// Opens a scroll and returns the status and its id.
+fn open(s: &Server, who: &str, keep: &str) -> (u16, String) {
+    let p = format!("/wazuh-alerts-*/_search?scroll={keep}");
+    let (c, v) = s.send(who, "POST", &p, r#"{"size": 1}"#, None);
+    (c, v["_scroll_id"].as_str().unwrap_or("").to_string())
+}
+
+#[test]
+fn one_user_cannot_use_up_the_scrolls_of_others() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    s.load();
+    let mut ids = vec![];
+    let refused = (0..200).any(|_| {
+        let (c, id) = open(&s, READER, "1h");
+        ids.push(id);
+        c == 429
+    });
+    assert!(refused, "there is a limit");
+    assert_eq!(open(&s, ADMIN, "1m").0, 200, "and it is each user's own");
+    // An admin can free them, one or all; a reader only their own.
+    let one = json!({"scroll_id": [ids[0]]}).to_string();
+    assert_eq!(
+        s.send(ADMIN, "DELETE", "/_search/scroll", &one, None).0,
+        200
+    );
+    assert_eq!(open(&s, READER, "1m").0, 200);
+    assert_eq!(open(&s, READER, "1m").0, 429);
+    let (_, mine) = open(&s, ADMIN, "1m");
+    assert_eq!(
+        s.send(READER, "DELETE", "/_search/scroll/_all", "", None).0,
+        200
+    );
+    let b = json!({ "scroll_id": mine }).to_string();
+    assert_eq!(s.send(ADMIN, "POST", "/_search/scroll", &b, None).0, 200);
+    open(&s, READER, "1m");
+    assert_eq!(
+        s.send(ADMIN, "DELETE", "/_search/scroll/_all", "", None).1["num_freed"],
+        3
+    );
+    s.stop();
+}
+
+#[test]
+fn scrolls_end_on_time() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    s.load();
+    for bad in ["25h", "2d", "x", "-1"] {
+        assert_eq!(open(&s, READER, bad).0, 400, "{bad}");
+    }
+    let (_, id) = open(&s, READER, "1s");
+    let b = json!({ "scroll_id": id }).to_string();
+    assert_eq!(s.send(READER, "POST", "/_search/scroll", &b, None).0, 200);
+    let long = json!({ "scroll_id": id, "scroll": "25h" }).to_string();
+    assert_eq!(
+        s.send(READER, "POST", "/_search/scroll", &long, None).0,
+        400
+    );
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(
+        s.ok("GET", "/_hushwatch/stats", Value::Null)["open_scrolls"],
+        0
+    );
+    assert_eq!(s.send(READER, "POST", "/_search/scroll", &b, None).0, 404);
     s.stop();
 }
 

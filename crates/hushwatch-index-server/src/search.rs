@@ -8,6 +8,7 @@ use hushwatch_index_store::store::{Lookup, now_ms};
 use hushwatch_index_store::{Error, Result, query};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// An open scroll. Only the user who opened it can go on with it.
@@ -15,7 +16,7 @@ struct Open {
     at: Instant,
     keep: Duration,
     owner: String,
-    cursor: run::Cursor,
+    cursor: Arc<Mutex<run::Cursor>>,
 }
 
 /// Open scrolls by id.
@@ -25,7 +26,20 @@ pub struct Cursors {
     next: u64,
 }
 
-const MAX_CURSORS: usize = 50;
+/// Most open scrolls of one user, and of all users together. One user at the
+/// first limit leaves room for the others.
+const MAX_CURSORS_OF_ONE: usize = 50;
+const MAX_CURSORS: usize = 200;
+
+impl Cursors {
+    /// Ends the scrolls whose time is over and returns how many are left.
+    /// The server calls this on a timer: an open scroll keeps the files of
+    /// deleted documents on disk.
+    pub fn sweep(&mut self) -> usize {
+        self.open.retain(|_, o| o.at.elapsed() < o.keep);
+        self.open.len()
+    }
+}
 
 pub fn lookup(c: &Call) -> Lookup {
     Lookup {
@@ -152,12 +166,15 @@ pub fn search(app: &App, c: &Call, expr: &str) -> Result<Reply> {
             let mut cur = run::Cursor::open(targets, &b, now_ms())?;
             let mut r = cur.next_part()?;
             let mut l = app.cursors.lock().unwrap_or_else(|e| e.into_inner());
-            l.open.retain(|_, o| o.at.elapsed() < o.keep);
-            if l.open.len() >= MAX_CURSORS {
+            let all = l.sweep();
+            let own = l.open.values().filter(|o| o.owner == c.user.name);
+            if all >= MAX_CURSORS || own.count() >= MAX_CURSORS_OF_ONE {
                 return Err(Error::new(
                     429,
                     "too_many_scroll_contexts_exception",
-                    format!("at most {MAX_CURSORS} scrolls can be open"),
+                    format!(
+                        "at most {MAX_CURSORS_OF_ONE} scrolls of one user and {MAX_CURSORS} in all can be open"
+                    ),
                 ));
             }
             l.next += 1;
@@ -166,7 +183,7 @@ pub fn search(app: &App, c: &Call, expr: &str) -> Result<Reply> {
                 at: Instant::now(),
                 keep,
                 owner: c.user.name.clone(),
-                cursor: cur,
+                cursor: Arc::new(Mutex::new(cur)),
             };
             l.open.insert(id.clone(), open);
             r["_scroll_id"] = json!(id);
@@ -189,7 +206,7 @@ pub fn scroll(app: &App, c: &Call, in_path: Option<&str>) -> Result<Reply> {
     let b = c.json_body()?;
     let text = |k: &str| b[k].as_str().or(c.get(k)).map(str::to_string);
     let mut l = app.cursors.lock().unwrap_or_else(|e| e.into_inner());
-    l.open.retain(|_, o| o.at.elapsed() < o.keep);
+    l.sweep();
     if c.method == "DELETE" {
         let ids: Vec<String> = match (&b["scroll_id"], in_path) {
             (Value::Array(a), _) => a.iter().filter_map(|v| Some(v.as_str()?.into())).collect(),
@@ -199,7 +216,8 @@ pub fn scroll(app: &App, c: &Call, in_path: Option<&str>) -> Result<Reply> {
         };
         let before = l.open.len();
         l.open.retain(|k, o| {
-            o.owner != c.user.name || !(ids.contains(k) || ids.iter().any(|i| i == "_all"))
+            let named = ids.contains(k) || ids.iter().any(|i| i == "_all");
+            !(named && (c.admin() || o.owner == c.user.name))
         });
         let n = before - l.open.len();
         return Ok(Reply::with(
@@ -217,11 +235,17 @@ pub fn scroll(app: &App, c: &Call, in_path: Option<&str>) -> Result<Reply> {
             format!("No search context found for id [{id}]"),
         ));
     };
-    open.at = Instant::now();
     if let Some(s) = text("scroll") {
         open.keep = keep_alive(&s)?;
     }
-    let mut r = open.cursor.next_part()?;
+    open.at = Instant::now();
+    // The search itself must not keep other users' scrolls waiting.
+    let cursor = open.cursor.clone();
+    drop(l);
+    let mut r = cursor
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .next_part()?;
     r["_scroll_id"] = json!(id);
     if c.flag("rest_total_hits_as_int", false) {
         total_as_int(&mut r);

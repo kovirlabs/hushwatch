@@ -347,6 +347,7 @@ fn stats(app: &App) -> Value {
             "indices": s.quarantine.indices.iter().map(|(dir, why)| json!({"folder": dir, "why": why})).collect::<Vec<_>>(),
             "logged_writes": s.quarantine.records, "log_tail_bytes": s.quarantine.tail_bytes,
         },
+        "open_scrolls": app.cursors.lock().unwrap_or_else(|e| e.into_inner()).sweep(),
         "indices_expired": get(&k.expired), "indices": list,
     })
 }
