@@ -33,6 +33,10 @@ ssh -L 5680:127.0.0.1:5680 USER@THIS-MACHINE     # then http://127.0.0.1:5680/_u
 Indices: `wazuh-alerts-4.x-*` (alerts), `hushwatch-detections-*` (what the
 engine found, with the evidence), `hushwatch-engine-status` (its counters).
 
+A detection `table_full` means that more sources or targets were active at
+once than the engine can follow, so it may have missed something.
+`hushwatch-engine-status` shows what was counted and what was not.
+
 ## Try it
 
 `deploy/demo.sh` sends generated attacks and ordinary events through the

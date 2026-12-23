@@ -47,14 +47,21 @@ pub fn id(d: &Detection) -> String {
 }
 
 pub fn document(d: &Detection) -> Value {
-    let mut v = serde_json::to_value(d).unwrap_or_default();
-    if let Some(o) = v.as_object_mut() {
-        o.remove("ts_micros");
-        let t = time(d.ts_micros).strftime("%Y-%m-%dT%H:%M:%S%.3fZ");
-        o.insert("@timestamp".into(), t.to_string().into());
-        o.insert("mode".into(), "log-only".into());
-    }
-    v
+    let t = time(d.ts_micros).strftime("%Y-%m-%dT%H:%M:%S%.3fZ");
+    json!({
+        "@timestamp": t.to_string(),
+        "rule": d.rule,
+        "confidence": d.confidence,
+        "entity": d.entity,
+        "summary": d.summary,
+        "counted": d.counted,
+        "observed": d.observed,
+        "threshold": d.threshold,
+        "window_secs": d.window_secs,
+        "values": d.values,
+        "evidence": d.evidence,
+        "mode": "log-only",
+    })
 }
 
 /// A detection as it is sent.
@@ -63,27 +70,29 @@ pub struct Doc {
     id: String,
     ts_micros: i64,
     pub body: String,
-    /// Its evidence was refused and has been left out.
-    bare: bool,
+    /// The same without evidence, for when that is refused. Made from the
+    /// detection itself, not from `body`: evidence can hold what cannot be
+    /// read back.
+    bare: Option<String>,
 }
 
 impl Doc {
     pub fn new(d: &Detection) -> Doc {
+        let mut v = document(d);
+        let body = v.to_string();
+        v["evidence"] = json!([]);
+        v["evidence_refused"] = true.into();
         Doc {
             id: id(d),
             ts_micros: d.ts_micros,
-            body: document(d).to_string(),
-            bare: false,
+            body,
+            bare: Some(v.to_string()),
         }
     }
 
-    fn without_evidence(mut self) -> Doc {
-        let mut v: Value = serde_json::from_str(&self.body).unwrap_or_default();
-        v["evidence"] = json!([]);
-        v["evidence_refused"] = true.into();
-        self.body = v.to_string();
-        self.bare = true;
-        self
+    /// Bytes it takes in memory.
+    pub fn size(&self) -> usize {
+        self.body.len() + self.bare.as_ref().map_or(0, String::len)
     }
 }
 
@@ -230,18 +239,23 @@ impl Client {
             most = (most * 2).min(MOST);
             let mut again = Vec::new();
             let mut later = None;
-            for (d, a) in queue.drain(..n).zip(answers) {
+            for (mut d, a) in queue.drain(..n).zip(answers) {
                 match a {
                     Ok(()) => {
                         out.stored += 1;
-                        out.without_evidence += u64::from(d.bare);
+                        out.without_evidence += u64::from(d.bare.is_none());
                     }
                     Err(e) if !e.for_good => {
                         later = Some(e.why);
                         again.push(d);
                     }
-                    Err(_) if !d.bare => again.push(d.without_evidence()),
-                    Err(e) => out.refused.push((d, e.why)),
+                    Err(e) => match d.bare.take() {
+                        Some(bare) => {
+                            d.body = bare;
+                            again.push(d);
+                        }
+                        None => out.refused.push((d, e.why)),
+                    },
                 }
             }
             for d in again.into_iter().rev() {

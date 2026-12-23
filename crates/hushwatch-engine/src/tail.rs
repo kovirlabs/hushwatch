@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Longest line that is read. A longer one is passed on cut short, so it is
 /// counted as malformed.
-const MAX_LINE: usize = 4 << 20;
+const MAX_LINE: usize = 1 << 20;
 
 /// A place in a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

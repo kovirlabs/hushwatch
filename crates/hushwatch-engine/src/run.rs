@@ -16,7 +16,8 @@ use tw_event::Event;
 use tw_ingest::{Counts, Format, Reject, Tally, read_line};
 use tw_rules::{Detection, Rules};
 
-const LINK: usize = 1024;
+/// Entries between two stages. Few, because each can hold a large event.
+const LINK: usize = 128;
 /// Bytes of detections held in memory while the index does not answer. After
 /// that the stages wait, and the files hold the rest.
 const MAX_WAITING: usize = 32 << 20;
@@ -37,7 +38,7 @@ struct Parsed {
 }
 
 enum Out {
-    Found(Box<Detection>),
+    Found(Box<Doc>),
     /// Every line of an input before this place has been looked at.
     Done(usize, Place),
 }
@@ -245,7 +246,7 @@ impl Engine {
                             rules
                                 .see(e, now)
                                 .into_iter()
-                                .map(|d| Out::Found(Box::new(d))),
+                                .map(|d| Out::Found(Box::new(Doc::new(&d)))),
                         );
                     }
                     done.insert(p.input, p.place);
@@ -275,9 +276,8 @@ impl Engine {
                     let mut w = lock(&s.waiting);
                     match o {
                         Out::Found(d) => {
-                            let d = Doc::new(&d);
-                            w.bytes += d.body.len();
-                            w.found.push_back(d);
+                            w.bytes += d.size();
+                            w.found.push_back(*d);
                         }
                         Out::Done(i, p) => {
                             w.done.insert(i, p);

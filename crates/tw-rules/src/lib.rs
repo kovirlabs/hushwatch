@@ -9,9 +9,14 @@
 //! | `stuffing` | one account fails to sign in from many sources | medium |
 //! | `host_sweep` | an internal host reaches many hosts | medium |
 //! | `port_sweep` | an internal host tries many ports of one host | medium |
+//! | `table_full` | more sources, accounts or targets at once than a window can follow, so that another finding may have been missed | medium |
 //!
 //! Time is the events' own, so the same input gives the same detections. An
 //! event from the future is the exception; see [`Rules::see`].
+//!
+//! Memory is bounded, so a flood that is large enough can always push out
+//! what the rules know of somebody else. It cannot do so unseen: that is what
+//! `table_full` is for.
 
 #![forbid(unsafe_code)]
 
@@ -89,8 +94,11 @@ pub struct Rules {
     ports: Window<(IpAddr, IpAddr), (u8, u16)>,
     /// When each finding was last reported, and how large it was.
     reported: HashMap<(&'static str, String), (i64, usize)>,
-    /// The latest believable time of an event.
-    clock: Option<i64>,
+    /// The latest believable time of an event, and this machine's time when
+    /// it was seen.
+    clock: Option<(i64, i64)>,
+    /// Entities each window had lost when that was last looked at.
+    lost: [u64; 4],
     stats: Stats,
 }
 
@@ -163,20 +171,34 @@ fn is_reply(e: &Event, f: &Flow) -> bool {
 impl Rules {
     pub fn new(cfg: Config) -> Rules {
         let l = &cfg.limits;
-        let max = Limits {
+        let max = |threshold: usize| Limits {
             keys: l.max_entities,
+            close: threshold.div_ceil(2).max(2),
             values: l.max_values,
             total: l.max_total_values,
             evidence: cfg.evidence_max,
             bytes: l.max_evidence_bytes,
         };
         Rules {
-            spraying: Distinct::new(cfg.spraying.window_secs * SECOND, max),
-            stuffing: Distinct::new(cfg.stuffing.window_secs * SECOND, max),
-            hosts: Distinct::new(cfg.host_sweep.window_secs * SECOND, max),
-            ports: Distinct::new(cfg.port_sweep.window_secs * SECOND, max),
+            spraying: Distinct::new(
+                cfg.spraying.window_secs * SECOND,
+                max(cfg.spraying.threshold),
+            ),
+            stuffing: Distinct::new(
+                cfg.stuffing.window_secs * SECOND,
+                max(cfg.stuffing.threshold),
+            ),
+            hosts: Distinct::new(
+                cfg.host_sweep.window_secs * SECOND,
+                max(cfg.host_sweep.threshold),
+            ),
+            ports: Distinct::new(
+                cfg.port_sweep.window_secs * SECOND,
+                max(cfg.port_sweep.threshold),
+            ),
             reported: HashMap::new(),
             clock: None,
+            lost: [0; 4],
             stats: Stats::default(),
             cfg,
         }
@@ -210,22 +232,27 @@ impl Rules {
         s
     }
 
-    /// The time to use for an event dated `ts`.
+    /// The time to use for an event dated `ts`, if there is one.
     ///
     /// Taken at its word, one event from the future would make all later ones
     /// of the same source look too old to count, and the rules would see
     /// nothing more of it. Dropping it would hide whatever has a wrong clock.
-    /// So it is counted, and taken to have happened with the latest event
-    /// that can be believed.
-    fn believable(&mut self, ts: i64, now: i64) -> i64 {
+    /// So it is counted, and taken to have happened now. "Now" is not this
+    /// machine's time when old files are being read, but the latest believable
+    /// time of an event, moved on by what has gone by since.
+    fn believable(&mut self, ts: i64, now: i64) -> Option<i64> {
         let ahead = self.cfg.max_ahead_secs * SECOND;
         if ts > now.saturating_add(ahead) {
             self.stats.clock_ahead += 1;
-            return self.clock.unwrap_or(now);
+            let (at, seen) = self.clock?;
+            let gone = now.saturating_sub(seen).max(0);
+            return Some(at.saturating_add(gone).min(now));
         }
         let ts = ts.min(now);
-        self.clock = Some(self.clock.map_or(ts, |c| c.max(ts)));
-        ts
+        if self.clock.is_none_or(|(at, _)| ts >= at) {
+            self.clock = Some((ts, now));
+        }
+        Some(ts)
     }
 
     /// Looks at one event. `now` is the time by this machine's clock, in
@@ -235,7 +262,7 @@ impl Rules {
         let Some(ts) = e.ts_micros else {
             return self.skip("no_time");
         };
-        let ts = self.believable(ts, now);
+        let believed = self.believable(ts, now);
         if let Some(a) = source_of(e)
             && self.cfg.ignore_sources.iter().any(|n| n.contains(&a))
         {
@@ -243,6 +270,13 @@ impl Rules {
         }
         let mut found: Vec<Found> = Vec::new();
         let canary = self.canary(e);
+        // Nothing has told the time yet: only a rule without a window can
+        // look at it. The next event that can be believed changes that.
+        let ts = match (believed, &canary) {
+            (Some(t), _) => t,
+            (None, Some(_)) => now,
+            (None, None) => return self.skip("no_believable_time"),
+        };
         let failed = canary.is_none() && self.failed_sign_in(e);
         let looked = canary.is_some() || failed || self.is_connection(e);
         found.extend(canary);
@@ -257,6 +291,7 @@ impl Rules {
         if !looked {
             return self.skip("not_relevant");
         }
+        self.table_full(&mut found);
         found
             .into_iter()
             .filter_map(|f| self.report(f, ts))
@@ -267,7 +302,8 @@ impl Rules {
     fn raw(&self, e: &Event) -> Raw {
         let text = e.raw.to_string();
         let max = self.cfg.limits.max_event_bytes;
-        if text.len() <= max {
+        // What reads it later has limits on depth of its own.
+        if text.len() <= max && !deeper(&e.raw, MAX_DEPTH) {
             return text.into();
         }
         // Escaping can double it.
@@ -318,6 +354,35 @@ impl Rules {
             values: f.values,
             evidence: f.evidence,
         })
+    }
+
+    /// Says so when a window has had to forget an entity it was following.
+    fn table_full(&mut self, found: &mut Vec<Found>) {
+        let now = [
+            ("spraying", self.spraying.lost.keys, self.spraying.keys()),
+            ("stuffing", self.stuffing.lost.keys, self.stuffing.keys()),
+            ("host_sweep", self.hosts.lost.keys, self.hosts.keys()),
+            ("port_sweep", self.ports.lost.keys, self.ports.keys()),
+        ];
+        for ((rule, lost, keys), before) in now.into_iter().zip(&mut self.lost) {
+            if std::mem::replace(before, lost) == lost {
+                continue;
+            }
+            found.push(Found {
+                rule: "table_full",
+                confidence: Confidence::Medium,
+                entity: format!("rule:{rule}"),
+                summary: format!(
+                    "{rule} follows {keys} entities and had to forget one that was active: a flood may be hiding something"
+                ),
+                counted: "entities",
+                threshold: self.cfg.limits.max_entities,
+                window_secs: 0,
+                observed: keys,
+                values: vec![],
+                evidence: vec![],
+            });
+        }
     }
 
     // ---- 1: canary ----
@@ -523,8 +588,22 @@ impl Rules {
     }
 }
 
+/// Bytes of evidence in one detection.
+const MAX_SHOWN: usize = 64 << 10;
+
+/// Levels of nesting kept in evidence. Events of the sources have about six.
+const MAX_DEPTH: usize = 16;
+
+fn deeper(v: &Value, than: usize) -> bool {
+    match v {
+        Value::Array(a) => than == 0 || a.iter().any(|v| deeper(v, than - 1)),
+        Value::Object(o) => than == 0 || o.values().any(|v| deeper(v, than - 1)),
+        _ => false,
+    }
+}
+
 fn parsed(raw: &Raw) -> Value {
-    serde_json::from_str(raw).unwrap_or_default()
+    serde_json::from_str(raw).unwrap_or_else(|_| raw.to_string().into())
 }
 
 /// The first `max` bytes, or a little less to end with a whole character.
@@ -559,6 +638,15 @@ where
 {
     let all = w.values(k);
     let values = all.iter().take(max).map(|v| f(v.0)).collect();
-    let evidence = all.iter().filter_map(|v| v.2).take(max).map(parsed);
+    let mut bytes = 0;
+    let evidence = all
+        .iter()
+        .filter_map(|v| v.2)
+        .take(max)
+        .take_while(|e| {
+            bytes += e.len();
+            bytes <= MAX_SHOWN
+        })
+        .map(parsed);
     (values, evidence.collect())
 }

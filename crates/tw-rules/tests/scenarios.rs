@@ -347,24 +347,84 @@ fn f12_large_events_and_names_are_cut() {
     assert!(d[0].values.iter().all(|v| v.len() <= 200));
 }
 
-#[test]
-fn f12_a_flood_of_sources_does_not_hide_an_attack() {
+/// Eight failed sign-ins of one source, with this many of other sources
+/// between any two. Returns the rules that fired.
+fn attack_in_a_flood(others: i64) -> (Vec<&'static str>, u64) {
     let mut cfg = Config::default();
     cfg.limits.max_entities = 100;
     let mut r = Rules::new(cfg);
-    let mut n = 0;
-    for i in 0..4 {
-        for u in ["a", "b"] {
-            n += at_clock(&mut r, 60, &one(i, "203.0.113.5", &format!("{u}{i}"))).len();
-        }
-        for k in 0..500 {
-            at_clock(
-                &mut r,
-                60,
-                &one(i, &format!("198.18.{i}.{}", k % 250), &format!("n{k}")),
-            );
+    let mut fired = Vec::new();
+    for i in 0..8 {
+        let mut see = |e| fired.extend(at_clock(&mut r, 60, &e).iter().map(|d| d.rule));
+        see(one(i, "203.0.113.5", &format!("u{i}")));
+        for k in 0..others {
+            // Two accounts each, so that they look like more than noise.
+            let src = format!("198.18.{i}.{k}");
+            see(one(i, &src, &format!("n{k}")));
+            see(one(i, &src, &format!("m{k}")));
         }
     }
+    let lost = r.stats().window_losses.get("entities").copied();
+    (fired, lost.unwrap_or(0))
+}
+
+#[test]
+fn f12_f15_a_flood_of_sources_hides_nothing_unseen() {
+    let (fired, lost) = attack_in_a_flood(0);
+    assert_eq!((fired, lost), (vec!["spraying"], 0));
+    // The table overflows, and the attack is found all the same.
+    let (fired, lost) = attack_in_a_flood(40);
+    assert!(fired.contains(&"spraying") && lost > 0);
+    // A flood that is too large hides it, and is reported itself, once for
+    // each window.
+    let (fired, _) = attack_in_a_flood(240);
+    assert!(!fired.contains(&"spraying"));
+    assert_eq!(fired, ["table_full"; 2]);
+}
+
+#[test]
+fn f14_deep_events_are_cut() {
+    let mut e = one(0, "203.0.113.5", "x");
+    let deep = format!("{}1{}", "[".repeat(110), "]".repeat(110));
+    e.1["data"]["srcuser"] = "canary".into();
+    e.1["data"]["x"] = serde_json::from_str(&deep).unwrap();
+    let mut cfg = Config::default();
+    cfg.canary.accounts = vec!["canary".into()];
+    let d = run(cfg, &[e]);
+    assert_eq!((d.len(), &d[0].evidence[0]["cut"]), (1, &json!(true)));
+}
+
+#[test]
+fn f16_an_event_from_the_future_may_come_first() {
+    // A backlog of an hour, before anything has told the time.
+    let mut r = Rules::new(Config::default());
+    at_clock(&mut r, 3600, &from_the_future());
+    let n: usize = (0..8)
+        .map(|i| at_clock(&mut r, 3600, &one(i, "203.0.113.5", &format!("u{i}"))).len())
+        .sum();
     assert_eq!(n, 1);
-    assert!(r.stats().window_losses["entities"] > 0);
+    assert_eq!(r.stats().window_losses.get("late"), None);
+}
+
+#[test]
+fn f16_a_canary_does_not_wait_for_the_time() {
+    let mut r = Rules::new(Config::default());
+    let mut e = canary(4002, "10.0.0.66");
+    e.1["utc_time"] = "2099-01-01 00:00:00".into();
+    assert_eq!(at_clock(&mut r, 3600, &e).len(), 1);
+    assert!(at_clock(&mut r, 3600, &from_the_future()).is_empty());
+    assert_eq!(r.stats().not_used["no_believable_time"], 1);
+}
+
+#[test]
+fn f16_a_source_that_is_always_ahead_does_not_pile_up() {
+    // Its events are placed as time goes by, not all at one moment: eight
+    // accounts in two hours are no attack.
+    let mut r = Rules::new(Config::default());
+    at_clock(&mut r, 0, &one(0, "203.0.113.9", "x"));
+    for i in 0..12 {
+        let mut e = from_the_future();
+        e.1["data"]["srcuser"] = format!("u{i}").into();
+        assert!(at_clock(&mut r, i * 600, &e).is_empty());
+    }
 }

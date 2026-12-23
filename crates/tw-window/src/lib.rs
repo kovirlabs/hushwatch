@@ -6,13 +6,19 @@
 //! no event is dated ahead of the others: it would make them late.
 //!
 //! Memory is bounded; whatever a bound throws away is counted in [`Lost`].
-//! When there are too many keys, those whose window has passed go first, then
-//! those with the fewest values. A flood of new keys therefore pushes out
-//! other keys of its own kind, and not one that is close to a threshold.
+//! When there are too many keys, those whose window has passed go first. Then
+//! the one goes that has been without an event the longest, by order of
+//! arrival, which no sender can forge. Keys that are close to a threshold
+//! have up to half of the room to themselves, so that a flood of others does
+//! not push them out, and they do not keep new keys out either.
+//!
+//! No choice of what to drop is safe against everything: whoever brings more
+//! keys than fit between two events of another key can push that one out.
+//! [`Lost::keys`] grows when that happens, and callers must make it seen.
 
 #![forbid(unsafe_code)]
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
 
 /// What the bounds cost. A window with losses may count too few.
@@ -31,6 +37,8 @@ pub struct Lost {
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
     pub keys: usize,
+    /// A key with this many values is close to a threshold.
+    pub close: usize,
     /// Values of one key.
     pub values: usize,
     /// Values of all keys together.
@@ -59,6 +67,9 @@ struct Seen<E> {
 
 struct Slot<V, E> {
     newest: i64,
+    /// Its place in the order of arrival, and the clock then.
+    order: u64,
+    touched: i64,
     seen: HashMap<V, Seen<E>>,
     by_time: BTreeSet<(i64, V)>,
     /// Values that have evidence, and its size.
@@ -72,10 +83,13 @@ pub struct Distinct<K, V, E> {
     window: i64,
     max: Limits,
     slots: HashMap<K, Slot<V, E>>,
-    /// Keys by the time of their newest event.
-    quiet: BTreeSet<(i64, K)>,
-    /// Keys by their number of values, then by time.
-    small: BTreeSet<(usize, i64, K)>,
+    /// Keys by the arrival of their last event: the ones close to a
+    /// threshold, and all others.
+    close: BTreeMap<u64, K>,
+    far: BTreeMap<u64, K>,
+    arrivals: u64,
+    /// The latest time seen for any key.
+    clock: i64,
     total: usize,
     bytes: usize,
     pub lost: Lost,
@@ -98,8 +112,10 @@ where
                 ..max
             },
             slots: HashMap::new(),
-            quiet: BTreeSet::new(),
-            small: BTreeSet::new(),
+            close: BTreeMap::new(),
+            far: BTreeMap::new(),
+            arrivals: 0,
+            clock: i64::MIN,
             total: 0,
             bytes: 0,
             lost: Lost::default(),
@@ -115,14 +131,17 @@ where
             self.lost.late += 1;
             return self.slots.get(key).map_or(0, |s| s.seen.len());
         }
+        self.clock = self.clock.max(ts);
         if !self.slots.contains_key(key) && self.slots.len() >= self.max.keys {
-            self.make_room(ts, key);
+            self.make_room(key);
         }
         let need = evidence.bytes();
-        while self.bytes.saturating_add(need) > self.max.bytes && self.drop_passed(ts, key) {}
+        while self.bytes.saturating_add(need) > self.max.bytes && self.drop_passed(key) {}
 
         let mut s = self.take(key).unwrap_or_else(|| Slot {
             newest,
+            order: 0,
+            touched: 0,
             seen: HashMap::new(),
             by_time: BTreeSet::new(),
             shown: 0,
@@ -156,7 +175,7 @@ where
             self.lost.values += u64::from(!passed);
         }
         self.put(key, s);
-        while self.total > self.max.total && self.make_room(ts, key) {}
+        while self.total > self.max.total && self.make_room(key) {}
         while self.total > self.max.total {
             // Only this key is left.
             let Some(mut s) = self.take(key) else { break };
@@ -171,36 +190,60 @@ where
 
     fn take(&mut self, key: &K) -> Option<Slot<V, E>> {
         let s = self.slots.remove(key)?;
-        self.quiet.remove(&(s.newest, key.clone()));
-        self.small.remove(&(s.seen.len(), s.newest, key.clone()));
+        self.close.remove(&s.order);
+        self.far.remove(&s.order);
         self.total -= s.seen.len();
         self.bytes -= s.bytes;
         Some(s)
     }
 
-    fn put(&mut self, key: &K, s: Slot<V, E>) {
-        self.quiet.insert((s.newest, key.clone()));
-        self.small.insert((s.seen.len(), s.newest, key.clone()));
+    /// Puts a key back as the last to have arrived.
+    fn put(&mut self, key: &K, mut s: Slot<V, E>) {
+        self.arrivals += 1;
+        (s.order, s.touched) = (self.arrivals, self.clock);
+        if s.seen.len() >= self.max.close {
+            self.close.insert(s.order, key.clone());
+        } else {
+            self.far.insert(s.order, key.clone());
+        }
         self.total += s.seen.len();
         self.bytes += s.bytes;
         self.slots.insert(key.clone(), s);
-    }
-
-    /// Drops the quietest key if its window has passed. That loses nothing.
-    fn drop_passed(&mut self, ts: i64, except: &K) -> bool {
-        let old = self.quiet.iter().find(|(_, k)| k != except);
-        match old.cloned() {
-            Some((t, k)) if t <= ts.saturating_sub(self.window) => self.take(&k).is_some(),
-            _ => false,
+        if self.close.len() > (self.max.keys / 2).max(1)
+            && let Some((_, k)) = self.close.pop_first()
+        {
+            // It joins the others as the last of them to go.
+            self.arrivals += 1;
+            if let Some(s) = self.slots.get_mut(&k) {
+                s.order = self.arrivals;
+            }
+            self.far.insert(self.arrivals, k);
         }
     }
 
-    fn make_room(&mut self, ts: i64, except: &K) -> bool {
-        if self.drop_passed(ts, except) {
+    /// The key without an event for the longest, of one kind.
+    fn oldest(of: &BTreeMap<u64, K>, except: &K) -> Option<K> {
+        of.values().find(|k| *k != except).cloned()
+    }
+
+    /// Drops a key that has had no event for a whole window. That loses
+    /// nothing. By the common clock, and not by the times of its own events:
+    /// those of a source whose clock is slow always look old.
+    fn drop_passed(&mut self, except: &K) -> bool {
+        let start = self.clock.saturating_sub(self.window);
+        let passed = [&self.far, &self.close]
+            .into_iter()
+            .filter_map(|of| Self::oldest(of, except))
+            .find(|k| self.slots.get(k).is_some_and(|s| s.touched <= start));
+        passed.is_some_and(|k| self.take(&k).is_some())
+    }
+
+    fn make_room(&mut self, except: &K) -> bool {
+        if self.drop_passed(except) {
             return true;
         }
-        let least = self.small.iter().find(|(_, _, k)| k != except);
-        let Some((_, _, k)) = least.cloned() else {
+        let least = Self::oldest(&self.far, except).or_else(|| Self::oldest(&self.close, except));
+        let Some(k) = least else {
             return false;
         };
         self.lost.keys += 1;
@@ -246,6 +289,7 @@ mod tests {
     fn max(keys: usize, values: usize) -> Limits {
         Limits {
             keys,
+            close: 4,
             values,
             total: 1_000_000,
             evidence: 1000,
@@ -329,11 +373,11 @@ mod tests {
     }
 
     #[test]
-    fn f12_a_flood_of_new_keys_does_not_flush_one_that_is_being_counted() {
+    fn f12_a_flood_of_new_keys_does_not_flush_one_that_is_close() {
         for lim in [
             max(100, 1000),
             Limits {
-                total: 100,
+                total: 200,
                 ..max(10_000, 1000)
             },
         ] {
@@ -341,14 +385,68 @@ mod tests {
             let mut n = 0;
             for v in 0..40 {
                 n = w.add(&-1, 1, v, "");
-                // Two at once, so that it is not the newest key when more come.
-                n = n.max(w.add(&-1, 1, v + 100, ""));
-                for k in 0..500 {
+                // The first few come in peace.
+                for k in 0..if v < 3 { 0 } else { 500 } {
                     w.add(&(v * 1000 + k), 2, 0, "");
                 }
             }
-            assert_eq!(n, 80);
+            assert_eq!(n, 40);
             assert!(w.lost.keys > 0);
         }
+    }
+
+    #[test]
+    fn f15_keys_that_are_close_do_not_fill_the_table() {
+        let mut w = Distinct::new(1000, max(100, 1000));
+        for k in 0..1000 {
+            for v in 0..5 {
+                w.add(&k, 1, v, "");
+            }
+        }
+        // Between two events of a new key come fewer than half the table.
+        let mut n = 0;
+        for v in 0..10 {
+            n = w.add(&-1, 1, v, "");
+            for k in 0..8 {
+                for x in 0..5 {
+                    w.add(&(2000 + v * 100 + k), 1, x, "");
+                }
+            }
+        }
+        assert_eq!(n, 10);
+    }
+
+    #[test]
+    fn f15_a_source_with_a_slow_clock_is_not_dropped_as_passed() {
+        let mut w = Distinct::new(10, max(3, 10));
+        for v in 0..4 {
+            w.add(&"slow", v, v, "");
+            w.add(&"a", 5000 + v, 0, "");
+            w.add(&"b", 5000 + v, 0, "");
+            w.add(&"c", 5000 + v, 0, "");
+        }
+        // It is dropped, for want of room, and that is counted.
+        assert!(w.lost.keys > 0);
+    }
+
+    #[test]
+    fn f15_decoys_do_not_keep_new_keys_out() {
+        let mut w = Distinct::new(1000, max(100, 1000));
+        // The table is full of keys with two values, and more of them come.
+        let mut decoy = 0;
+        let mut decoys = |w: &mut Distinct<i32, i32, &str>, n| {
+            for _ in 0..n {
+                decoy += 1;
+                w.add(&decoy, 1, 0, "");
+                w.add(&decoy, 1, 1, "");
+            }
+        };
+        decoys(&mut w, 200);
+        let mut n = 0;
+        for v in 0..40 {
+            n = w.add(&-1, 1, v, "");
+            decoys(&mut w, 20);
+        }
+        assert_eq!(n, 40);
     }
 }

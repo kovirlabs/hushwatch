@@ -215,3 +215,28 @@ fn f13_a_busy_index_loses_nothing() {
     assert_eq!(who.len(), 3, "{s}");
     assert_eq!(s["detections_set_aside"], 0, "{s}");
 }
+
+#[test]
+fn f14_a_deeply_nested_event_does_not_empty_its_detection() {
+    // The index refuses everything that comes with evidence.
+    let (url, stored) = index(|_, ops| {
+        let bare = |d: &Value| d["evidence"] == json!([]);
+        Ok(ops
+            .iter()
+            .map(|(_, d)| if bare(d) { 201 } else { 400 })
+            .collect())
+    });
+    let d = tempfile::tempdir().unwrap();
+    for deep in [10, 125] {
+        stored.lock().unwrap().clear();
+        let nested = format!("{}1{}", "[".repeat(deep), "]".repeat(deep));
+        let line = touch("10.0.0.1", &now(), "DEEP").replace("\"DEEP\"", &nested);
+        let dir = d.path().join(deep.to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let s = run(&dir, &url, &line, &stored, 1);
+        let stored = stored.lock().unwrap();
+        assert_eq!(stored.len(), 1, "{deep}: {s}");
+        assert_eq!(stored[0].1["rule"], "canary", "{deep}: {:?}", stored[0]);
+        assert_eq!(stored[0].1["entity"], "addr:10.0.0.1");
+    }
+}

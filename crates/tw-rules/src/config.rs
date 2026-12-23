@@ -156,8 +156,8 @@ impl Config {
                 "max_ahead_secs and quiet_secs must be 0 to {MAX_SECS}"
             ));
         }
-        if c.limits.max_entities == 0 {
-            return Err("limits.max_entities must be 1 or more".into());
+        if c.limits.max_entities < 2 {
+            return Err("limits.max_entities must be 2 or more".into());
         }
         Ok(())
     }
