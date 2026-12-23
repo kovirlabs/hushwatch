@@ -8,6 +8,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use hushwatch_index_store::Error;
+use hushwatch_index_store::mapping::glob;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,6 +29,10 @@ pub struct Call {
 }
 
 impl Call {
+    pub fn admin(&self) -> bool {
+        self.user.role == Role::Admin
+    }
+
     pub fn get(&self, k: &str) -> Option<&str> {
         self.query.get(k).map(String::as_str)
     }
@@ -121,22 +126,6 @@ fn cross_site(m: &Method, h: &HeaderMap) -> bool {
     header(h, "origin").is_some_and(|o| o.split_once("://").is_none_or(|(_, o)| o != host))
 }
 
-/// What a user who may only search can call.
-fn reader_may(m: &Method, path: &[String]) -> bool {
-    match *m {
-        Method::GET | Method::HEAD => !path
-            .iter()
-            .any(|p| p == "_refresh" || p == "_flush" || p == "_forcemerge"),
-        Method::POST => matches!(
-            path.last().map(String::as_str),
-            Some(
-                "_search" | "_msearch" | "_count" | "_mget" | "_field_caps" | "_analyze" | "scroll"
-            )
-        ),
-        _ => false,
-    }
-}
-
 async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
     let h = &parts.headers;
@@ -190,7 +179,6 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     let (Some(path), Some(query)) = (path, query) else {
         return finish(
             error(&Error::illegal("the URL is not valid UTF-8")),
-            None,
             false,
             false,
             opaque,
@@ -201,17 +189,6 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     if read && let Some(r) = ui::serve(&path, accept) {
         return r;
     }
-    if user.role == Role::Reader && !reader_may(&parts.method, &path) {
-        let e = Error::new(
-            403,
-            "security_exception",
-            format!(
-                "no permissions for this request and User [name={}, backend_roles=[reader], requestedTenant=null]",
-                user.name
-            ),
-        );
-        return finish(error(&e), None, false, false, opaque);
-    }
     if header(h, "content-encoding").is_some_and(|e| e != "identity") {
         return finish(
             error(&Error::new(
@@ -219,7 +196,6 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
                 "unsupported_media_type",
                 "compressed request bodies are not supported",
             )),
-            None,
             false,
             false,
             opaque,
@@ -232,14 +208,18 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
                 "content_too_long_exception",
                 "the request body is larger than 100 MB or was cut off",
             )),
-            None,
             false,
             false,
             opaque,
         );
     };
     let head = parts.method == Method::HEAD;
-    let filter = query.get("filter_path").cloned();
+    let filter = match query.get("filter_path").map(|f| Filter::parse(f)) {
+        None => None,
+        Some(Ok(f)) => Some(f),
+        // Refused before the call is carried out, not after.
+        Some(Err(e)) => return finish(error(&e), false, head, opaque),
+    };
     let pretty = query.get("pretty").is_some_and(|v| v != "false");
     let call = Call {
         method: if head {
@@ -257,7 +237,14 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         return text(StatusCode::SERVICE_UNAVAILABLE, "stopping");
     };
     let work = app.clone();
-    let reply = tokio::task::spawn_blocking(move || api::route(&work, &call)).await;
+    let reply = tokio::task::spawn_blocking(move || {
+        let r = api::route(&work, &call)?;
+        Ok(match (r.body, filter) {
+            (Payload::Json(v), Some(f)) if r.status < 400 => Reply::with(r.status, f.apply(v)),
+            (body, _) => Reply { body, ..r },
+        })
+    })
+    .await;
     let reply = match reply {
         Ok(Ok(r)) => r,
         Ok(Err(e)) => error(&e),
@@ -265,27 +252,17 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
             "the request failed inside the server; see its log",
         )),
     };
-    finish(reply, filter, pretty, head, opaque)
+    finish(reply, pretty, head, opaque)
 }
 
 fn error(e: &Error) -> Reply {
     Reply::with(e.status, e.body())
 }
 
-fn finish(
-    r: Reply,
-    filter: Option<String>,
-    pretty: bool,
-    head: bool,
-    opaque: Option<HeaderValue>,
-) -> Response {
+fn finish(r: Reply, pretty: bool, head: bool, opaque: Option<HeaderValue>) -> Response {
     let (kind, body) = match r.body {
         Payload::Text(s) => ("text/plain; charset=UTF-8", s),
         Payload::Json(v) => {
-            let v = match &filter {
-                Some(f) if r.status < 400 => filter_path(&v, f),
-                _ => v,
-            };
             let s = if pretty {
                 format!("{v:#}\n")
             } else {
@@ -317,84 +294,126 @@ fn finish(
     out
 }
 
-/// `filter_path`: dotted patterns with `*` (one level) and `**` (any).
-fn filter_path(v: &Value, spec: &str) -> Value {
-    let (no, yes): (Vec<&str>, Vec<&str>) = spec
-        .split(',')
-        .filter(|s| !s.is_empty())
-        .partition(|s| s.starts_with('-'));
-    let split = |l: Vec<&str>| -> Vec<Vec<String>> {
-        l.iter()
-            .map(|p| {
-                p.trim_start_matches('-')
-                    .split('.')
-                    .map(Into::into)
-                    .collect()
-            })
-            .collect()
-    };
-    let mut out = if yes.is_empty() {
-        Some(v.clone())
-    } else {
-        keep(v, &split(yes))
-    };
-    for p in split(no) {
-        if let Some(o) = &mut out {
-            cut(o, &p);
-        }
-    }
-    out.unwrap_or_else(|| json!({}))
+/// `filter_path`: dotted patterns with `*` (one level) and `**` (any number
+/// of levels); a pattern that starts with `-` leaves out what it names.
+///
+/// The places reached in the patterns are kept as a set, so the work at each
+/// value is bounded by the number of pattern parts, however they repeat.
+struct Filter {
+    keep: Vec<Vec<String>>,
+    cut: Vec<Vec<String>>,
 }
 
-fn keep(v: &Value, pats: &[Vec<String>]) -> Option<Value> {
-    if pats.iter().any(|p| p.is_empty()) {
-        return Some(v.clone());
-    }
-    match v {
-        Value::Object(o) => {
-            let mut m = Map::new();
-            for (k, x) in o {
-                let mut next = Vec::new();
-                for p in pats {
-                    if p[0] == "**" {
-                        next.push(p.clone());
-                        if p.get(1)
-                            .is_some_and(|q| hushwatch_index_store::mapping::glob(q, k))
-                        {
-                            next.push(p[2..].to_vec());
-                        }
-                    } else if hushwatch_index_store::mapping::glob(&p[0], k) {
-                        next.push(p[1..].to_vec());
-                    }
+/// Most parts in all patterns together. The dashboard sends fewer than ten.
+const MAX_FILTER_PARTS: usize = 256;
+
+/// Places in the patterns: which pattern, and the part to match next.
+type Places = Vec<(usize, usize)>;
+
+impl Filter {
+    fn parse(spec: &str) -> Result<Filter, Error> {
+        let mut f = Filter {
+            keep: vec![],
+            cut: vec![],
+        };
+        let mut n = 0;
+        for s in spec.split(',').filter(|s| !s.is_empty()) {
+            let (list, s) = match s.strip_prefix('-') {
+                Some(s) => (&mut f.cut, s),
+                None => (&mut f.keep, s),
+            };
+            let mut parts: Vec<String> = Vec::new();
+            for p in s.split('.') {
+                n += 1;
+                if n > MAX_FILTER_PARTS {
+                    return Err(Error::illegal(format!(
+                        "[filter_path] has more than {MAX_FILTER_PARTS} parts"
+                    )));
                 }
-                if !next.is_empty()
-                    && let Some(x) = keep(x, &next)
-                {
-                    m.insert(k.clone(), x);
+                // Several `**` in a row mean the same as one.
+                if p != "**" || parts.last().is_none_or(|l| l != "**") {
+                    parts.push(p.into());
                 }
             }
+            list.push(parts);
+        }
+        Ok(f)
+    }
+
+    fn apply(&self, v: Value) -> Value {
+        let start = |l: &[Vec<String>]| -> Places { (0..l.len()).map(|i| (i, 0)).collect() };
+        let mut v = if self.keep.is_empty() {
+            v
+        } else {
+            keep(v, &self.keep, &start(&self.keep)).unwrap_or_else(|| json!({}))
+        };
+        if !self.cut.is_empty() {
+            cut(&mut v, &self.cut, &start(&self.cut));
+        }
+        v
+    }
+}
+
+/// The places after going down to `key`, or nothing if a pattern ends there.
+fn step(pats: &[Vec<String>], at: &Places, key: &str) -> Option<Places> {
+    let mut next = Places::new();
+    for &(p, i) in at {
+        let part = &pats[p][i];
+        let any = part == "**";
+        if any {
+            next.push((p, i));
+        }
+        let i = i + usize::from(any);
+        match pats[p].get(i) {
+            None => return None,
+            Some(q) if glob(q, key) => {
+                if i + 1 == pats[p].len() {
+                    return None;
+                }
+                next.push((p, i + 1));
+            }
+            Some(_) => {}
+        }
+    }
+    next.sort_unstable();
+    next.dedup();
+    Some(next)
+}
+
+fn keep(v: Value, pats: &[Vec<String>], at: &Places) -> Option<Value> {
+    match v {
+        Value::Object(o) => {
+            let part = o.into_iter().filter_map(|(k, x)| {
+                let x = match step(pats, at, &k) {
+                    None => Some(x),
+                    Some(n) if n.is_empty() => None,
+                    Some(n) => keep(x, pats, &n),
+                };
+                Some((k, x?))
+            });
+            let m: Map<String, Value> = part.collect();
             (!m.is_empty()).then_some(Value::Object(m))
         }
         Value::Array(a) => {
-            let l: Vec<Value> = a.iter().filter_map(|x| keep(x, pats)).collect();
+            let l: Vec<Value> = a.into_iter().filter_map(|x| keep(x, pats, at)).collect();
             (!l.is_empty()).then_some(Value::Array(l))
         }
         _ => None,
     }
 }
 
-fn cut(v: &mut Value, p: &[String]) {
+fn cut(v: &mut Value, pats: &[Vec<String>], at: &Places) {
     match v {
-        Value::Array(a) => a.iter_mut().for_each(|x| cut(x, p)),
-        Value::Object(o) => {
-            if p.len() == 1 {
-                o.retain(|k, _| !hushwatch_index_store::mapping::glob(&p[0], k));
-            } else {
-                o.iter_mut()
-                    .filter(|(k, _)| hushwatch_index_store::mapping::glob(&p[0], k))
-                    .for_each(|(_, x)| cut(x, &p[1..]));
+        Value::Array(a) => a.iter_mut().for_each(|x| cut(x, pats, at)),
+        Value::Object(o) => o.retain(|k, x| match step(pats, at, k) {
+            None => false,
+            Some(n) => {
+                if !n.is_empty() {
+                    cut(x, pats, &n);
+                }
+                true
             }
-        }
+        }),
         _ => {}
     }
 }
@@ -405,6 +424,7 @@ mod tests {
 
     #[test]
     fn filter_paths() {
+        let filter_path = |v: &Value, f: &str| Filter::parse(f).unwrap().apply(v.clone());
         let v = json!({"nodes": {"a": {"version": "1", "ip": "x", "http": {"p": 1}}}, "z": 1});
         assert_eq!(
             filter_path(&v, "nodes.*.version,nodes.*.http.p"),
@@ -416,6 +436,14 @@ mod tests {
         );
         assert_eq!(filter_path(&v, "-nodes"), json!({"z": 1}));
         assert_eq!(filter_path(&v, "nope"), json!({}));
+        assert_eq!(filter_path(&v, "**"), v);
+        assert_eq!(filter_path(&v, "nodes.**"), json!({"nodes": v["nodes"]}));
+        assert_eq!(filter_path(&v, "**.**.http.**.p"), filter_path(&v, "**.p"));
+        assert_eq!(
+            filter_path(&v, "nodes,-**.http,-**.ip"),
+            json!({"nodes": {"a": {"version": "1"}}})
+        );
+        assert!(Filter::parse(&["a"; 257].join(".")).is_err());
     }
 
     #[test]

@@ -297,6 +297,9 @@ fn uuid() -> String {
 pub struct Lookup {
     pub ignore_unavailable: bool,
     pub allow_no_indices: bool,
+    /// Also find indices whose own name starts with a dot. They hold the
+    /// data of programs, such as the dashboard's.
+    pub system: bool,
 }
 
 impl Default for Lookup {
@@ -304,6 +307,7 @@ impl Default for Lookup {
         Lookup {
             ignore_unavailable: false,
             allow_no_indices: true,
+            system: true,
         }
     }
 }
@@ -793,6 +797,7 @@ impl Store {
             .all()
             .into_iter()
             .map(|i| (i.name(), i.clone(), i.meta()))
+            .filter(|(name, ..)| how.system || !name.starts_with('.'))
             .collect();
         let mut out: BTreeMap<String, (Arc<Idx>, Option<Value>)> = BTreeMap::new();
         let expr = if expr.is_empty() || expr == "_all" {
@@ -1354,6 +1359,7 @@ impl Store {
                 continue;
             }
             let strict = Lookup {
+                system: true,
                 ignore_unavailable: false,
                 allow_no_indices: false,
             };

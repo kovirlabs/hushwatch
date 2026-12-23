@@ -17,11 +17,31 @@ const NODE_VERSION: &str = "2.19.6";
 /// The version on the front page, which Filebeat 7.10.2 needs.
 const COMPAT_VERSION: &str = "7.10.2";
 
+/// Answers a call. A user who may only search never gets to [`write`], so
+/// what is not listed in [`read`] is refused for them, whatever its path.
 pub fn route(app: &App, c: &Call) -> Result<Reply> {
     let p: Vec<&str> = c.path.iter().map(String::as_str).collect();
-    let m = c.method.as_str();
+    if let Some(r) = read(app, c, &p)? {
+        return Ok(r);
+    }
+    if !c.admin() {
+        return Err(Error::new(
+            403,
+            "security_exception",
+            format!(
+                "no permissions for this request and User [name={}, backend_roles=[reader], requestedTenant=null]",
+                c.user.name
+            ),
+        ));
+    }
+    write(app, c, &p)
+}
+
+/// Calls that change nothing but the caller's own scrolls. New ones belong
+/// here only if that is true of them for every method they list.
+fn read(app: &App, c: &Call, p: &[&str]) -> Result<Option<Reply>> {
     let store = &app.store;
-    Ok(match (m, &p[..]) {
+    Ok(Some(match (c.method.as_str(), p) {
         ("GET", []) => Reply::ok(front(app)),
         ("GET", ["_nodes" | "_nodes_info", ..])
             if !p.contains(&"stats") && !p.contains(&"hot_threads") =>
@@ -38,13 +58,76 @@ pub fn route(app: &App, c: &Call) -> Result<Reply> {
         ("GET", ["_hushwatch", "stats"]) => Reply::ok(stats(app)),
 
         (
-            "GET" | "PUT" | "POST" | "DELETE",
+            "GET",
             [
                 "_template" | "_index_template" | "_component_template",
                 rest @ ..,
             ],
         ) if rest.len() < 2 => templates(app, c, p[0], rest.first().copied())?,
-        ("GET" | "PUT" | "DELETE", ["_ingest", "pipeline", rest @ ..]) if rest.len() < 2 => {
+        ("GET", ["_ingest", "pipeline", rest @ ..]) if rest.len() < 2 => {
+            pipelines(app, c, rest.first().copied())?
+        }
+
+        ("GET", ["_aliases" | "_alias"]) => Reply::ok(aliases(app, c, "*", None)?.0),
+        ("GET", ["_alias", name]) => alias_reply(app, c, "*", name)?,
+        ("GET", ["_mapping" | "_mappings"]) => Reply::ok(mappings(app, c, "*")?),
+        ("GET", ["_settings"]) => Reply::ok(settings(app, c, "*")?),
+        ("GET" | "POST", ["_mget"]) => docs::mget(app, c, None)?,
+        ("GET" | "POST", ["_search"]) => search::search(app, c, "*")?,
+        ("GET" | "POST" | "DELETE", ["_search", "scroll", rest @ ..]) => {
+            search::scroll(app, c, rest.first().copied())?
+        }
+        ("GET" | "POST", ["_msearch"]) => search::msearch(app, c, None)?,
+        ("GET" | "POST", ["_count"]) => search::count(app, c, "*")?,
+        ("GET" | "POST", ["_field_caps"]) => search::field_caps(app, c, "*")?,
+        ("GET", ["_resolve", "index", e]) => Reply::ok(resolve(app, c, e)?),
+        ("GET", ["_plugins" | "_opendistro", "_security", rest @ ..]) => security::route(c, rest)?,
+
+        ("GET" | "POST", ["_analyze"]) => analyze(c)?,
+        // Retention is by age and size here, so there are no policies.
+        ("GET", ["_plugins" | "_opendistro", "_ism", "policies"]) => {
+            Reply::ok(json!({"policies": [], "total_policies": 0}))
+        }
+
+        (_, [first, ..]) if first.starts_with('_') => return Ok(None),
+
+        ("GET", [i, "_aliases" | "_alias"]) => Reply::ok(aliases(app, c, i, None)?.0),
+        ("GET", [i, "_alias" | "_aliases", name]) => alias_reply(app, c, i, name)?,
+        ("GET", [i, "_mapping" | "_mappings"]) => Reply::ok(mappings(app, c, i)?),
+        ("GET", [i, "_settings"]) => Reply::ok(settings(app, c, i)?),
+        ("GET" | "POST", [i, "_mget"]) => docs::mget(app, c, Some(i))?,
+        ("GET" | "POST", [_, "_analyze"]) => analyze(c)?,
+        ("GET" | "POST", [i, "_search"]) => search::search(app, c, i)?,
+        ("GET" | "POST", [i, "_msearch"]) => search::msearch(app, c, Some(i))?,
+        ("GET" | "POST", [i, "_count"]) => search::count(app, c, i)?,
+        ("GET" | "POST", [i, "_field_caps"]) => search::field_caps(app, c, i)?,
+        ("GET", [i, "_stats", ..]) => Reply::ok(index_stats(app, c, i)?),
+        ("GET", [i, "_doc", id]) => docs::get(app, c, i, id)?,
+        ("GET", [i, "_source", id]) => docs::source(app, c, i, id)?,
+
+        ("GET", [i]) => {
+            let mut out = Map::new();
+            for (i, _) in store.lookup(i, search::lookup(c))? {
+                let m = i.meta();
+                out.insert(m.name.clone(), json!({"aliases": m.aliases, "mappings": shown(&m.mapping), "settings": index_settings(&i)}));
+            }
+            Reply::ok(Value::Object(out))
+        }
+        _ => return Ok(None),
+    }))
+}
+
+fn write(app: &App, c: &Call, p: &[&str]) -> Result<Reply> {
+    let store = &app.store;
+    Ok(match (c.method.as_str(), p) {
+        (
+            "PUT" | "POST" | "DELETE",
+            [
+                "_template" | "_index_template" | "_component_template",
+                rest @ ..,
+            ],
+        ) if rest.len() < 2 => templates(app, c, p[0], rest.first().copied())?,
+        ("PUT" | "DELETE", ["_ingest", "pipeline", rest @ ..]) if rest.len() < 2 => {
             pipelines(app, c, rest.first().copied())?
         }
 
@@ -57,10 +140,14 @@ pub fn route(app: &App, c: &Call) -> Result<Reply> {
             )?;
             Reply::ack()
         }
-        ("GET", ["_aliases" | "_alias"]) => Reply::ok(aliases(app, "*", None)?.0),
-        ("GET", ["_alias", name]) => alias_reply(app, "*", name)?,
-        ("GET", [i, "_aliases" | "_alias"]) => Reply::ok(aliases(app, i, None)?.0),
-        ("GET", [i, "_alias" | "_aliases", name]) => alias_reply(app, i, name)?,
+        ("POST" | "PUT", ["_bulk"]) => docs::bulk(app, c, None)?,
+        ("GET" | "POST", ["_refresh"]) => refresh(app, c, "*")?,
+        ("GET" | "POST", ["_flush"]) => flush(app, c, "*")?,
+
+        (_, ["_plugins" | "_opendistro", "_security", rest @ ..]) => security::route(c, rest)?,
+
+        (_, [first, ..]) if first.starts_with('_') => return Err(unknown(c)),
+
         ("PUT" | "POST", [i, "_alias" | "_aliases", name]) => {
             let mut a = c.json_body()?.as_object().cloned().unwrap_or_default();
             a.insert("index".into(), json!(i));
@@ -73,8 +160,6 @@ pub fn route(app: &App, c: &Call) -> Result<Reply> {
             Reply::ack()
         }
 
-        ("GET", ["_mapping" | "_mappings"]) => Reply::ok(mappings(app, c, "*")?),
-        ("GET", [i, "_mapping" | "_mappings"]) => Reply::ok(mappings(app, c, i)?),
         ("PUT" | "POST", [i, "_mapping" | "_mappings"]) => {
             let b = c.json_body()?;
             for (i, _) in store.lookup(
@@ -88,8 +173,6 @@ pub fn route(app: &App, c: &Call) -> Result<Reply> {
             }
             Reply::ack()
         }
-        ("GET", ["_settings"]) => Reply::ok(settings(app, c, "*")?),
-        ("GET", [i, "_settings"]) => Reply::ok(settings(app, c, i)?),
         ("PUT", [i, "_settings"]) => {
             store.put_settings(
                 i,
@@ -102,34 +185,7 @@ pub fn route(app: &App, c: &Call) -> Result<Reply> {
             Reply::ack()
         }
 
-        ("POST" | "PUT", ["_bulk"]) => docs::bulk(app, c, None)?,
         ("POST" | "PUT", [i, "_bulk"]) => docs::bulk(app, c, Some(i))?,
-        ("GET" | "POST", ["_mget"]) => docs::mget(app, c, None)?,
-        ("GET" | "POST", [i, "_mget"]) => docs::mget(app, c, Some(i))?,
-        ("GET" | "POST", ["_search"]) => search::search(app, c, "*")?,
-        ("GET" | "POST" | "DELETE", ["_search", "scroll", rest @ ..]) => {
-            search::scroll(app, c, rest.first().copied())?
-        }
-        ("GET" | "POST", ["_msearch"]) => search::msearch(app, c, None)?,
-        ("GET" | "POST", ["_count"]) => search::count(app, c, "*")?,
-        ("GET" | "POST", ["_field_caps"]) => search::field_caps(app, c, "*")?,
-        ("GET" | "POST", ["_analyze"]) | ("GET" | "POST", [_, "_analyze"]) => analyze(c)?,
-        ("GET", ["_resolve", "index", e]) => Reply::ok(resolve(app, e)?),
-        ("GET" | "POST", ["_refresh"]) => refresh(app, c, "*")?,
-        ("GET" | "POST", ["_flush"]) => flush(app, c, "*")?,
-
-        (_, ["_plugins" | "_opendistro", "_security", rest @ ..]) => security::route(c, rest)?,
-        // Retention is by age and size here, so there are no policies.
-        ("GET", ["_plugins" | "_opendistro", "_ism", "policies"]) => {
-            Reply::ok(json!({"policies": [], "total_policies": 0}))
-        }
-
-        (_, [first, ..]) if first.starts_with('_') => return Err(unknown(c)),
-
-        ("GET" | "POST", [i, "_search"]) => search::search(app, c, i)?,
-        ("GET" | "POST", [i, "_msearch"]) => search::msearch(app, c, Some(i))?,
-        ("GET" | "POST", [i, "_count"]) => search::count(app, c, i)?,
-        ("GET" | "POST", [i, "_field_caps"]) => search::field_caps(app, c, i)?,
         ("GET" | "POST", [i, "_refresh"]) => refresh(app, c, i)?,
         ("GET" | "POST", [i, "_flush"]) => flush(app, c, i)?,
         ("POST", [i, "_forcemerge"]) => {
@@ -137,7 +193,6 @@ pub fn route(app: &App, c: &Call) -> Result<Reply> {
             l.iter().try_for_each(|(i, _)| i.force_merge())?;
             Reply::ok(json!({"_shards": search::shards(l.len())}))
         }
-        ("GET", [i, "_stats", ..]) => Reply::ok(index_stats(app, c, i)?),
         ("POST", [i, "_delete_by_query"]) => {
             let start = std::time::Instant::now();
             let b = c.json_body()?;
@@ -165,20 +220,9 @@ pub fn route(app: &App, c: &Call) -> Result<Reply> {
         ("PUT" | "POST", [i, "_create", id]) => docs::write(app, c, i, Action::Create, Some(id))?,
         ("POST", [i, "_update", id]) => docs::write(app, c, i, Action::Update, Some(id))?,
         ("DELETE", [i, "_doc", id]) => docs::write(app, c, i, Action::Delete, Some(id))?,
-        ("GET", [i, "_doc", id]) => docs::get(app, c, i, id)?,
-        ("GET", [i, "_source", id]) => docs::source(app, c, i, id)?,
-
         ("PUT", [i]) => {
             store.create_index(i, &body_or_empty(c)?)?;
             Reply::ok(json!({"acknowledged": true, "shards_acknowledged": true, "index": i}))
-        }
-        ("GET", [i]) => {
-            let mut out = Map::new();
-            for (i, _) in store.lookup(i, search::lookup(c))? {
-                let m = i.meta();
-                out.insert(m.name.clone(), json!({"aliases": m.aliases, "mappings": shown(&m.mapping), "settings": index_settings(&i)}));
-            }
-            Reply::ok(Value::Object(out))
         }
         ("DELETE", [i]) => {
             if *i == "_all" || i.contains('*') {
@@ -206,6 +250,7 @@ pub fn route(app: &App, c: &Call) -> Result<Reply> {
             }
             Reply::ack()
         }
+
         _ => return Err(unknown(c)),
     })
 }
@@ -666,9 +711,9 @@ fn pipelines(app: &App, c: &Call, name: Option<&str>) -> Result<Reply> {
 }
 
 /// Aliases by index, and whether any had the wanted name.
-fn aliases(app: &App, expr: &str, name: Option<&str>) -> Result<(Value, bool)> {
+fn aliases(app: &App, c: &Call, expr: &str, name: Option<&str>) -> Result<(Value, bool)> {
     let mut out = Map::new();
-    for (i, _) in app.store.lookup(expr, Lookup::default())? {
+    for (i, _) in app.store.lookup(expr, search::lookup(c))? {
         let m = i.meta();
         let a: Map<String, Value> = m
             .aliases
@@ -683,8 +728,8 @@ fn aliases(app: &App, expr: &str, name: Option<&str>) -> Result<(Value, bool)> {
     Ok((Value::Object(out), any))
 }
 
-fn alias_reply(app: &App, expr: &str, name: &str) -> Result<Reply> {
-    let (v, any) = aliases(app, expr, Some(name))?;
+fn alias_reply(app: &App, c: &Call, expr: &str, name: &str) -> Result<Reply> {
+    let (v, any) = aliases(app, c, expr, Some(name))?;
     if !any && !name.contains('*') {
         return Ok(Reply::with(
             404,
@@ -768,13 +813,16 @@ fn index_stats(app: &App, c: &Call, expr: &str) -> Result<Value> {
     )
 }
 
-fn resolve(app: &App, expr: &str) -> Result<Value> {
+fn resolve(app: &App, c: &Call, expr: &str) -> Result<Value> {
     let part = |p: &str, n: &str| p.split(',').any(|q| glob(q, n));
     let mut idx = Vec::new();
     let mut al: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     if !expr.contains(':') {
         for i in app.store.all() {
             let m = i.meta();
+            if !c.admin() && m.name.starts_with('.') {
+                continue;
+            }
             for a in m.aliases.keys().filter(|a| part(expr, a)) {
                 al.entry(a.clone()).or_default().push(m.name.clone());
             }

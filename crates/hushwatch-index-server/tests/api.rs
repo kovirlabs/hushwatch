@@ -281,3 +281,254 @@ fn the_search_page_loads_nothing_from_elsewhere() {
     );
     s.stop();
 }
+
+/// Every way found to make a write look like a search by its last part.
+#[test]
+fn a_reader_cannot_write_through_any_path() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    s.load();
+    let before = s.ok(
+        "GET",
+        "/_cat/indices?format=json&h=index,docs.count",
+        Value::Null,
+    );
+    let ends = [
+        "_search",
+        "_msearch",
+        "_count",
+        "_mget",
+        "_field_caps",
+        "_analyze",
+        "scroll",
+        "%5Fsearch",
+        "_search%2F",
+        "_search/",
+    ];
+    let starts = [
+        "/x/_doc",
+        "/x/_create",
+        "/x/_update",
+        "/x/_alias",
+        "/x/_aliases",
+        "/_template",
+        "/_index_template",
+        "/_component_template",
+        "/_ingest/pipeline",
+        "/x%2F_doc",
+        "/x/%5Fdoc",
+        "/x",
+        "/wazuh-alerts-4.x-2026.12.01/_doc",
+    ];
+    let body = r#"{"index_patterns":["x*"],"processors":[],"doc":{"a":1},"text":"a"}"#;
+    for method in ["POST", "PUT", "DELETE", "PATCH"] {
+        for a in starts {
+            for b in ends {
+                let p = format!("{a}/{b}");
+                let (c, v) = s.send(READER, method, &p, body, None);
+                let search = method == "POST" && (a == "/x" || a == "/x%2F_doc") && c != 403;
+                assert!(c == 403 || search, "{method} {p}: {c} {v}");
+            }
+        }
+    }
+    for (m, p) in [
+        ("GET", "/_refresh"),
+        ("GET", "/x/_refresh"),
+        ("GET", "/x/_flush"),
+        ("POST", "/_aliases"),
+        ("POST", "/_bulk"),
+        ("POST", "/x/_bulk"),
+        ("PUT", "/x/_mapping"),
+        ("PUT", "/x/_settings"),
+        ("POST", "/wazuh-alerts-*/_delete_by_query"),
+        ("POST", "/wazuh-alerts-*/_forcemerge"),
+        ("PUT", "/x"),
+        ("DELETE", "/_template/wazuh"),
+        ("PUT", "/_search"),
+        ("PUT", "/_plugins/_security/api/account"),
+    ] {
+        let (c, v) = s.send(READER, m, p, body, None);
+        assert_eq!(c, 403, "{m} {p}: {v}");
+    }
+    // Bodies that name an action are searches all the same.
+    s.send(
+        READER,
+        "POST",
+        "/_msearch",
+        "{\"index\":\"x\",\"create\":{\"_index\":\"x\"}}\n{\"query\":{\"match_all\":{}}}\n",
+        None,
+    );
+    s.send(
+        READER,
+        "POST",
+        "/_mget",
+        r#"{"docs":[{"_index":"x","_id":"1","_source":true,"doc":{"a":1}}]}"#,
+        None,
+    );
+    let after = s.ok(
+        "GET",
+        "/_cat/indices?format=json&h=index,docs.count",
+        Value::Null,
+    );
+    assert_eq!(before, after);
+    assert_eq!(
+        s.ok("GET", "/_template", Value::Null)
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        s.ok("GET", "/_ingest/pipeline", Value::Null)
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        s.ok("GET", "/_alias", Value::Null)
+            .to_string()
+            .matches("scroll")
+            .count(),
+        0
+    );
+    s.stop();
+}
+
+/// Indices whose name starts with a dot hold the dashboard's own data.
+#[test]
+fn a_reader_does_not_reach_system_indices() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    s.load();
+    s.ok(
+        "PUT",
+        "/.kibana_1/_doc/a?refresh=true",
+        json!({"private": "zebra"}),
+    );
+    s.ok("PUT", "/.kibana_1/_alias/.kibana", json!({}));
+    s.ok("PUT", "/.kibana_1/_alias/plain", json!({}));
+    let reads: Vec<(&str, String, String)> = [
+        ".kibana_1",
+        ".kibana",
+        "plain",
+        ".*",
+        "*",
+        "_all",
+        "wazuh-*,plain",
+    ]
+    .iter()
+    .flat_map(|i| {
+        [
+            ("POST", format!("/{i}/_search"), "{}".to_string()),
+            ("GET", format!("/{i}/_doc/a"), String::new()),
+            ("GET", format!("/{i}/_source/a"), String::new()),
+            ("GET", format!("/{i}/_mapping"), String::new()),
+            ("GET", format!("/{i}"), String::new()),
+            ("POST", format!("/{i}/_field_caps?fields=*"), String::new()),
+            (
+                "POST",
+                "/_msearch".into(),
+                format!("{{\"index\":\"{i}\"}}\n{{}}\n"),
+            ),
+            (
+                "POST",
+                "/_mget".into(),
+                json!({"docs": [{"_index": i, "_id": "a"}]}).to_string(),
+            ),
+            (
+                "POST",
+                format!("/{i}/_mget"),
+                json!({"ids": ["a"]}).to_string(),
+            ),
+            ("POST", format!("/{i}/_search?scroll=1m"), "{}".to_string()),
+        ]
+    })
+    .chain([
+        ("POST", "/_search".to_string(), "{}".to_string()),
+        ("GET", "/_mapping".to_string(), String::new()),
+    ])
+    .collect();
+    for (m, p, b) in reads {
+        let v = s.send(READER, m, &p, &b, None).1.to_string();
+        assert!(
+            !v.contains("zebra") && !v.contains("private"),
+            "{m} {p} {b}: {v}"
+        );
+    }
+    assert_eq!(
+        s.ok("GET", "/plain/_doc/a", Value::Null)["_source"]["private"],
+        "zebra"
+    );
+    s.stop();
+}
+
+#[test]
+fn a_scroll_belongs_to_who_opened_it() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    s.load();
+    let v = s.ok(
+        "POST",
+        "/wazuh-alerts-*/_search?scroll=1m",
+        json!({"size": 1}),
+    );
+    let id = v["_scroll_id"].as_str().unwrap().to_string();
+    let b = json!({"scroll_id": id}).to_string();
+    assert_eq!(s.send(READER, "POST", "/_search/scroll", &b, None).0, 404);
+    assert_eq!(s.send(READER, "DELETE", "/_search/scroll", &b, None).0, 404);
+    assert_eq!(
+        s.send(READER, "DELETE", "/_search/scroll/_all", "", None).0,
+        404
+    );
+    assert_eq!(s.send(ADMIN, "POST", "/_search/scroll", &b, None).0, 200);
+    s.stop();
+}
+
+/// A filter of many `**` over a deep answer took time and memory that
+/// doubled with each level.
+#[test]
+fn a_response_filter_cannot_blow_up() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    let mut doc = json!(1);
+    for _ in 0..19 {
+        doc = json!({ "a": doc });
+    }
+    s.ok("PUT", "/deep/_doc/1", doc);
+    for f in [
+        vec!["**"; 40].join("."),
+        format!("{}.z", ["**", "*"].repeat(12).join(".")),
+        format!("-{}.z", ["**.a"; 12].join(".")),
+    ] {
+        let t = std::time::Instant::now();
+        let (c, v) = s.send(
+            ADMIN,
+            "GET",
+            &format!("/deep/_doc/1?filter_path={f}"),
+            "",
+            None,
+        );
+        assert!(c == 200 || c == 400, "{c} {v}");
+        assert!(
+            t.elapsed().as_millis() < 1000,
+            "{f}: {} ms",
+            t.elapsed().as_millis()
+        );
+    }
+    // Too much is refused, and before anything is done.
+    let f = vec!["a"; 5000].join(".");
+    assert_eq!(
+        s.send(
+            ADMIN,
+            "PUT",
+            &format!("/y/_doc/1?filter_path={f}"),
+            "{}",
+            None
+        )
+        .0,
+        400
+    );
+    assert_eq!(s.send(ADMIN, "GET", "/y", "", None).0, 404);
+    s.stop();
+}

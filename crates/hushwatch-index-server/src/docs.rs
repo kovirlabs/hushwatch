@@ -251,11 +251,15 @@ fn source_wanted(c: &Call) -> Option<(bool, Vec<String>, Vec<String>)> {
 
 fn found(
     app: &App,
+    c: &Call,
     index: &str,
     id: &str,
     want: &(bool, Vec<String>, Vec<String>),
 ) -> Result<Value> {
     let i = app.store.single(index)?;
+    if !c.admin() && i.name().starts_with('.') {
+        return Err(Error::index_not_found(index));
+    }
     let mut o = Map::new();
     o.insert("_index".into(), json!(i.name()));
     o.insert("_id".into(), json!(id));
@@ -279,13 +283,13 @@ fn found(
 
 pub fn get(app: &App, c: &Call, index: &str, id: &str) -> Result<Reply> {
     let want = source_wanted(c).unwrap_or((true, vec![], vec![]));
-    let v = found(app, index, id, &want)?;
+    let v = found(app, c, index, id, &want)?;
     Ok(Reply::with(if v["found"] == true { 200 } else { 404 }, v))
 }
 
 pub fn source(app: &App, c: &Call, index: &str, id: &str) -> Result<Reply> {
     let want = source_wanted(c).unwrap_or((true, vec![], vec![]));
-    let mut v = found(app, index, id, &want)?;
+    let mut v = found(app, c, index, id, &want)?;
     if v["found"] != true {
         return Err(Error::new(
             404,
@@ -338,7 +342,7 @@ pub fn mget(app: &App, c: &Call, default_index: Option<&str>) -> Result<Reply> {
             v => (true, list(v), vec![]),
         };
         out.push(
-            found(app, index, &id, &want)
+            found(app, c, index, &id, &want)
                 .unwrap_or_else(|e| json!({"_index": index, "_id": id, "error": e.cause()})),
         );
     }

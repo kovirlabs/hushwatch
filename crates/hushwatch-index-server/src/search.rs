@@ -10,10 +10,18 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+/// An open scroll. Only the user who opened it can go on with it.
+struct Open {
+    at: Instant,
+    keep: Duration,
+    owner: String,
+    cursor: run::Cursor,
+}
+
 /// Open scrolls by id.
 #[derive(Default)]
 pub struct Cursors {
-    open: BTreeMap<String, (Instant, Duration, run::Cursor)>,
+    open: BTreeMap<String, Open>,
     next: u64,
 }
 
@@ -23,6 +31,7 @@ pub fn lookup(c: &Call) -> Lookup {
     Lookup {
         ignore_unavailable: c.flag("ignore_unavailable", false),
         allow_no_indices: c.flag("allow_no_indices", true),
+        system: c.admin(),
     }
 }
 
@@ -143,7 +152,7 @@ pub fn search(app: &App, c: &Call, expr: &str) -> Result<Reply> {
             let mut cur = run::Cursor::open(targets, &b, now_ms())?;
             let mut r = cur.next_part()?;
             let mut l = app.cursors.lock().unwrap_or_else(|e| e.into_inner());
-            l.open.retain(|_, (t, k, _)| t.elapsed() < *k);
+            l.open.retain(|_, o| o.at.elapsed() < o.keep);
             if l.open.len() >= MAX_CURSORS {
                 return Err(Error::new(
                     429,
@@ -153,7 +162,13 @@ pub fn search(app: &App, c: &Call, expr: &str) -> Result<Reply> {
             }
             l.next += 1;
             let id = format!("hw-{}-{}", l.next, now_ms());
-            l.open.insert(id.clone(), (Instant::now(), keep, cur));
+            let open = Open {
+                at: Instant::now(),
+                keep,
+                owner: c.user.name.clone(),
+                cursor: cur,
+            };
+            l.open.insert(id.clone(), open);
             r["_scroll_id"] = json!(id);
             r
         }
@@ -174,7 +189,7 @@ pub fn scroll(app: &App, c: &Call, in_path: Option<&str>) -> Result<Reply> {
     let b = c.json_body()?;
     let text = |k: &str| b[k].as_str().or(c.get(k)).map(str::to_string);
     let mut l = app.cursors.lock().unwrap_or_else(|e| e.into_inner());
-    l.open.retain(|_, (t, k, _)| t.elapsed() < *k);
+    l.open.retain(|_, o| o.at.elapsed() < o.keep);
     if c.method == "DELETE" {
         let ids: Vec<String> = match (&b["scroll_id"], in_path) {
             (Value::Array(a), _) => a.iter().filter_map(|v| Some(v.as_str()?.into())).collect(),
@@ -183,8 +198,9 @@ pub fn scroll(app: &App, c: &Call, in_path: Option<&str>) -> Result<Reply> {
             _ => vec![],
         };
         let before = l.open.len();
-        l.open
-            .retain(|k, _| !ids.contains(k) && !ids.iter().any(|i| i == "_all"));
+        l.open.retain(|k, o| {
+            o.owner != c.user.name || !(ids.contains(k) || ids.iter().any(|i| i == "_all"))
+        });
         let n = before - l.open.len();
         return Ok(Reply::with(
             if n > 0 { 200 } else { 404 },
@@ -194,18 +210,18 @@ pub fn scroll(app: &App, c: &Call, in_path: Option<&str>) -> Result<Reply> {
     let id = text("scroll_id")
         .or(in_path.map(Into::into))
         .ok_or_else(|| Error::illegal("scrollId is missing"))?;
-    let Some((at, keep, cur)) = l.open.get_mut(&id) else {
+    let Some(open) = l.open.get_mut(&id).filter(|o| o.owner == c.user.name) else {
         return Err(Error::new(
             404,
             "search_context_missing_exception",
             format!("No search context found for id [{id}]"),
         ));
     };
-    *at = Instant::now();
+    open.at = Instant::now();
     if let Some(s) = text("scroll") {
-        *keep = keep_alive(&s)?;
+        open.keep = keep_alive(&s)?;
     }
-    let mut r = cur.next_part()?;
+    let mut r = open.cursor.next_part()?;
     r["_scroll_id"] = json!(id);
     if c.flag("rest_total_hits_as_int", false) {
         total_as_int(&mut r);
