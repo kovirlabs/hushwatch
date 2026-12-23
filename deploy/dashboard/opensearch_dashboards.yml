@@ -1,0 +1,12 @@
+server.host: 0.0.0.0
+server.port: 5601
+server.ssl.enabled: true
+server.ssl.key: /usr/share/wazuh-dashboard/certs/wazuh-dashboard-key.pem
+server.ssl.certificate: /usr/share/wazuh-dashboard/certs/wazuh-dashboard.pem
+opensearch.hosts: https://hushwatch-index:9200
+opensearch.ssl.verificationMode: full
+opensearch.ssl.certificateAuthorities: [/usr/share/wazuh-dashboard/certs/root-ca.pem]
+opensearch.requestHeadersAllowlist: [securitytenant, Authorization]
+opensearch_security.multitenancy.enabled: false
+opensearch_security.cookie.secure: true
+uiSettings.overrides.defaultRoute: /app/wz-home

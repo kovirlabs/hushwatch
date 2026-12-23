@@ -246,6 +246,15 @@ cargo run --release -p hushwatch-index-bench -- smoke # does the benchmark work;
 cargo run --release -p hushwatch-index-bench -- run --machine NAME   # see docs/index-benchmark.md
 ```
 
+D3 (detections and the prototype):
+
+```
+cargo test -p tw-window -p tw-rules -p hushwatch-engine
+git submodule update --init     # the UniFi decoder and rules
+deploy/start.sh                 # the prototype; see deploy/README.md
+deploy/demo.sh                  # generated attacks through the running engine
+```
+
 (Add milestone-specific commands here as they appear.)
 
 ## Machines

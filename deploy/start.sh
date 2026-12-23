@@ -1,0 +1,89 @@
+#!/bin/sh
+# Starts the hushwatch prototype. Safe to run again: it only makes what is
+# missing. usage: ./start.sh [--dashboard] [--no-build]
+set -eu
+cd "$(dirname "$0")"
+umask 077
+profile= build=--build
+for a in "$@"; do
+  case $a in
+    --dashboard) profile="--profile dashboard" ;;
+    --no-build) build= ;;
+    *) sed -n '2,3p' "$0"; exit 2 ;;
+  esac
+done
+
+[ -f .env ] || { echo "copy env.example to .env and fill it in first" >&2; exit 1; }
+# Not run as a script: only plain NAME=value lines are taken from it.
+get() { sed -n "s/^$1=//p" .env | tail -n 1; }
+senders=$(get HW_SYSLOG_SENDERS)
+keep=$(get HW_KEEP_DAYS)
+level=$(get HW_ALERT_LEVEL)
+[ -n "$senders" ] || { echo "HW_SYSLOG_SENDERS is empty in .env" >&2; exit 1; }
+for v in $senders ${keep:-14} ${level:-3}; do
+  case $v in *[!0-9a-fA-F.:/]*) echo "not an address or number: $v" >&2; exit 1 ;; esac
+done
+
+for f in wazuh-unifi-decoder/ubiquiti_decoders.xml wazuh-unifi-rules/ubiquiti_rules.xml; do
+  [ -f "../third_party/$f" ] || { git -C .. submodule update --init third_party; break; }
+done
+
+mkdir -p local/secrets local/certs
+new() { [ -s "local/secrets/$1" ] || printf '%s%s' "$(openssl rand -hex 16)" "${2:-}" > "local/secrets/$1"; }
+new admin_password
+new reader_password
+new wazuh_password
+new engine_password
+new dashboard_password
+# The Wazuh API wants upper and lower case, a digit and a symbol.
+new wazuh_api_password .Aa1
+s() { cat "local/secrets/$1"; }
+cat > local/secrets/users.new <<X
+admin:admin:$(s admin_password)
+reader:reader:$(s reader_password)
+wazuh:admin:$(s wazuh_password)
+engine:admin:$(s engine_password)
+kibanaserver:admin:$(s dashboard_password)
+X
+cmp -s local/secrets/users.new local/secrets/users || cat local/secrets/users.new > local/secrets/users
+rm local/secrets/users.new
+printf 'INDEXER_PASSWORD=%s\nAPI_PASSWORD=%s\n' "$(s wazuh_password)" "$(s wazuh_api_password)" > local/secrets/manager.env
+printf 'DASHBOARD_PASSWORD=%s\nAPI_PASSWORD=%s\n' "$(s dashboard_password)" "$(s wazuh_api_password)" > local/secrets/dashboard.env
+
+ca=local/certs/ca
+if [ ! -s $ca.pem ]; then
+  openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=hushwatch local CA" \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+    -keyout $ca.key -out $ca.pem 2> /dev/null
+fi
+cert() {
+  c=local/certs/$1
+  [ -s "$c.pem" ] && return
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$2" -keyout "$c.key" -out "$c.csr" 2> /dev/null
+  printf 'subjectAltName=DNS:%s,DNS:localhost,IP:127.0.0.1\nbasicConstraints=CA:FALSE\n' "$2" > "$c.ext"
+  openssl x509 -req -in "$c.csr" -CA $ca.pem -CAkey $ca.key -CAcreateserial -days 1825 \
+    -extfile "$c.ext" -out "$c.pem" 2> /dev/null
+  rm "$c.csr" "$c.ext"
+}
+cert index hushwatch-index
+cert manager wazuh.manager
+cert dashboard wazuh.dashboard
+
+before=$(cksum < local/ossec.conf 2> /dev/null || true) again=
+list=$(for a in $senders; do printf '    <allowed-ips>%s</allowed-ips>\\n' "$a"; done)
+sed -e "s|@SENDERS@|${list%\\n}|" -e "s|@KEEP_DAYS@|${keep:-14}|g" -e "s|@ALERT_LEVEL@|${level:-3}|" manager/ossec.conf.in > local/ossec.conf
+
+# The containers run as users of their own, and compose hands files over as
+# they are. The folder above them is closed to other users of this machine.
+chmod 700 local
+chmod 755 local/secrets local/certs
+chmod 644 local/secrets/users local/secrets/engine_password local/certs/*.pem local/ossec.conf
+chmod 644 local/certs/index.key local/certs/manager.key local/certs/dashboard.key
+
+# The manager reads its settings when it starts.
+[ "$before" = "$(cksum < local/ossec.conf)" ] || again=1
+# shellcheck disable=SC2086
+docker compose $profile up -d $build --wait --wait-timeout 600
+[ -z "$again" ] || docker compose up -d --force-recreate --no-deps --wait --wait-timeout 600 manager
+ui=$(get HW_UI_PORT)
+echo "Search page: http://127.0.0.1:${ui:-5680}/_ui/  (user reader, password in deploy/local/secrets/reader_password)"

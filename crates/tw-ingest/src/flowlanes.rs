@@ -13,6 +13,10 @@ pub fn read(v: Value) -> Result<Event, Reject> {
     if kind != "flow" {
         return Err(Reject::Skipped(kind));
     }
+    // Data about the exporter itself, not a flow.
+    if v.get("options") == Some(&Value::Bool(true)) {
+        return Err(Reject::Skipped("options".into()));
+    }
     let f = v.get("fields").ok_or(Reject::MissingField("fields"))?;
     let src = opt_addr(f.get("sourceIPv4Address"), "sourceIPv4Address")?
         .or(opt_addr(f.get("sourceIPv6Address"), "sourceIPv6Address")?)
@@ -79,5 +83,10 @@ mod tests {
     fn other_events_are_counted_skips() {
         let r = read_line(Format::Flowlanes, r#"{"event":"counters"}"#);
         assert_eq!(r.unwrap_err().reason(), "skipped:counters");
+        let r = read_line(
+            Format::Flowlanes,
+            r#"{"event":"flow","options":true,"fields":{"samplingInterval":1}}"#,
+        );
+        assert_eq!(r.unwrap_err().reason(), "skipped:options");
     }
 }

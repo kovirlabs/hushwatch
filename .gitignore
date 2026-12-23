@@ -11,3 +11,7 @@ captures/
 *.pem
 *.key
 secrets/
+
+# The prototype's secrets, certificates and filled-in settings.
+/deploy/local/
+/deploy/.env
