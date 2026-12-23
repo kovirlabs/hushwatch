@@ -10,7 +10,8 @@
 //! | `host_sweep` | an internal host reaches many hosts | medium |
 //! | `port_sweep` | an internal host tries many ports of one host | medium |
 //!
-//! Time is the events' own, so the same input gives the same detections.
+//! Time is the events' own, so the same input gives the same detections. An
+//! event from the future is the exception; see [`Rules::see`].
 
 #![forbid(unsafe_code)]
 
@@ -19,12 +20,14 @@ mod config;
 pub use config::Config;
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
+use std::sync::Arc;
 use tw_event::{Event, Flow, Source, proto};
 use tw_key::EntityId;
-use tw_window::{Distinct, Lost};
+use tw_window::{Distinct, Limits, Lost};
 
 const SECOND: i64 = 1_000_000;
 
@@ -53,7 +56,8 @@ pub struct Detection {
     pub window_secs: i64,
     /// The things counted, as many as `evidence_max`.
     pub values: Vec<String>,
-    /// Original events, one per value.
+    /// Original events, one per value, as many as were kept. Of a very large
+    /// one only the start.
     pub evidence: Vec<Value>,
 }
 
@@ -66,11 +70,16 @@ pub struct Stats {
     pub detections: BTreeMap<&'static str, u64>,
     /// The same finding again within its quiet time.
     pub repeats: BTreeMap<&'static str, u64>,
-    /// Events a window could not count, by reason.
+    /// Events dated further ahead of the clock than allowed.
+    pub clock_ahead: u64,
+    /// What the windows could not count or keep, by reason. `entities` grows
+    /// when somebody floods the rules with sources or targets.
     pub window_losses: BTreeMap<&'static str, u64>,
 }
 
-type Window<K, V> = Distinct<K, V, Value>;
+/// An event as text: far smaller than as a parsed value.
+type Raw = Arc<str>;
+type Window<K, V> = Distinct<K, V, Raw>;
 
 pub struct Rules {
     cfg: Config,
@@ -80,6 +89,8 @@ pub struct Rules {
     ports: Window<(IpAddr, IpAddr), (u8, u16)>,
     /// When each finding was last reported, and how large it was.
     reported: HashMap<(&'static str, String), (i64, usize)>,
+    /// The latest believable time of an event.
+    clock: Option<i64>,
     stats: Stats,
 }
 
@@ -152,13 +163,20 @@ fn is_reply(e: &Event, f: &Flow) -> bool {
 impl Rules {
     pub fn new(cfg: Config) -> Rules {
         let l = &cfg.limits;
-        let (keys, values) = (l.max_entities, l.max_values);
+        let max = Limits {
+            keys: l.max_entities,
+            values: l.max_values,
+            total: l.max_total_values,
+            evidence: cfg.evidence_max,
+            bytes: l.max_evidence_bytes,
+        };
         Rules {
-            spraying: Distinct::new(cfg.spraying.window_secs * SECOND, keys, values),
-            stuffing: Distinct::new(cfg.stuffing.window_secs * SECOND, keys, values),
-            hosts: Distinct::new(cfg.host_sweep.window_secs * SECOND, keys, values),
-            ports: Distinct::new(cfg.port_sweep.window_secs * SECOND, keys, values),
+            spraying: Distinct::new(cfg.spraying.window_secs * SECOND, max),
+            stuffing: Distinct::new(cfg.stuffing.window_secs * SECOND, max),
+            hosts: Distinct::new(cfg.host_sweep.window_secs * SECOND, max),
+            ports: Distinct::new(cfg.port_sweep.window_secs * SECOND, max),
             reported: HashMap::new(),
+            clock: None,
             stats: Stats::default(),
             cfg,
         }
@@ -172,8 +190,18 @@ impl Rules {
             self.hosts.lost,
             self.ports.lost,
         ] {
-            let Lost { late, values, keys } = l;
-            for (k, n) in [("late", late), ("values", values), ("entities", keys)] {
+            let Lost {
+                late,
+                values,
+                keys,
+                evidence,
+            } = l;
+            for (k, n) in [
+                ("late", late),
+                ("values", values),
+                ("entities", keys),
+                ("evidence", evidence),
+            ] {
                 if n > 0 {
                     *s.window_losses.entry(k).or_default() += n;
                 }
@@ -182,12 +210,32 @@ impl Rules {
         s
     }
 
-    /// Looks at one event.
-    pub fn see(&mut self, e: &Event) -> Vec<Detection> {
+    /// The time to use for an event dated `ts`.
+    ///
+    /// Taken at its word, one event from the future would make all later ones
+    /// of the same source look too old to count, and the rules would see
+    /// nothing more of it. Dropping it would hide whatever has a wrong clock.
+    /// So it is counted, and taken to have happened with the latest event
+    /// that can be believed.
+    fn believable(&mut self, ts: i64, now: i64) -> i64 {
+        let ahead = self.cfg.max_ahead_secs * SECOND;
+        if ts > now.saturating_add(ahead) {
+            self.stats.clock_ahead += 1;
+            return self.clock.unwrap_or(now);
+        }
+        let ts = ts.min(now);
+        self.clock = Some(self.clock.map_or(ts, |c| c.max(ts)));
+        ts
+    }
+
+    /// Looks at one event. `now` is the time by this machine's clock, in
+    /// microseconds since 1970; it only matters for events dated after it.
+    pub fn see(&mut self, e: &Event, now: i64) -> Vec<Detection> {
         self.stats.events += 1;
         let Some(ts) = e.ts_micros else {
             return self.skip("no_time");
         };
+        let ts = self.believable(ts, now);
         if let Some(a) = source_of(e)
             && self.cfg.ignore_sources.iter().any(|n| n.contains(&a))
         {
@@ -215,6 +263,20 @@ impl Rules {
             .collect()
     }
 
+    /// The event as kept for evidence.
+    fn raw(&self, e: &Event) -> Raw {
+        let text = e.raw.to_string();
+        let max = self.cfg.limits.max_event_bytes;
+        if text.len() <= max {
+            return text.into();
+        }
+        // Escaping can double it.
+        let start = start_of(&text, max / 3);
+        json!({"cut": true, "bytes": text.len(), "start": start})
+            .to_string()
+            .into()
+    }
+
     fn skip(&mut self, why: &'static str) -> Vec<Detection> {
         *self.stats.not_used.entry(why).or_default() += 1;
         vec![]
@@ -223,16 +285,23 @@ impl Rules {
     /// Reports a finding once per quiet time, or again when it has doubled.
     fn report(&mut self, f: Found, ts: i64) -> Option<Detection> {
         let key = (f.rule, f.entity.clone());
-        let quiet = self.cfg.quiet_secs * SECOND;
+        let quiet = (self.cfg.quiet_secs * SECOND).unsigned_abs();
         if let Some((at, n)) = self.reported.get(&key)
-            && ts - at < quiet
+            && ts.abs_diff(*at) < quiet
             && f.observed < n * 2
         {
             *self.stats.repeats.entry(f.rule).or_default() += 1;
             return None;
         }
         if self.reported.len() >= self.cfg.limits.max_entities {
-            self.reported.retain(|_, (at, _)| ts - *at < quiet);
+            self.reported.retain(|_, (at, _)| ts.abs_diff(*at) < quiet);
+        }
+        if self.reported.len() >= self.cfg.limits.max_entities {
+            // The oldest may be reported once more. Nothing is missed.
+            let old = self.reported.iter().min_by_key(|x| x.1.0);
+            if let Some(k) = old.map(|x| x.0.clone()) {
+                self.reported.remove(&k);
+            }
         }
         self.reported.insert(key, (ts, f.observed));
         *self.stats.detections.entry(f.rule).or_default() += 1;
@@ -260,7 +329,10 @@ impl Rules {
             let kind: i64 = e.kind.rsplit('.').next()?.parse().ok()?;
             (kind >= 2000).then(|| {
                 let port = e.raw["dst_port"].as_i64().unwrap_or(-1);
-                format!("canary {} on port {port}", e.host.as_deref().unwrap_or("?"))
+                format!(
+                    "canary {} on port {port}",
+                    short(e.host.as_deref().unwrap_or("?"))
+                )
             })
         } else {
             None
@@ -283,7 +355,7 @@ impl Rules {
         let what = what.or_else(account).or_else(domain).or_else(rule)?;
         let who = match source_of(e) {
             Some(a) => EntityId::address(a).to_string(),
-            None => EntityId::host(e.host.as_deref().unwrap_or("unknown"))?.to_string(),
+            None => EntityId::host(&short(e.host.as_deref().unwrap_or("unknown")))?.to_string(),
         };
         Some(Found {
             rule: "canary",
@@ -295,7 +367,7 @@ impl Rules {
             window_secs: 0,
             observed: 1,
             values: vec![what],
-            evidence: vec![e.raw.clone()],
+            evidence: vec![parsed(&self.raw(e))],
         })
     }
 
@@ -319,10 +391,11 @@ impl Rules {
         let (Some(src), Some(EntityId::Account(account))) = (source_of(e), account) else {
             return false;
         };
+        let account = short(&account);
         let max = self.cfg.evidence_max;
-        let raw = || e.raw.clone();
+        let raw = self.raw(e);
         let t = self.cfg.spraying;
-        let n = self.spraying.add(&src, ts, account.clone(), raw());
+        let n = self.spraying.add(&src, ts, account.clone(), raw.clone());
         if n >= t.threshold {
             let who = EntityId::address(src).to_string();
             let summary = format!(
@@ -344,7 +417,7 @@ impl Rules {
             });
         }
         let t = self.cfg.stuffing;
-        let n = self.stuffing.add(&account, ts, src, raw());
+        let n = self.stuffing.add(&account, ts, src, raw);
         if n >= t.threshold {
             let who = format!("account:{account}");
             let summary = format!(
@@ -400,11 +473,12 @@ impl Rules {
             return Err("reply");
         }
         let max = self.cfg.evidence_max;
+        let raw = self.raw(e);
         // Browsing reaches many outside hosts; only inside hosts are counted
         // unless the configuration says otherwise.
         if self.cfg.host_sweep_external || inside(&dst) {
             let t = self.cfg.host_sweep;
-            let n = self.hosts.add(&src, ts, dst, e.raw.clone());
+            let n = self.hosts.add(&src, ts, dst, raw.clone());
             if n >= t.threshold {
                 let who = EntityId::address(src).to_string();
                 let summary = format!("{who} reached {n} hosts in {} s", t.window_secs);
@@ -426,7 +500,7 @@ impl Rules {
         if let Some(port) = f.dst_port {
             let t = self.cfg.port_sweep;
             let key = (src, dst);
-            let n = self.ports.add(&key, ts, (f.proto, port), e.raw.clone());
+            let n = self.ports.add(&key, ts, (f.proto, port), raw);
             if n >= t.threshold {
                 let who = EntityId::address(src).to_string();
                 let summary = format!("{who} tried {n} ports of {dst} in {} s", t.window_secs);
@@ -449,6 +523,30 @@ impl Rules {
     }
 }
 
+fn parsed(raw: &Raw) -> Value {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+/// The first `max` bytes, or a little less to end with a whole character.
+fn start_of(s: &str, max: usize) -> &str {
+    let end = (0..=max.min(s.len()))
+        .rev()
+        .find(|i| s.is_char_boundary(*i));
+    &s[..end.unwrap_or(0)]
+}
+
+/// Names come from whoever tries to sign in. A very long one is kept as its
+/// start and a hash of the whole.
+fn short(name: &str) -> String {
+    if name.len() <= 200 {
+        return name.into();
+    }
+    let mut h = DefaultHasher::new();
+    name.hash(&mut h);
+    let start = start_of(name, 100);
+    format!("{start}...{:016x}", h.finish())
+}
+
 fn shown<K, V>(
     w: &Window<K, V>,
     k: &K,
@@ -456,12 +554,11 @@ fn shown<K, V>(
     f: impl Fn(&V) -> String,
 ) -> (Vec<String>, Vec<Value>)
 where
-    K: Clone + Eq + std::hash::Hash + Ord,
-    V: Clone + Eq + std::hash::Hash + Ord,
+    K: Clone + Eq + Hash + Ord,
+    V: Clone + Eq + Hash + Ord,
 {
-    w.values(k)
-        .into_iter()
-        .take(max)
-        .map(|(v, _, e)| (f(v), e.clone()))
-        .unzip()
+    let all = w.values(k);
+    let values = all.iter().take(max).map(|v| f(v.0)).collect();
+    let evidence = all.iter().filter_map(|v| v.2).take(max).map(parsed);
+    (values, evidence.collect())
 }

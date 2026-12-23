@@ -8,6 +8,9 @@
 use ipnet::IpNet;
 use serde::Deserialize;
 
+/// A year.
+const MAX_SECS: i64 = 366 * 86_400;
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Threshold {
@@ -34,6 +37,13 @@ pub struct Limits {
     pub max_entities: usize,
     /// Different values each window keeps per entity.
     pub max_values: usize,
+    /// Different values each window keeps for all entities together.
+    pub max_total_values: usize,
+    /// Largest event kept whole as evidence; of a larger one the start.
+    pub max_event_bytes: usize,
+    /// Evidence each window keeps for all entities together. Without room
+    /// events still count, but are not shown.
+    pub max_evidence_bytes: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -53,6 +63,10 @@ pub struct Config {
     /// Wazuh rule groups that mean one failed sign-in. Groups of rules that
     /// already sum several failures would count them twice.
     pub failed_sign_in_groups: Vec<String>,
+    /// Events dated further ahead of the clock than this are counted as
+    /// `clock_ahead`: the clock of what sent them is wrong, or they are
+    /// forged. They are looked at all the same, but at a believable time.
+    pub max_ahead_secs: i64,
     /// How long the same finding stays quiet, unless it doubles.
     pub quiet_secs: i64,
     /// Original events attached to a detection.
@@ -65,6 +79,9 @@ impl Default for Limits {
         Limits {
             max_entities: 10_000,
             max_values: 1_000,
+            max_total_values: 100_000,
+            max_event_bytes: 8 << 10,
+            max_evidence_bytes: 24 << 20,
         }
     }
 }
@@ -98,6 +115,7 @@ impl Default for Config {
             ]
             .map(String::from)
             .to_vec(),
+            max_ahead_secs: 300,
             quiet_secs: 600,
             evidence_max: 20,
             limits: Limits::default(),
@@ -121,15 +139,22 @@ impl Config {
             ("host_sweep", c.host_sweep),
             ("port_sweep", c.port_sweep),
         ] {
-            if t.threshold < 2 || t.window_secs < 1 {
+            if t.threshold < 2 || !(1..=MAX_SECS).contains(&t.window_secs) {
                 return Err(format!(
-                    "[{name}] needs a threshold of 2 or more and a window of 1 or more"
+                    "[{name}] needs a threshold of 2 or more and a window of 1 to {MAX_SECS} s"
                 ));
             }
             // Otherwise the rule could never fire.
-            if t.threshold > c.limits.max_values {
-                return Err(format!("[{name}] threshold is above limits.max_values"));
+            if t.threshold > c.limits.max_values.min(c.limits.max_total_values) {
+                return Err(format!(
+                    "[{name}] threshold is above limits.max_values or max_total_values"
+                ));
             }
+        }
+        if !(0..=MAX_SECS).contains(&c.max_ahead_secs) || !(0..=MAX_SECS).contains(&c.quiet_secs) {
+            return Err(format!(
+                "max_ahead_secs and quiet_secs must be 0 to {MAX_SECS}"
+            ));
         }
         if c.limits.max_entities == 0 {
             return Err("limits.max_entities must be 1 or more".into());

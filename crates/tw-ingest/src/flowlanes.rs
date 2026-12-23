@@ -48,10 +48,21 @@ pub fn read(v: Value) -> Result<Event, Reject> {
         )
     };
     let fl = flow(src, dst, p, a, b)?;
-    let ts = int(f.get("flowStartMilliseconds"))
-        .map(|ms| ms * 1000)
-        .or(int(f.get("flowStartSeconds")).map(|s| s * 1_000_000))
-        .or(int(v.get("export_time")).map(|s| s * 1_000_000));
+    let micros = |v: Option<&Value>, name, unit: i64| match int(v) {
+        Some(n) => n.checked_mul(unit).map(Some).ok_or(Reject::BadValue(name)),
+        None => Ok(None),
+    };
+    let ts = micros(
+        f.get("flowStartMilliseconds"),
+        "flowStartMilliseconds",
+        1000,
+    )?
+    .or(micros(
+        f.get("flowStartSeconds"),
+        "flowStartSeconds",
+        1_000_000,
+    )?)
+    .or(micros(v.get("export_time"), "export_time", 1_000_000)?);
     let exporter = s(v.get("exporter")).map(str::to_string);
     let summary = format!(
         "flow {} pkts {} bytes",
@@ -88,5 +99,23 @@ mod tests {
             r#"{"event":"flow","options":true,"fields":{"samplingInterval":1}}"#,
         );
         assert_eq!(r.unwrap_err().reason(), "skipped:options");
+    }
+
+    #[test]
+    fn f10_a_time_too_large_to_convert_is_refused() {
+        for (field, unit) in [
+            ("flowStartMilliseconds", 1000),
+            ("flowStartSeconds", 1_000_000),
+        ] {
+            let line = |n: i64| {
+                format!(
+                    r#"{{"event":"flow","fields":{{"sourceIPv4Address":"192.0.2.1","destinationIPv4Address":"192.0.2.2","protocolIdentifier":6,"sourceTransportPort":1,"destinationTransportPort":2,"{field}":{n}}}}}"#
+                )
+            };
+            let max = i64::MAX / unit;
+            assert!(read_line(Format::Flowlanes, &line(max)).is_ok());
+            let r = read_line(Format::Flowlanes, &line(max + 1));
+            assert!(r.unwrap_err().reason().contains(field));
+        }
     }
 }

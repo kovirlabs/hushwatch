@@ -1,7 +1,7 @@
 //! The stages.
 
 use crate::config::Config;
-use crate::index::Client;
+use crate::index::{Client, Doc, Stored, now_micros};
 use crate::tail::{Place, Tail, free};
 use serde_json::{Value, json};
 use stagelanes_arch::{Priority, Topology};
@@ -17,9 +17,11 @@ use tw_ingest::{Counts, Format, Reject, Tally, read_line};
 use tw_rules::{Detection, Rules};
 
 const LINK: usize = 1024;
-/// Detections held in memory while the index does not answer. After that
-/// the stages wait, and the files hold the rest.
-const MAX_WAITING: usize = 10_000;
+/// Bytes of detections held in memory while the index does not answer. After
+/// that the stages wait, and the files hold the rest.
+const MAX_WAITING: usize = 32 << 20;
+/// Largest file of detections the index refused. More are only counted.
+const MAX_SET_ASIDE: u64 = 16 << 20;
 const SECOND: Duration = Duration::from_secs(1);
 
 struct Line {
@@ -42,7 +44,8 @@ enum Out {
 
 #[derive(Default)]
 struct Waiting {
-    found: Vec<Detection>,
+    found: VecDeque<Doc>,
+    bytes: usize,
     done: BTreeMap<usize, Place>,
 }
 
@@ -59,6 +62,10 @@ struct Shared {
     lost_places: AtomicU64,
     read_errors: AtomicU64,
     stored: AtomicU64,
+    /// Taken from `waiting` and not stored yet.
+    held: AtomicU64,
+    without_evidence: AtomicU64,
+    set_aside: AtomicU64,
     failed_writes: AtomicU64,
 }
 
@@ -231,9 +238,15 @@ impl Engine {
             ctx.ready();
             loop {
                 let mut done = BTreeMap::new();
+                let now = now_micros();
                 let got = event_rx.recv_with(256, |p| {
                     if let Some(e) = &p.event {
-                        out_tx.send_all(rules.see(e).into_iter().map(|d| Out::Found(Box::new(d))));
+                        out_tx.send_all(
+                            rules
+                                .see(e, now)
+                                .into_iter()
+                                .map(|d| Out::Found(Box::new(d))),
+                        );
                     }
                     done.insert(p.input, p.place);
                 });
@@ -254,14 +267,18 @@ impl Engine {
             let mut idler = Idler(0);
             ctx.ready();
             loop {
-                if lock(&s.waiting).found.len() >= MAX_WAITING && !s.stop.load(Relaxed) {
+                if lock(&s.waiting).bytes >= MAX_WAITING && !s.stop.load(Relaxed) {
                     idler.wait(ctx);
                     continue;
                 }
                 let got = out_rx.recv_with(256, |o| {
                     let mut w = lock(&s.waiting);
                     match o {
-                        Out::Found(d) => w.found.push(*d),
+                        Out::Found(d) => {
+                            let d = Doc::new(&d);
+                            w.bytes += d.body.len();
+                            w.found.push_back(d);
+                        }
                         Out::Done(i, p) => {
                             w.done.insert(i, p);
                         }
@@ -320,12 +337,40 @@ impl Shared {
             "rules": *lock(&self.rules),
             "bytes_not_read_yet": *lock(&self.behind),
             "detections_stored": self.stored.load(Relaxed),
-            "detections_waiting": lock(&self.waiting).found.len(),
+            "detections_waiting": lock(&self.waiting).found.len() as u64 + self.held.load(Relaxed),
+            "detections_without_evidence": self.without_evidence.load(Relaxed),
+            "detections_set_aside": self.set_aside.load(Relaxed),
             "failed_writes": self.failed_writes.load(Relaxed),
             "read_errors": self.read_errors.load(Relaxed),
             "inputs_truncated": self.truncated.load(Relaxed),
             "places_lost": self.lost_places.load(Relaxed),
         })
+    }
+}
+
+/// Keeps a detection the index will never take, where somebody can find it.
+fn set_aside(state: &Path, d: &Doc, why: &str) {
+    use std::io::Write;
+    let p = state.join("set_aside.jsonl");
+    let kept = (|| {
+        let mut f = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(&p)?;
+        if f.metadata()?.len() >= MAX_SET_ASIDE {
+            return Err(std::io::Error::other("it is full"));
+        }
+        writeln!(f, "{}", d.body)
+    })();
+    match kept {
+        Ok(()) => eprintln!(
+            "hushwatch-engine: the index refused a detection; it is in {}: {why}",
+            p.display()
+        ),
+        Err(e) => eprintln!(
+            "hushwatch-engine: the index refused a detection ({why}), and {} cannot take it: {e}",
+            p.display()
+        ),
     }
 }
 
@@ -348,11 +393,16 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places) {
                 client.prepare()?;
                 prepared = true;
             }
-            for part in batch.found.chunks(200) {
-                client.write(part)?;
-                s.stored.fetch_add(part.len() as u64, Relaxed);
+            let mut out = Stored::default();
+            let r = client.store(&mut batch.found, &mut out);
+            s.held.store(batch.found.len() as u64, Relaxed);
+            s.stored.fetch_add(out.stored, Relaxed);
+            s.without_evidence.fetch_add(out.without_evidence, Relaxed);
+            for (d, why) in &out.refused {
+                set_aside(&cfg.state, d, why);
+                s.set_aside.fetch_add(1, Relaxed);
             }
-            Ok::<_, String>(())
+            r
         })();
         if let Err(e) = r {
             s.failed_writes.fetch_add(1, Relaxed);
@@ -367,7 +417,6 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places) {
             sleep(SECOND * 2);
             continue;
         }
-        batch.found.clear();
         let now = Instant::now();
         let mut changed = false;
         for (i, p) in std::mem::take(&mut batch.done) {
@@ -438,6 +487,7 @@ pub fn once(
     }
     events.sort_by_key(|e| e.ts_micros);
     let mut rules = Rules::new(rules);
-    let found = events.iter().flat_map(|e| rules.see(e)).collect();
+    let now = now_micros();
+    let found = events.iter().flat_map(|e| rules.see(e, now)).collect();
     Ok((found, tally, rules.stats()))
 }

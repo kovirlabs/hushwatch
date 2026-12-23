@@ -7,12 +7,14 @@ use tw_rules::{Config, Detection, Rules};
 
 /// 2026-12-01T00:00:00Z.
 const T0: i64 = 1_796_083_200;
+/// The clock of this machine: well after every event that is not forged.
+const NOW: i64 = (T0 + 7200) * 1_000_000;
 
 fn run(cfg: Config, events: &[(Format, Value)]) -> Vec<Detection> {
     let mut r = Rules::new(cfg);
     let mut out = Vec::new();
     for (f, v) in events {
-        out.extend(r.see(&read_line(*f, &v.to_string()).unwrap()));
+        out.extend(r.see(&read_line(*f, &v.to_string()).unwrap(), NOW));
     }
     let s = r.stats();
     assert_eq!(s.events, events.len() as u64);
@@ -264,4 +266,105 @@ fn the_same_events_give_the_same_detections() {
     let a = run(Config::default(), &ev);
     assert!(a.len() >= 3);
     assert_eq!(a, run(Config::default(), &ev));
+}
+
+// ---- hostile input ----
+
+/// Reads events with the clock at the given seconds after `T0`.
+fn at_clock(r: &mut Rules, clock: i64, (f, v): &(Format, Value)) -> Vec<Detection> {
+    let e = read_line(*f, &v.to_string()).unwrap();
+    r.see(&e, (T0 + clock) * 1_000_000)
+}
+
+fn from_the_future() -> (Format, Value) {
+    let mut e = one(0, "203.0.113.5", "early");
+    e.1["timestamp"] = "2099-01-01T00:00:00.000+0000".into();
+    e
+}
+
+#[test]
+fn f10_one_event_from_the_future_does_not_blind_a_rule() {
+    // Live, and when reading what was written an hour ago.
+    for late in [0, 3600] {
+        let mut r = Rules::new(Config::default());
+        at_clock(&mut r, late, &one(0, "203.0.113.9", "x"));
+        assert!(at_clock(&mut r, late, &from_the_future()).is_empty());
+        let mut n = 0;
+        for i in 0..7 {
+            let e = one(i, "203.0.113.5", &format!("u{i}"));
+            n += at_clock(&mut r, i + late, &e).len();
+        }
+        // The forged one counts too: nothing is dropped.
+        assert_eq!(n, 1);
+        assert_eq!(r.stats().clock_ahead, 1);
+        assert_eq!(r.stats().window_losses.get("late"), None);
+    }
+}
+
+#[test]
+fn f10_a_clock_a_little_ahead_is_no_trouble() {
+    let mut r = Rules::new(Config::default());
+    // Dated 200 s ahead, within what is allowed, and then in order.
+    at_clock(&mut r, 0, &conn(200, "10.0.0.5", "10.0.1.200", 445));
+    let n: usize = (0..39)
+        .map(|i| at_clock(&mut r, i, &conn(i, "10.0.0.5", &format!("10.0.1.{i}"), 445)).len())
+        .sum();
+    assert_eq!((n, r.stats().clock_ahead), (1, 0));
+}
+
+#[test]
+fn f10_a_report_from_a_wrong_time_does_not_silence_later_ones() {
+    let mut r = Rules::new(Config::default());
+    // Dated an hour ahead of the next, but not of the clock.
+    assert_eq!(at_clock(&mut r, 7200, &canary_at(3600)).len(), 1);
+    assert_eq!(at_clock(&mut r, 7200, &canary_at(0)).len(), 1);
+    assert_eq!(at_clock(&mut r, 7200, &canary_at(5)).len(), 0);
+}
+
+fn canary_at(at: i64) -> (Format, Value) {
+    let mut e = canary(4002, "10.0.0.66");
+    e.1["utc_time"] = format!("2026-12-01 {:02}:00:{:02}", at / 3600, at % 3600).into();
+    e
+}
+
+#[test]
+fn f12_large_events_and_names_are_cut() {
+    let big = "x".repeat(60_000);
+    let ev: Vec<_> = (0..8)
+        .map(|i| {
+            let mut e = one(i, "203.0.113.5", &format!("{big}{i}"));
+            e.1["full_log"] = "\\\"".repeat(30_000).into();
+            e
+        })
+        .collect();
+    let d = run(Config::default(), &ev);
+    assert_eq!((d.len(), d[0].observed), (1, 8));
+    let max = Config::default().limits.max_event_bytes;
+    for e in &d[0].evidence {
+        assert_eq!(e["cut"], true);
+        assert!(e.to_string().len() <= max);
+    }
+    assert!(d[0].values.iter().all(|v| v.len() <= 200));
+}
+
+#[test]
+fn f12_a_flood_of_sources_does_not_hide_an_attack() {
+    let mut cfg = Config::default();
+    cfg.limits.max_entities = 100;
+    let mut r = Rules::new(cfg);
+    let mut n = 0;
+    for i in 0..4 {
+        for u in ["a", "b"] {
+            n += at_clock(&mut r, 60, &one(i, "203.0.113.5", &format!("{u}{i}"))).len();
+        }
+        for k in 0..500 {
+            at_clock(
+                &mut r,
+                60,
+                &one(i, &format!("198.18.{i}.{}", k % 250), &format!("n{k}")),
+            );
+        }
+    }
+    assert_eq!(n, 1);
+    assert!(r.stats().window_losses["entities"] > 0);
 }
