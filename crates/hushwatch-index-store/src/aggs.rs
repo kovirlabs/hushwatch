@@ -16,6 +16,7 @@ use jiff::tz::TimeZone;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Matching documents of every segment, in the order of `Scope::segs`.
@@ -628,13 +629,21 @@ fn bucket(s: &Scope, a: &Agg, mut b: Map<String, Value>, docs: &Docs) -> Result<
     Ok(Value::Object(b))
 }
 
-fn too_many(n: usize) -> Result<()> {
-    if n > MAX_BUCKETS {
+/// Most lists of documents held for buckets: each bucket has one per segment.
+const MAX_LISTS: usize = 8 << 20;
+
+/// Counts `n` more buckets of this response, before they are made. The limit
+/// is for all aggregations and all levels together.
+fn spend(s: &Scope, n: usize) -> Result<()> {
+    let max = MAX_BUCKETS.min(MAX_LISTS / s.segs.len().max(1));
+    let before = s.buckets.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    let now = before.saturating_add(n);
+    if now > max {
         return Err(Error::new(
             400,
             "too_many_buckets_exception",
             format!(
-                "Trying to create too many buckets. Must be less than or equal to: [{MAX_BUCKETS}] but was [{n}]"
+                "Trying to create too many buckets. Must be less than or equal to: [{max}] but was [{now}]"
             ),
         ));
     }
@@ -656,7 +665,13 @@ fn split<K: Ord + Clone + Send>(
     let mut out: BTreeMap<K, Docs> = BTreeMap::new();
     for (i, part) in parts.into_iter().enumerate() {
         for (k, d) in part {
-            out.entry(k).or_insert_with(|| vec![vec![]; s.segs.len()])[i] = d;
+            match out.entry(k) {
+                Entry::Occupied(mut e) => e.get_mut()[i] = d,
+                Entry::Vacant(e) => {
+                    spend(s, 1)?;
+                    e.insert(vec![vec![]; s.segs.len()])[i] = d;
+                }
+            }
         }
     }
     Ok(out)
@@ -761,21 +776,24 @@ fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
                     hi = Some(hi.unwrap_or(i64::MIN).max(floor(at(b)?)));
                 }
                 if let (Some(mut k), Some(hi)) = (lo, hi) {
-                    let mut n = 0;
                     while k <= hi {
-                        parts.entry(k).or_insert_with(|| vec![vec![]; docs.len()]);
-                        k = match step {
-                            Step::Fixed(i) => k + i,
+                        if let Entry::Vacant(e) = parts.entry(k) {
+                            spend(s, 1)?;
+                            e.insert(vec![vec![]; docs.len()]);
+                        }
+                        let next = match step {
+                            Step::Fixed(i) => k.checked_add(*i),
                             Step::Calendar(u) => {
-                                dates::next(k - offset, *u, tz).map_or(i64::MAX, |x| x + offset)
+                                dates::next(k - offset, *u, tz).map(|x| x + offset)
                             }
                         };
-                        n += 1;
-                        too_many(n)?;
+                        match next {
+                            Some(n) if n > k => k = n,
+                            _ => break,
+                        }
                     }
                 }
             }
-            too_many(parts.len())?;
             let mut rows: Vec<(i64, Docs)> = parts.into_iter().collect();
             match desc {
                 Some((By::Key, true)) => rows.reverse(),
@@ -837,13 +855,14 @@ fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
                     hi = Some(hi.unwrap_or(i64::MIN).max(floor(*b)));
                 }
                 if let (Some(lo), Some(hi)) = (lo, hi) {
-                    too_many(usize::try_from(hi.saturating_sub(lo)).unwrap_or(0))?;
                     for k in lo..=hi {
-                        parts.entry(k).or_insert_with(|| vec![vec![]; docs.len()]);
+                        if let Entry::Vacant(e) = parts.entry(k) {
+                            spend(s, 1)?;
+                            e.insert(vec![vec![]; docs.len()]);
+                        }
                     }
                 }
             }
-            too_many(parts.len())?;
             let list = parts
                 .into_iter()
                 .map(|(k, d)| {
@@ -856,10 +875,12 @@ fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
             Ok(keyed_or_list(list, *keyed))
         }
         What::Filter(q) => {
+            spend(s, 1)?;
             let d = s.narrow(q, docs)?;
             bucket(s, a, Map::new(), &d)
         }
         What::Filters { list, other } => {
+            spend(s, list.len() + usize::from(other.is_some()))?;
             let mut rows = Vec::new();
             let mut left: Vec<HashSet<u32>> = if other.is_some() {
                 docs.iter().map(|d| d.iter().copied().collect()).collect()
@@ -906,6 +927,7 @@ fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
             tz,
         } => {
             let d = s.field(field)?;
+            spend(s, ranges.len())?;
             let is_date = *date || d.as_ref().is_some_and(|d| d.kind == Kind::Date);
             let fmt = format.clone().unwrap_or_else(|| {
                 d.as_ref()
@@ -964,6 +986,7 @@ fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
             ))
         }
         What::Missing(field) => {
+            spend(s, 1)?;
             let part = match s.field(field)? {
                 None => docs.clone(),
                 Some(d) => docs
@@ -1453,6 +1476,8 @@ fn terms(
                 format!("Invalid aggregation order path [{name}]. Unknown aggregation [{name}]"),
             ));
         };
+        // Every distinct value becomes a bucket here, not only the ones shown.
+        spend(s, rows.len())?;
         let all = gather(&rows)?;
         let worst = if *desc {
             f64::NEG_INFINITY
@@ -1491,7 +1516,7 @@ fn terms(
         Ordering::Equal
     });
     rows.truncate(size);
-    too_many(rows.len())?;
+    spend(s, rows.len())?;
     let shown: u64 = rows.iter().map(|r| r.1).sum();
     let parts = if a.subs.is_empty() {
         vec![]

@@ -97,6 +97,19 @@ const MAX_DEPTH: usize = 30;
 /// Most clauses in one query (OpenSearch's default too).
 const MAX_CLAUSES: usize = 1024;
 
+/// Counts one more clause of a query, however it was written.
+pub fn count_clause(n: &mut usize) -> Result<()> {
+    *n += 1;
+    if *n > MAX_CLAUSES {
+        return Err(Error::new(
+            400,
+            "too_many_clauses",
+            format!("a query can have at most {MAX_CLAUSES} clauses"),
+        ));
+    }
+    Ok(())
+}
+
 pub fn parse(v: &Value) -> Result<Q> {
     let mut n = 0;
     parse_at(v, 0, &mut n)
@@ -242,12 +255,12 @@ fn with(extra: &[&'static str]) -> Vec<&'static str> {
 }
 
 fn parse_at(v: &Value, depth: usize, n: &mut usize) -> Result<Q> {
-    *n += 1;
-    if depth > MAX_DEPTH || *n > MAX_CLAUSES * 4 {
+    count_clause(n)?;
+    if depth > MAX_DEPTH {
         return Err(Error::new(
             400,
             "too_many_clauses",
-            "the query is too large",
+            format!("clauses nest deeper than {MAX_DEPTH}"),
         ));
     }
     let o = obj(v, "query")?;
@@ -257,7 +270,7 @@ fn parse_at(v: &Value, depth: usize, n: &mut usize) -> Result<Q> {
     // needs little stack.
     match kind.as_str() {
         "bool" | "nested" | "constant_score" | "dis_max" => compound(kind, b, depth + 1, n),
-        _ => simple(kind, b),
+        _ => simple(kind, b, n),
     }
 }
 
@@ -327,7 +340,7 @@ fn compound(kind: &str, b: &Map<String, Value>, depth: usize, n: &mut usize) -> 
     })
 }
 
-fn simple(kind: &str, b: &Map<String, Value>) -> Result<Q> {
+fn simple(kind: &str, b: &Map<String, Value>, n: &mut usize) -> Result<Q> {
     Ok(match kind {
         "match_all" => {
             only(b, kind, &COMMON)?;
@@ -547,7 +560,7 @@ fn simple(kind: &str, b: &Map<String, Value>) -> Result<Q> {
                 lenient: flag(b, "lenient")?,
                 tz: b.get("time_zone").map(text).transpose()?,
             };
-            boosted(qs::query_string(&q, &opt)?, b)?
+            boosted(qs::query_string(&q, &opt, n)?, b)?
         }
         "simple_query_string" => {
             only(
@@ -580,7 +593,7 @@ fn simple(kind: &str, b: &Map<String, Value>) -> Result<Q> {
                 lenient: flag(b, "lenient")?,
                 tz: None,
             };
-            boosted(qs::simple(&q, &opt)?, b)?
+            boosted(qs::simple(&q, &opt, n)?, b)?
         }
         "geo_bounding_box" => geo_box(b)?,
         k => return Err(Error::unsupported(format!("query [{k}]"))),

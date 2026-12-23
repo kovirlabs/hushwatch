@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use tantivy::{Searcher, TantivyDocument};
 
 /// An index as it was when the search began.
@@ -57,6 +58,8 @@ pub struct Scope<'a> {
     /// Index and segment number.
     pub segs: Vec<(usize, usize)>,
     pub now: i64,
+    /// Buckets made for this response so far.
+    pub buckets: AtomicUsize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -333,7 +336,12 @@ impl<'a> Scope<'a> {
             .enumerate()
             .flat_map(|(t, x)| (0..x.searcher.segment_readers().len()).map(move |s| (t, s)))
             .collect();
-        Scope { targets, segs, now }
+        Scope {
+            targets,
+            segs,
+            now,
+            buckets: AtomicUsize::new(0),
+        }
     }
 
     fn seg(&self, i: usize) -> Seg<'a> {
@@ -760,8 +768,12 @@ impl<'a> Scope<'a> {
             out.insert("_primary_term".into(), json!(1));
         }
         out.insert("_score".into(), h.score.map_or(Value::Null, |s| json!(s)));
-        let src: Value = serde_json::from_slice(source_of(&doc, t.fields))
-            .map_err(|e| Error::internal(e.to_string()))?;
+        // One damaged document must not hide the others.
+        let raw = source_of(&doc, t.fields);
+        let src: Value = serde_json::from_slice(raw).unwrap_or_else(|e| {
+            json!({"hushwatch_index_error": format!("this document cannot be read: {e}"),
+                "raw": String::from_utf8_lossy(raw)})
+        });
         if let SourceFilter::On(inc, exc) = &f.source {
             out.insert("_source".into(), filter_source(&src, inc, exc));
         }
@@ -1033,6 +1045,97 @@ pub fn search(targets: &[Target], body: &Value, now: i64) -> Result<Value> {
         out["aggregations"] = Value::Object(a);
     }
     Ok(out)
+}
+
+/// A search whose hits are handed out in parts (`scroll`). It keeps the
+/// state of the indices at the time it was opened.
+pub struct Cursor {
+    targets: Vec<Target>,
+    hits: Vec<Hit>,
+    fetch: Fetch,
+    sorted: bool,
+    at: usize,
+    size: usize,
+    now: i64,
+    /// Everything but the hits.
+    head: Value,
+}
+
+/// Most documents one cursor may cover.
+const MAX_CURSOR_HITS: u64 = 2_000_000;
+
+impl Cursor {
+    pub fn open(targets: Vec<Target>, body: &Value, now: i64) -> Result<Cursor> {
+        let size = body
+            .get("size")
+            .map_or(Some(10), int_of)
+            .filter(|n| (1..=MAX_WINDOW as i64).contains(n));
+        let size = size.ok_or_else(|| {
+            Error::illegal(format!(
+                "[size] of a scroll must be between 1 and {MAX_WINDOW}"
+            ))
+        })? as usize;
+        if body.get("from").is_some_and(|f| *f != 0) || body.get("search_after").is_some() {
+            return Err(Error::illegal(
+                "[from] and [search_after] cannot be used with a scroll",
+            ));
+        }
+        let mut first = body.clone();
+        if first.is_null() {
+            first = json!({});
+        }
+        first["size"] = json!(0);
+        first["track_total_hits"] = json!(true);
+        let head = search(&targets, &first, now)?;
+        let total = head["hits"]["total"]["value"].as_u64().unwrap_or(0);
+        if total > MAX_CURSOR_HITS {
+            return Err(Error::illegal(format!(
+                "a scroll can cover at most {MAX_CURSOR_HITS} documents; this search matches {total}"
+            )));
+        }
+        let o = body.as_object().cloned().unwrap_or_default();
+        let q = o.get("query").map_or(Ok(Q::All), query::parse)?;
+        let sort = o.get("sort").map_or(Ok(vec![]), parse_sort)?;
+        let post = o.get("post_filter").map(query::parse).transpose()?;
+        let mut fetch = Fetch::parse(&o)?;
+        if fetch.highlight.is_some() {
+            fetch.query = Some(q.clone());
+        }
+        let hits = {
+            let scope = Scope::new(&targets, now);
+            let mut docs: Docs = scope.matches(&q)?.par_iter().map(Bits::to_vec).collect();
+            if let Some(p) = &post {
+                docs = scope.narrow(p, &docs)?;
+            }
+            scope
+                .top(&docs, Some(&q), &sort, None, total as usize)?
+                .hits
+        };
+        Ok(Cursor {
+            targets,
+            hits,
+            fetch,
+            sorted: !sort.is_empty(),
+            at: 0,
+            size,
+            now,
+            head,
+        })
+    }
+
+    /// The next part; no hits when all were given.
+    pub fn next_part(&mut self) -> Result<Value> {
+        let scope = Scope::new(&self.targets, self.now);
+        let end = (self.at + self.size).min(self.hits.len());
+        let hits = self.hits[self.at..end]
+            .iter()
+            .map(|h| scope.fetch(h, &self.fetch, self.sorted))
+            .collect::<Result<Vec<_>>>()?;
+        self.at = end;
+        let mut r = self.head.clone();
+        r["hits"]["hits"] = Value::Array(hits);
+        Ok(r)
+    }
 }
 
 /// How many documents match.

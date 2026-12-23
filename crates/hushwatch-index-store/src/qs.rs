@@ -2,7 +2,7 @@
 //! box), and the smaller one of `simple_query_string`.
 
 use crate::error::{Error, Result};
-use crate::query::{Bool, Leaf, Q, Range};
+use crate::query::{Bool, Leaf, Q, Range, count_clause};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Default)]
@@ -27,6 +27,8 @@ struct P<'a> {
     at: usize,
     opt: &'a Options,
     depth: usize,
+    /// Clauses in the whole query so far, this string's included.
+    clauses: &'a mut usize,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -47,12 +49,13 @@ struct Word {
     quoted: bool,
 }
 
-pub fn query_string(s: &str, opt: &Options) -> Result<Q> {
+pub fn query_string(s: &str, opt: &Options, clauses: &mut usize) -> Result<Q> {
     let mut p = P {
         s: s.chars().collect(),
         at: 0,
         opt,
         depth: 0,
+        clauses,
     };
     let q = p.or(None)?;
     if p.at < p.s.len() {
@@ -62,6 +65,9 @@ pub fn query_string(s: &str, opt: &Options) -> Result<Q> {
 }
 
 impl P<'_> {
+    fn count(&mut self) -> Result<()> {
+        count_clause(self.clauses)
+    }
     fn peek(&self) -> Option<char> {
         self.s.get(self.at).copied()
     }
@@ -137,9 +143,6 @@ impl P<'_> {
                 Occur::Should
             });
             out.push((occur, q));
-            if out.len() > 1024 {
-                return Err(bad("too many clauses"));
-            }
         }
         self.depth -= 1;
         Ok(match out.len() {
@@ -161,6 +164,7 @@ impl P<'_> {
 
     fn clause(&mut self, field: Option<&str>) -> Result<Q> {
         let c = self.peek().ok_or_else(|| bad("a clause is missing"))?;
+        self.count()?;
         let q = match c {
             '(' => {
                 self.at += 1;
@@ -398,16 +402,17 @@ impl Word {
 /// `simple_query_string`: `+` and, `|` or, `-` not, quotes, a trailing `*`,
 /// and parentheses. It never fails on what is typed; stray operators are
 /// skipped.
-pub fn simple(s: &str, opt: &Options) -> Result<Q> {
+pub fn simple(s: &str, opt: &Options, clauses: &mut usize) -> Result<Q> {
     let mut p = P {
         s: s.chars().collect(),
         at: 0,
         opt,
         depth: 0,
+        clauses,
     };
     let mut parts = Vec::new();
     while p.at < p.s.len() {
-        if let Some(q) = simple_at(&mut p, 0)? {
+        if let Some((q, _)) = simple_at(&mut p, 0)? {
             parts.push(q);
         }
         // A closing parenthesis with no opening one.
@@ -431,11 +436,19 @@ fn join(mut parts: Vec<Q>, and: bool) -> Q {
     }
 }
 
-fn simple_at(p: &mut P, depth: usize) -> Result<Option<Q>> {
-    if depth > 20 {
+/// Deepest tree one simple query string may make.
+const MAX_HEIGHT: usize = 20;
+
+/// Clauses up to a closing parenthesis, and how many levels they nest.
+/// Operators have no precedence, so each change of operator is a level;
+/// clauses under the same operator share one.
+fn simple_at(p: &mut P, depth: usize) -> Result<Option<(Q, usize)>> {
+    if depth > MAX_HEIGHT {
         return Err(bad("too many parentheses"));
     }
-    let mut cur: Option<Q> = None;
+    let mut parts: Vec<Q> = Vec::new();
+    let mut parts_and = p.opt.and;
+    let mut height = 1;
     let mut op_and = p.opt.and;
     let mut not = false;
     loop {
@@ -469,7 +482,7 @@ fn simple_at(p: &mut P, depth: usize) -> Result<Option<Q>> {
                 let quoted = c == '"' && p.s[start + 1..].contains(&'"');
                 if quoted {
                     let w = p.word()?;
-                    Some(p.leaf(
+                    let q = p.leaf(
                         None,
                         Leaf::Phrase {
                             text: w.text,
@@ -477,7 +490,8 @@ fn simple_at(p: &mut P, depth: usize) -> Result<Option<Q>> {
                             prefix: false,
                             lenient: p.opt.lenient,
                         },
-                    ))
+                    );
+                    Some((q, 1))
                 } else {
                     while p.peek().is_some_and(|c| {
                         !c.is_whitespace() && !"()|+\"".contains(c) || p.at == start
@@ -488,7 +502,7 @@ fn simple_at(p: &mut P, depth: usize) -> Result<Option<Q>> {
                     if w.contains('~') {
                         return Err(Error::unsupported("`~` in [simple_query_string]"));
                     }
-                    Some(match w.strip_suffix('*') {
+                    let q = match w.strip_suffix('*') {
                         Some("") => Q::All,
                         // Words are stored in lower case; keywords as they are.
                         Some(pre) => p.leaf(
@@ -507,25 +521,37 @@ fn simple_at(p: &mut P, depth: usize) -> Result<Option<Q>> {
                                 lenient: p.opt.lenient,
                             },
                         ),
-                    })
+                    };
+                    Some((q, 1))
                 }
             }
         };
-        let Some(mut q) = q else { continue };
+        let Some((mut q, mut h)) = q else { continue };
+        p.count()?;
         if not {
             q = Q::Bool(Box::new(Bool {
                 must_not: vec![q],
                 ..Bool::default()
             }));
+            h += 1;
             not = false;
         }
-        cur = Some(match cur {
-            None => q,
-            Some(c) => join(vec![c, q], op_and),
-        });
+        if parts.len() > 1 && op_and != parts_and {
+            parts = vec![join(parts, parts_and)];
+            height += 1;
+        }
+        if !parts.is_empty() {
+            parts_and = op_and;
+            h += 1;
+        }
+        parts.push(q);
+        height = height.max(h);
+        if height > MAX_HEIGHT {
+            return Err(bad("the clauses nest too deeply"));
+        }
         op_and = p.opt.and;
     }
-    Ok(cur)
+    Ok((!parts.is_empty()).then(|| (join(parts, parts_and), height)))
 }
 
 #[cfg(test)]
@@ -599,10 +625,10 @@ mod tests {
             ("", "NONE"),
             ("ORDER ANDY", "(_all:ORDER _all:ANDY)"),
         ] {
-            assert_eq!(show(&query_string(s, &o).unwrap()), want, "{s}");
+            assert_eq!(show(&query_string(s, &o, &mut 0).unwrap()), want, "{s}");
         }
         for s in ["(a", "a)", "\"a", "a AND", "x:[1 2]", "a~", "AND"] {
-            assert!(query_string(s, &o).is_err(), "{s}");
+            assert!(query_string(s, &o, &mut 0).is_err(), "{s}");
         }
     }
 
@@ -618,10 +644,12 @@ mod tests {
             ("a -b", "(t:a (-t:b))"),
             ("\"a b\" c*", "(t:\"a b\"~0 t:pc)"),
             ("(a | b) + c", "(+(t:a t:b) +t:c)"),
+            ("a + b + c d", "((+t:a +t:b +t:c) t:d)"),
+            ("a | b + c", "(+(t:a t:b) +t:c)"),
             ("*", "ALL"),
             (")(", "NONE"),
         ] {
-            assert_eq!(show(&simple(s, &o).unwrap()), want, "{s}");
+            assert_eq!(show(&simple(s, &o, &mut 0).unwrap()), want, "{s}");
         }
     }
 }

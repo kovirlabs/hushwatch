@@ -85,6 +85,8 @@ pub enum Val {
 /// A document as typed values by stored path.
 #[derive(Clone, Debug, Default)]
 pub struct Parsed {
+    /// `dynamic: strict` does not refuse.
+    lenient: bool,
     pub vals: Vec<(String, Val)>,
     /// Every path that has a value, objects included (`exists`).
     pub present: Vec<String>,
@@ -207,7 +209,7 @@ impl Mapping {
             Value::Object(_) => root,
             _ => return Err(Error::parsing("a mapping must be an object")),
         };
-        expand_dotted(&mut json);
+        expand_dotted(&mut json, 1)?;
         let mut m = Mapping {
             json,
             fields: HashMap::new(),
@@ -250,6 +252,9 @@ impl Mapping {
         if let Some(p) = o.get("properties").and_then(Value::as_object) {
             for (k, v) in p {
                 let full = join(path, k);
+                if full.split('.').count() > MAX_FIELD_DEPTH {
+                    return Err(too_deep());
+                }
                 let fo = v.as_object().ok_or_else(|| {
                     Error::parsing(format!("mapping of [{full}] must be an object"))
                 })?;
@@ -294,7 +299,7 @@ impl Mapping {
     /// parameters but not change type.
     pub fn merge(&mut self, other: &Value) -> Result<()> {
         let mut o = other.clone();
-        expand_dotted(&mut o);
+        expand_dotted(&mut o, 1)?;
         let mut json = self.json.clone();
         merge_object("", &mut json, &o)?;
         let new = Mapping::new(json, self.field_limit)?;
@@ -354,7 +359,20 @@ impl Mapping {
     /// does not fit (it is listed in [`Parsed::ignored`]); fails only where
     /// the mapping says `dynamic: strict`.
     pub fn parse(&self, doc: &Value) -> Result<Parsed> {
-        let mut p = Parsed::default();
+        self.parse_as(doc, false)
+    }
+
+    /// The same for a document that was accepted earlier: the mapping may
+    /// have become `strict` since, and that must not lose it.
+    pub fn parse_accepted(&self, doc: &Value) -> Result<Parsed> {
+        self.parse_as(doc, true)
+    }
+
+    fn parse_as(&self, doc: &Value, lenient: bool) -> Result<Parsed> {
+        let mut p = Parsed {
+            lenient,
+            ..Parsed::default()
+        };
         let o = doc.as_object().ok_or_else(|| {
             Error::new(
                 400,
@@ -434,8 +452,8 @@ impl Mapping {
             Value::Object(o) => {
                 if !self.objects.contains_key(path) {
                     match dynamic {
-                        Dynamic::Strict => return Err(strict(path)),
-                        Dynamic::False => {
+                        Dynamic::Strict if !p.lenient => return Err(strict(path)),
+                        Dynamic::Strict | Dynamic::False => {
                             all_text(v, p);
                             return Ok(false);
                         }
@@ -460,14 +478,14 @@ impl Mapping {
             return Ok(false);
         }
         match dynamic {
-            Dynamic::Strict => Err(strict(path)),
-            Dynamic::False => {
+            Dynamic::Strict if !p.lenient => Err(strict(path)),
+            Dynamic::Strict | Dynamic::False => {
                 all_text(v, p);
                 Ok(false)
             }
             Dynamic::True => {
                 if self.fields.len() + added.len() >= self.field_limit
-                    || path.split('.').count() > 20
+                    || path.split('.').count() > MAX_FIELD_DEPTH
                 {
                     p.ignored.push(path.to_string());
                     all_text(v, p);
@@ -739,13 +757,40 @@ fn typed(v: &Value, path: &str, mark: &str, d: &FieldDef, p: &mut Parsed) -> boo
     }
 }
 
-/// `{"a.b": def}` under `properties` becomes nested objects.
-fn expand_dotted(v: &mut Value) {
-    let Some(o) = v.as_object_mut() else { return };
+/// Most parts in a field's path (OpenSearch's default too).
+pub const MAX_FIELD_DEPTH: usize = 20;
+
+fn too_deep() -> Error {
+    Error::illegal(format!(
+        "Limit of mapping depth [{MAX_FIELD_DEPTH}] has been exceeded"
+    ))
+}
+
+/// How many objects and lists deep a value goes. Only for values that came
+/// through a parser, which bounds the recursion.
+pub fn depth(v: &Value) -> usize {
+    match v {
+        Value::Array(a) => 1 + a.iter().map(depth).max().unwrap_or(0),
+        Value::Object(o) => 1 + o.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// `{"a.b": def}` under `properties` becomes nested objects. `level` is the
+/// path length of the fields directly in `v`.
+fn expand_dotted(v: &mut Value, level: usize) -> Result<()> {
+    let Some(o) = v.as_object_mut() else {
+        return Ok(());
+    };
     if let Some(Value::Object(props)) = o.get_mut("properties") {
         let old = std::mem::take(props);
         for (k, mut child) in old {
-            expand_dotted(&mut child);
+            // Before going down: the name alone says how far that would be.
+            let parts = k.split('.').count();
+            if level + parts - 1 > MAX_FIELD_DEPTH {
+                return Err(too_deep());
+            }
+            expand_dotted(&mut child, level + parts)?;
             match k.split_once('.') {
                 None => match props.get_mut(&k) {
                     Some(have) => deep_merge(have, child),
@@ -755,7 +800,7 @@ fn expand_dotted(v: &mut Value) {
                 },
                 Some((head, tail)) => {
                     let mut inner = json!({"properties": {tail: child}});
-                    expand_dotted(&mut inner);
+                    expand_dotted(&mut inner, level + 1)?;
                     match props.get_mut(head) {
                         Some(have) => deep_merge(have, inner),
                         None => {
@@ -766,6 +811,7 @@ fn expand_dotted(v: &mut Value) {
             }
         }
     }
+    Ok(())
 }
 
 /// Merges `b` into `a`, objects key by key, anything else replaced.

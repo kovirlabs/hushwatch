@@ -4,13 +4,13 @@
 //!
 //! A record is `length u32 | crc32 u32 | payload`. A record cut short at the
 //! end of the newest file is a write that was never acknowledged and is
-//! dropped; damage anywhere else is an error.
+//! cut off; damage anywhere else is an error.
 
 use crate::error::{Error, Result};
 use crate::platform::sync_dir;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -28,7 +28,12 @@ pub struct Record {
     pub source: Option<Vec<u8>>,
 }
 
+/// Largest payload. Checked when writing and when reading, so that nothing
+/// is acknowledged that a restart would not take back.
 const MAX_RECORD: usize = 256 << 20;
+
+/// Bytes of a payload besides the texts: three numbers, a flag, two lengths.
+const FIXED: usize = 33;
 
 fn encode(r: &Record, out: &mut Vec<u8>) {
     let at = out.len();
@@ -110,11 +115,15 @@ impl Wal {
     /// Reads what the log holds, handing each record to `f`, then opens a
     /// new file for writing. New records are numbered above `floor` and
     /// above anything the log ever held.
+    ///
+    /// A tail that is cut off was either never acknowledged or is damaged,
+    /// and nothing here can tell which, so it is handed to `cut` first.
     pub fn open(
         dir: &Path,
         file_bytes: u64,
         floor: u64,
         mut f: impl FnMut(Record) -> Result<()>,
+        cut: impl Fn(&str, &[u8]) -> Result<()>,
     ) -> Result<Arc<Wal>> {
         fs::create_dir_all(dir)?;
         let mut files: Vec<PathBuf> = fs::read_dir(dir)?
@@ -135,6 +144,15 @@ impl Wal {
                 st.next_lsn = st.next_lsn.max(r.lsn + 1);
                 f(r)
             })?;
+            let size = fs::metadata(path)?.len();
+            if end < size {
+                let mut tail = Vec::new();
+                let mut file = File::open(path)?;
+                file.seek(SeekFrom::Start(end))?;
+                file.read_to_end(&mut tail)?;
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                cut(&format!("{name}-{end}"), &tail)?;
+            }
             if end == 0 {
                 fs::remove_file(path)?;
                 continue;
@@ -221,6 +239,14 @@ impl Wal {
     /// Adds a record and returns its number. Not durable until
     /// [`Wal::sync`] returns for that number.
     pub fn append(&self, mut r: Record) -> Result<u64> {
+        let size = FIXED + r.index.len() + r.id.len() + r.source.as_deref().map_or(0, <[u8]>::len);
+        if size > MAX_RECORD {
+            return Err(Error::new(
+                413,
+                "content_too_long_exception",
+                format!("the document is too large to store: {size} bytes, at most {MAX_RECORD}"),
+            ));
+        }
         let mut st = lock(&self.state);
         if let Some(e) = &st.failed {
             return Err(Error::internal(format!("the log cannot be written: {e}")));
@@ -300,15 +326,14 @@ fn read_file(
     while at < size {
         let mut head = [0u8; 8];
         let left = size - at;
+        let damaged = |what: &str| {
+            Err(Error::internal(format!(
+                "log file {} is damaged at byte {at}: {what}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )))
+        };
         let torn = |what: &str| {
-            if may_be_torn {
-                Ok(at)
-            } else {
-                Err(Error::internal(format!(
-                    "log file {} is damaged at byte {at}: {what}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                )))
-            }
+            if may_be_torn { Ok(at) } else { damaged(what) }
         };
         if left < 8 {
             return torn("short header");
@@ -316,8 +341,12 @@ fn read_file(
         file.read_exact(&mut head)?;
         let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
         let crc = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
-        if len > MAX_RECORD || len as u64 > left - 8 {
+        if len as u64 > left - 8 {
             return torn("short record");
+        }
+        if len > MAX_RECORD {
+            // All its bytes are there, so this is not a write cut short.
+            return damaged("impossible length");
         }
         buf.resize(len, 0);
         file.read_exact(&mut buf)?;
@@ -350,10 +379,18 @@ mod tests {
 
     fn read(dir: &Path) -> Result<(Vec<Record>, Arc<Wal>)> {
         let mut v = Vec::new();
-        let w = Wal::open(dir, 200, 0, |r| {
-            v.push(r);
-            Ok(())
-        })?;
+        let keep = |_: &str, _: &[u8]| Ok(());
+        let open = Wal::open(
+            dir,
+            200,
+            0,
+            |r| {
+                v.push(r);
+                Ok(())
+            },
+            keep,
+        );
+        let w = open?;
         Ok((v, w))
     }
 
@@ -418,6 +455,39 @@ mod tests {
         let mut b = fs::read(&files[0]).unwrap();
         b[20] ^= 1;
         fs::write(&files[0], b).unwrap();
+        let e = read(d.path()).err().unwrap();
+        assert!(e.reason.contains("damaged"), "{}", e.reason);
+    }
+
+    #[test]
+    fn a_record_that_could_not_be_read_back_is_not_written() {
+        let d = tempfile::tempdir().unwrap();
+        let (_, w) = read(d.path()).unwrap();
+        let big = Record {
+            source: Some(vec![b' '; MAX_RECORD]),
+            ..rec("big", None)
+        };
+        assert_eq!(w.append(big).unwrap_err().status, 413);
+        // It took no number, and what follows is safe.
+        let n = w.append(rec("next", Some(b"{}"))).unwrap();
+        assert_eq!(n, 1);
+        w.sync(n).unwrap();
+        w.stop();
+        let (v, w) = read(d.path()).unwrap();
+        assert_eq!((v.len(), &v[0].id[..]), (1, "next"));
+        w.stop();
+    }
+
+    #[test]
+    fn an_impossible_length_is_damage_if_the_bytes_are_there() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir_all(d.path()).unwrap();
+        let p = d.path().join("00000000000000000001.wal");
+        let len = MAX_RECORD as u32 + 1;
+        fs::write(&p, [len.to_le_bytes(), [0; 4]].concat()).unwrap();
+        // The bytes are a hole in the file, so this uses no disk.
+        let f = OpenOptions::new().write(true).open(&p).unwrap();
+        f.set_len(8 + u64::from(len)).unwrap();
         let e = read(d.path()).err().unwrap();
         assert!(e.reason.contains("damaged"), "{}", e.reason);
     }

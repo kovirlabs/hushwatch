@@ -349,6 +349,7 @@ impl Idx {
     fn save(&self, meta: &Meta) -> Result<()> {
         std::fs::create_dir_all(&self.dir)?;
         let data = serde_json::to_vec(meta).map_err(|e| Error::internal(e.to_string()))?;
+        readable::<Meta>(&data)?;
         write_durable(&self.dir.join("index.json"), &data)?;
         Ok(())
     }
@@ -545,8 +546,7 @@ impl Idx {
             Some(src) => {
                 let v: Value = serde_json::from_slice(&src)
                     .map_err(|e| Error::internal(format!("logged document: {e}")))?;
-                // The field limit and `strict` were checked when it was accepted.
-                let parsed = w.mapping.parse(&v)?;
+                let parsed = w.mapping.parse_accepted(&v)?;
                 if !parsed.added.is_empty() {
                     let mut m = (*w.mapping).clone();
                     m.apply_added(&parsed.added)?;
@@ -794,6 +794,17 @@ impl Idx {
         std::fs::remove_dir_all(&self.dir)?;
         Ok(())
     }
+}
+
+/// Checks that what is about to be written can be read back. JSON that nests
+/// a little less than the parser allows no longer fits once it is stored
+/// inside something else.
+pub fn readable<T: serde::de::DeserializeOwned>(data: &[u8]) -> Result<()> {
+    serde_json::from_slice::<T>(data).map(|_| ()).map_err(|e| {
+        Error::illegal(format!(
+            "this could not be read back once stored, so it is refused: {e}"
+        ))
+    })
 }
 
 fn queue_delete(w: &mut Writes, id: &str, seq: u64, version: u64) {

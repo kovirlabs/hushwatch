@@ -3,8 +3,10 @@
 //! deletes old days.
 
 use crate::error::{Error, Result};
-use crate::index::{Condition, Idx, Meta, Tuning, dir_bytes, flat_settings, parse_duration};
-use crate::mapping::{Mapping, Parsed, bool_of, deep_merge, glob};
+use crate::index::{
+    Condition, Idx, Meta, Tuning, dir_bytes, flat_settings, parse_duration, readable,
+};
+use crate::mapping::{Mapping, Parsed, bool_of, deep_merge, depth, glob};
 use crate::pipeline::{self, Outcome, Pipeline};
 use crate::query::{self, Q};
 use crate::search::Target;
@@ -39,6 +41,8 @@ pub struct Config {
     /// How often a restart point is made, and the log size that forces one.
     pub hard_every: Duration,
     pub hard_bytes: u64,
+    /// Largest document, in bytes, after its pipeline or update.
+    pub max_doc: usize,
 }
 
 impl Config {
@@ -54,6 +58,7 @@ impl Config {
             max_queued: 512 << 20,
             hard_every: Duration::from_secs(60),
             hard_bytes: 512 << 20,
+            max_doc: 100 << 20,
         }
     }
 }
@@ -134,6 +139,28 @@ pub struct Counters {
     pub expired: AtomicU64,
 }
 
+/// What could not be used when the store was opened. It is all kept on disk
+/// for repair, and shown in the statistics until someone deals with it.
+#[derive(Clone, Debug, Default)]
+pub struct Quarantine {
+    /// Folders of indices that could not be opened, and why.
+    pub indices: Vec<(String, String)>,
+    /// Logged writes in `quarantine/records.ndjson`.
+    pub records: u64,
+    /// Bytes of log tails in `quarantine/`.
+    pub tail_bytes: u64,
+}
+
+impl Quarantine {
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty() && self.records == 0 && self.tail_bytes == 0
+    }
+}
+
+/// Deepest document that is stored. The parser stops at 128; the rest is
+/// room for what gets wrapped around a document.
+const MAX_DOC_DEPTH: usize = 100;
+
 pub struct Store {
     pub cfg: Config,
     wal: Arc<Wal>,
@@ -143,11 +170,94 @@ pub struct Store {
     /// Held while indices are created or removed.
     changing: Mutex<()>,
     pub counters: Counters,
+    pub quarantine: Quarantine,
     low_disk: AtomicBool,
     stop: AtomicBool,
     next_id: AtomicU64,
     id_salt: u64,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+}
+
+/// Logged writes that could not be applied, one JSON object a line.
+struct Aside {
+    dir: PathBuf,
+    /// Log numbers already in the file: a crash before the log is shortened
+    /// brings the same records again.
+    seen: std::collections::HashSet<u64>,
+    file: Option<fs::File>,
+}
+
+impl Aside {
+    fn open(dir: &Path) -> Result<Aside> {
+        let old = match fs::read(dir.join("records.ndjson")) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+            Err(e) => return Err(e.into()),
+        };
+        if old.last().is_some_and(|b| *b != b'\n') {
+            // A crash cut the last line short; its record is still in the log.
+            let whole = old.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+            write_durable(&dir.join("records.ndjson"), &old[..whole])?;
+        }
+        let seen = old
+            .split(|b| *b == b'\n')
+            .filter_map(|l| serde_json::from_slice::<Value>(l).ok()?["lsn"].as_u64())
+            .collect();
+        Ok(Aside {
+            dir: dir.to_path_buf(),
+            seen,
+            file: None,
+        })
+    }
+
+    fn put(&mut self, r: &Record, why: &str) -> Result<()> {
+        use std::io::Write;
+        if !self.seen.insert(r.lsn) {
+            return Ok(());
+        }
+        log(&format!("logged write {} is set aside: {why}", r.lsn));
+        let mut f = match self.file.take() {
+            Some(f) => f,
+            None => {
+                fs::create_dir_all(&self.dir)?;
+                let mut o = fs::OpenOptions::new();
+                o.create(true)
+                    .append(true)
+                    .open(self.dir.join("records.ndjson"))?
+            }
+        };
+        // As text, not as JSON: it may be JSON that cannot be read.
+        let src = r.source.as_deref().map(String::from_utf8_lossy);
+        let line = json!({"lsn": r.lsn, "index": r.index, "id": r.id, "seq": r.seq,
+            "version": r.version, "why": why, "source": src});
+        f.write_all(format!("{line}\n").as_bytes())?;
+        self.file = Some(f);
+        Ok(())
+    }
+
+    fn finish(&mut self) -> Result<()> {
+        if let Some(f) = self.file.take() {
+            f.sync_all()?;
+            crate::platform::sync_dir(&self.dir)?;
+        }
+        Ok(())
+    }
+
+    fn tail_bytes(&self) -> Result<u64> {
+        let l = match fs::read_dir(&self.dir) {
+            Ok(l) => l,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e.into()),
+        };
+        let mut n = 0;
+        for e in l {
+            let e = e?;
+            if e.file_name().to_string_lossy().starts_with("tail-") {
+                n += e.metadata()?.len();
+            }
+        }
+        Ok(n)
+    }
 }
 
 pub fn now_ms() -> i64 {
@@ -228,34 +338,88 @@ impl Store {
             thread_bytes: cfg.thread_bytes,
             all: cfg.all,
         };
+        let mut quarantine = Quarantine::default();
         let mut dirs = Vec::new();
         for e in fs::read_dir(cfg.dir.join("indices"))? {
             let p = e?.path();
-            // No `index.json`: a removal or creation that did not finish.
-            match fs::read(p.join("index.json")) {
-                Ok(b) => dirs.push((
-                    p,
-                    serde_json::from_slice::<Meta>(&b)
-                        .map_err(|e| Error::internal(format!("index.json: {e}")))?,
-                )),
-                Err(_) => fs::remove_dir_all(&p)?,
+            let meta = match fs::read(p.join("index.json")) {
+                // A removal or creation that did not finish.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    fs::remove_dir_all(&p)?;
+                    continue;
+                }
+                Err(e) => Err(Error::from(e)),
+                Ok(b) => serde_json::from_slice::<Meta>(&b).map_err(Error::internal),
+            };
+            dirs.push((p, meta));
+        }
+        let tried: Vec<(PathBuf, Result<Idx>)> = dirs
+            .into_par_iter()
+            .map(|(p, m)| {
+                let i = m.and_then(|m| Idx::open(&p, m, tuning));
+                (p, i)
+            })
+            .collect();
+        let mut opened: Vec<Arc<Idx>> = Vec::new();
+        for (p, i) in tried {
+            let i = i.and_then(|i| {
+                if opened.iter().any(|o| o.name() == i.name()) {
+                    return Err(Error::internal("another index has the same name"));
+                }
+                Ok(i)
+            });
+            match i {
+                Ok(i) => opened.push(Arc::new(i)),
+                Err(e) => {
+                    let dir = p.file_name().unwrap_or_default().to_string_lossy();
+                    log(&format!("index {dir} is left out: {}", e.reason));
+                    quarantine.indices.push((dir.into_owned(), e.reason));
+                }
             }
         }
-        let opened: Vec<Arc<Idx>> = dirs
-            .into_par_iter()
-            .map(|(p, m)| Ok(Arc::new(Idx::open(&p, m, tuning)?)))
-            .collect::<Result<_>>()?;
         let by_uuid: HashMap<String, Arc<Idx>> =
             opened.iter().map(|i| (i.uuid.clone(), i.clone())).collect();
+        let left_out: Vec<String> = quarantine.indices.iter().map(|q| q.0.clone()).collect();
         // The log's numbers must go on from what the indices hold, or a
         // later restart would take new records for old ones.
         let floor = opened.iter().map(|i| i.log_position()).max().unwrap_or(0);
-        let wal = Wal::open(&cfg.dir.join("log"), 64 << 20, floor, |r| {
-            match by_uuid.get(&r.index) {
-                Some(i) => i.replay(r),
+        let mut aside = Aside::open(&cfg.dir.join("quarantine"))?;
+        let tails = aside.dir.clone();
+        let wal = Wal::open(
+            &cfg.dir.join("log"),
+            64 << 20,
+            floor,
+            |r| match by_uuid.get(&r.index) {
+                Some(i) => {
+                    let copy = r.clone();
+                    i.replay(r).or_else(|e| aside.put(&copy, &e.reason))
+                }
+                // The log is shortened later, so these are kept elsewhere.
+                None if left_out.contains(&r.index) => {
+                    aside.put(&r, "its index could not be opened")
+                }
+                // The index was deleted.
                 None => Ok(()),
-            }
-        })?;
+            },
+            |name, bytes| {
+                fs::create_dir_all(&tails)?;
+                Ok(write_durable(
+                    &tails.join(format!("tail-{name}.bin")),
+                    bytes,
+                )?)
+            },
+        )?;
+        aside.finish()?;
+        quarantine.records = aside.seen.len() as u64;
+        quarantine.tail_bytes = aside.tail_bytes()?;
+        if !quarantine.is_empty() {
+            log(&format!(
+                "set aside in the data folder: {} indices, {} logged writes, {} bytes cut off the log",
+                quarantine.indices.len(),
+                quarantine.records,
+                quarantine.tail_bytes
+            ));
+        }
         opened.par_iter().try_for_each(|i| i.refresh())?;
         let pipelines = catalog
             .pipelines
@@ -270,6 +434,7 @@ impl Store {
             pipelines: RwLock::new(pipelines),
             changing: Mutex::new(()),
             counters: Counters::default(),
+            quarantine,
             low_disk: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             next_id: AtomicU64::new(0),
@@ -474,10 +639,9 @@ impl Store {
         let mut c = self.catalog.write().unwrap_or_else(|e| e.into_inner());
         let mut new = c.clone();
         let r = f(&mut new)?;
-        write_durable(
-            &self.cfg.dir.join("catalog.json"),
-            &serde_json::to_vec(&new).map_err(Error::internal)?,
-        )?;
+        let data = serde_json::to_vec(&new).map_err(Error::internal)?;
+        readable::<Catalog>(&data)?;
+        write_durable(&self.cfg.dir.join("catalog.json"), &data)?;
         *c = new;
         Ok(r)
     }
@@ -874,6 +1038,7 @@ impl Store {
             } else {
                 r.source = Arc::new(op.body.clone());
             }
+            self.storable(&r.value, &r.source)?;
             if let Ok(i) = self.single(&r.index) {
                 let m = i.mapping();
                 let p = m.parse(&r.value)?;
@@ -930,12 +1095,7 @@ impl Store {
                 done.index = i.name();
                 let fresh = r.id.is_none();
                 let id = r.id.unwrap_or_else(|| self.new_id());
-                if id.len() > 512 || id.is_empty() {
-                    return Err(Error::illegal(format!(
-                        "id is too long or empty, must be no longer than 512 bytes but was: {}",
-                        id.len()
-                    )));
-                }
+                valid_id(&id)?;
                 done.id = Some(id.clone());
                 let cond = Condition {
                     create: op.action == Action::Create || op.cond.create,
@@ -960,6 +1120,30 @@ impl Store {
                 })
             }
         }
+    }
+
+    /// Checks a document in its final form, before it gets a place in the
+    /// log: a restart must be able to take it back.
+    fn storable(&self, v: &Value, source: &[u8]) -> Result<()> {
+        if source.len() > self.cfg.max_doc {
+            return Err(Error::new(
+                413,
+                "content_too_long_exception",
+                format!(
+                    "the document is too large to store: {} bytes, at most {}",
+                    source.len(),
+                    self.cfg.max_doc
+                ),
+            ));
+        }
+        if depth(v) > MAX_DOC_DEPTH {
+            return Err(Error::new(
+                400,
+                "mapper_parsing_exception",
+                format!("failed to parse: the document nests deeper than {MAX_DOC_DEPTH}"),
+            ));
+        }
+        Ok(())
     }
 
     fn update(&self, op: &Op, done: &mut Done, last: &mut u64) -> Result<Applied> {
@@ -991,6 +1175,7 @@ impl Store {
             .id
             .as_deref()
             .ok_or_else(|| Error::illegal("an id must be provided for an update"))?;
+        valid_id(id)?;
         let on = |k: &str, d| o.get(k).and_then(bool_of).unwrap_or(d);
         let doc = o.get("doc").cloned();
         let insert = if on("doc_as_upsert", false) {
@@ -1067,6 +1252,7 @@ impl Store {
                 },
             };
             let src = Arc::new(serde_json::to_vec(&new).map_err(Error::internal)?);
+            self.storable(&new, &src)?;
             let s2 = src.clone();
             match i.put(id, false, cond, src.clone(), &new, None, |s, v| {
                 self.log_write(&i, id, Some(&s2), s, v)
@@ -1127,22 +1313,52 @@ impl Store {
                 .filter(|o| o.len() == 1)
                 .and_then(|o| o.iter().next())
                 .ok_or_else(|| Error::parsing("an alias action has one key"))?;
-            let names = |one: &str, many: &str| -> Vec<String> {
-                match (&b[one], &b[many]) {
-                    (Value::String(s), _) | (_, Value::String(s)) => vec![s.clone()],
-                    (Value::Array(a), _) | (_, Value::Array(a)) => {
-                        a.iter().filter_map(|v| Some(v.as_str()?.into())).collect()
+            // An empty list of names must never come to mean every index.
+            let names = |one: &str, many: &str| -> Result<Vec<String>> {
+                let list = match (b.get(one), b.get(many)) {
+                    (Some(v), None) | (None, Some(v)) => v,
+                    (None, None) => {
+                        return Err(Error::illegal(format!(
+                            "[{kind}] needs one of [{one}] or [{many}]"
+                        )));
                     }
-                    _ => vec![],
-                }
+                    _ => {
+                        return Err(Error::illegal(format!(
+                            "[{kind}] takes only one of [{one}] and [{many}]"
+                        )));
+                    }
+                };
+                let list = match list {
+                    Value::Array(a) => &a[..],
+                    v => std::slice::from_ref(v),
+                };
+                let text = |v: &Value| {
+                    let s = v.as_str().filter(|s| !s.trim().is_empty())?;
+                    Some(s.to_string())
+                };
+                let list: Option<Vec<String>> = list.iter().map(text).collect();
+                list.filter(|l| !l.is_empty()).ok_or_else(|| {
+                    Error::illegal(format!(
+                        "[{one}] of [{kind}] must be a name or a list of names"
+                    ))
+                })
             };
+            if kind == "remove_index" {
+                // Deletes data, so only for indices called by their own name.
+                for n in names("index", "indices")? {
+                    if self.index(&n).is_none() {
+                        return Err(Error::index_not_found(&n));
+                    }
+                    drop.push(n);
+                }
+                continue;
+            }
             let strict = Lookup {
                 ignore_unavailable: false,
                 allow_no_indices: false,
             };
-            for (i, _) in self.lookup(&names("index", "indices").join(","), strict)? {
+            for (i, _) in self.lookup(&names("index", "indices")?.join(","), strict)? {
                 match kind.as_str() {
-                    "remove_index" => drop.push(i.name()),
                     "add" => {
                         let mut def = Map::new();
                         for k in ["filter", "is_write_index", "is_hidden"] {
@@ -1153,7 +1369,8 @@ impl Store {
                         if let Some(f) = def.get("filter") {
                             query::parse(f)?;
                         }
-                        for alias in names("alias", "aliases") {
+                        for alias in names("alias", "aliases")? {
+                            valid_name(&alias)?;
                             if self.index(&alias).is_some() {
                                 return Err(Error::new(
                                     400,
@@ -1167,7 +1384,7 @@ impl Store {
                         }
                     }
                     "remove" => plan.extend(
-                        names("alias", "aliases")
+                        names("alias", "aliases")?
                             .into_iter()
                             .map(|a| (i.clone(), a, None)),
                     ),
@@ -1217,6 +1434,16 @@ impl Store {
 
 fn log(s: &str) {
     eprintln!("hushwatch-index: {s}");
+}
+
+fn valid_id(id: &str) -> Result<()> {
+    if id.is_empty() || id.len() > 512 {
+        return Err(Error::illegal(format!(
+            "id is too long or empty, must be no longer than 512 bytes but was: {}",
+            id.len()
+        )));
+    }
+    Ok(())
 }
 
 fn valid_name(n: &str) -> Result<()> {
