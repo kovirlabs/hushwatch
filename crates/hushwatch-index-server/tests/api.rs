@@ -555,6 +555,30 @@ fn scrolls_end_on_time() {
     s.stop();
 }
 
+/// `_all` stands for every index, but is not the name of one.
+#[test]
+fn all_is_every_index_and_not_a_name() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    s.load();
+    let n = s.ok("GET", "/_count", Value::Null)["count"].clone();
+    assert_eq!(s.ok("GET", "/_all/_count", Value::Null)["count"], n);
+    s.ok("POST", "/_all/_refresh", Value::Null);
+    s.ok("GET", "/_all/_mapping", Value::Null);
+    assert_eq!(s.send(READER, "POST", "/_all/_refresh", "", None).0, 403);
+    for (m, p) in [
+        ("PUT", "/_all"),
+        ("DELETE", "/_all"),
+        ("POST", "/_all/_doc"),
+        ("PUT", "/_all/_doc/1"),
+    ] {
+        let (c, v) = s.send(ADMIN, m, p, "{}", None);
+        assert!((400..500).contains(&c), "{m} {p}: {c} {v}");
+    }
+    assert_eq!(s.ok("GET", "/_count", Value::Null)["count"], n);
+    s.stop();
+}
+
 /// A filter of many `**` over a deep answer took time and memory that
 /// doubled with each level.
 #[test]

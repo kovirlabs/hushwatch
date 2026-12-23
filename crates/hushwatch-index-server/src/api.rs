@@ -89,7 +89,11 @@ fn read(app: &App, c: &Call, p: &[&str]) -> Result<Option<Reply>> {
             Reply::ok(json!({"policies": [], "total_policies": 0}))
         }
 
-        (_, [first, ..]) if first.starts_with('_') => return Ok(None),
+        (_, [first, rest @ ..])
+            if first.starts_with('_') && (*first != "_all" || rest.is_empty()) =>
+        {
+            return Ok(None);
+        }
 
         ("GET", [i, "_aliases" | "_alias"]) => Reply::ok(aliases(app, c, i, None)?.0),
         ("GET", [i, "_alias" | "_aliases", name]) => alias_reply(app, c, i, name)?,
@@ -146,7 +150,11 @@ fn write(app: &App, c: &Call, p: &[&str]) -> Result<Reply> {
 
         (_, ["_plugins" | "_opendistro", "_security", rest @ ..]) => security::route(c, rest)?,
 
-        (_, [first, ..]) if first.starts_with('_') => return Err(unknown(c)),
+        (_, [first, rest @ ..])
+            if first.starts_with('_') && (*first != "_all" || rest.is_empty()) =>
+        {
+            return Err(unknown(c));
+        }
 
         ("PUT" | "POST", [i, "_alias" | "_aliases", name]) => {
             let mut a = c.json_body()?.as_object().cloned().unwrap_or_default();

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 use axum_server::Handle;
+use axum_server::accept::NoDelayAcceptor;
 use axum_server::tls_rustls::RustlsConfig;
 use hushwatch_index_server::auth::Users;
 use hushwatch_index_server::{App, http};
@@ -164,6 +165,7 @@ fn serve() -> Result<(), String> {
         let second = ui.map(|a| {
             tokio::spawn(
                 axum_server::bind(a)
+                    .acceptor(NoDelayAcceptor)
                     .handle(handle.clone())
                     .serve(app.clone()),
             )
@@ -175,12 +177,14 @@ fn serve() -> Result<(), String> {
         let r = match tls {
             Some(t) => {
                 axum_server::bind_rustls(listen, t)
+                    .map(|a| a.acceptor(NoDelayAcceptor))
                     .handle(handle.clone())
                     .serve(app)
                     .await
             }
             None => {
                 axum_server::bind(listen)
+                    .acceptor(NoDelayAcceptor)
                     .handle(handle.clone())
                     .serve(app)
                     .await

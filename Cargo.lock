@@ -607,6 +607,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
+name = "hushwatch-index-bench"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "jiff",
+ "rustls",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "hushwatch-index-server"
 version = "0.1.0"
 dependencies = [
