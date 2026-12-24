@@ -6,9 +6,11 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-/// Longest line that is read. A longer one is passed on cut short, so it is
-/// counted as malformed.
-const MAX_LINE: usize = 1 << 20;
+/// Longest line that is read, unless the configuration sets another limit. A
+/// longer one is passed on cut short, so it is counted as malformed.
+pub const MAX_LINE: usize = 1 << 20;
+/// What is left of one.
+const CUT: usize = 64;
 
 /// A place in a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +25,7 @@ pub struct Tail {
     /// Offset of the start of `buf`.
     offset: u64,
     buf: Vec<u8>,
+    max_line: usize,
     /// Inside a line that was too long: drop up to its end.
     skipping: bool,
     /// Times the file shrank, so what was between is unknown.
@@ -56,6 +59,7 @@ impl Tail {
             file: None,
             offset: 0,
             buf: Vec::new(),
+            max_line: MAX_LINE,
             skipping: false,
             truncated: 0,
             lost_place: false,
@@ -76,6 +80,11 @@ impl Tail {
             }
         }
         t
+    }
+
+    pub fn max_line(mut self, bytes: usize) -> Tail {
+        self.max_line = bytes.max(CUT);
+        self
     }
 
     fn open(&mut self) -> io::Result<bool> {
@@ -139,18 +148,19 @@ impl Tail {
             let end = from + i;
             let offset = self.offset + end as u64 + 1;
             if !std::mem::take(&mut self.skipping) {
-                line(self.buf[from..end].to_vec(), Place { file: id, offset });
+                let keep = if i > self.max_line { from + CUT } else { end };
+                line(self.buf[from..keep].to_vec(), Place { file: id, offset });
                 n += 1;
             }
             from = end + 1;
         }
         self.buf.drain(..from);
         self.offset += from as u64;
-        if self.buf.len() > MAX_LINE {
+        if self.buf.len() > self.max_line {
             let offset = self.offset + self.buf.len() as u64;
             let mut cut = std::mem::take(&mut self.buf);
             if !std::mem::replace(&mut self.skipping, true) {
-                cut.truncate(64);
+                cut.truncate(CUT);
                 line(cut, Place { file: id, offset });
                 n += 1;
             }
@@ -242,6 +252,18 @@ mod tests {
         append(&p, "\nok\n");
         let v = all(&mut Tail::new(p, None));
         assert_eq!((v.len(), v[0].len(), v[1].as_str()), (2, 64, "ok"));
+    }
+
+    #[test]
+    fn the_limit_holds_for_whole_lines_too() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.json");
+        for n in [100, 101, 300_000, 5] {
+            append(&p, &format!("{}\n", "x".repeat(n)));
+        }
+        let v = all(&mut Tail::new(p, None).max_line(100));
+        let n: Vec<usize> = v.iter().map(String::len).collect();
+        assert_eq!(n, [100, 64, 64, 5]);
     }
 
     #[test]

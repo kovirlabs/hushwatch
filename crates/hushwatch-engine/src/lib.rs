@@ -18,3 +18,4 @@ pub mod index;
 pub mod platform;
 pub mod run;
 pub mod tail;
+pub mod watch;
