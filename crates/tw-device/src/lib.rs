@@ -16,11 +16,13 @@
 //! apart as "behind it". Nothing is thrown away for that, because anybody on
 //! the same network can forge a packet that makes a device look like a router.
 //!
-//! An address that two devices claim is *disputed*: it counts for neither.
+//! An address that more than one device may be using is *disputed*: it counts for
+//! none of them. One function decides whose an address is, and it accepts no
+//! excuse that a forged packet could make, such as a release.
 //!
 //! **Guests** are counted, not described. While there are guest networks, only
 //! an address or a VLAN that is certainly not a guest's makes a record or adds
-//! to one.
+//! to one. Every event passes that one gate first.
 //!
 //! **Once.** Every line of an input has a number that stays the same when it is
 //! read again. Each device remembers the last one it has counted and is saved

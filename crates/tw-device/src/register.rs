@@ -1,6 +1,6 @@
 //! What an event says about which device, and the limits on the whole.
 
-use crate::device::{Address, Device, Held, How, LONG, NamedBy, Passing, To, day_of, held};
+use crate::device::{Address, Device, How, LONG, NamedBy, Passing, To, Whose, day_of, whose};
 use crate::{DAY, SECOND, Settings};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -62,6 +62,8 @@ pub(crate) struct General {
     unplaced: u64,
     /// Addresses given by a DHCP server that is not in the settings.
     other_servers: u64,
+    /// Events from an address that more than one device may be using.
+    in_dispute: u64,
     dropped: u64,
 }
 
@@ -129,6 +131,16 @@ struct Pass<'a> {
     now: Instant,
     /// Whether the line is new for the devices it was about so far.
     fresh: Vec<(Mac, bool)>,
+}
+
+/// Whether something may be written down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Who {
+    /// It is certainly no guest.
+    Home,
+    Guest,
+    /// Nothing tells. Then it is treated like a guest.
+    Unsure,
 }
 
 /// One end of a connection.
@@ -204,17 +216,16 @@ fn contact(e: &Event) -> Option<Contact> {
     };
     let ports = f.proto != proto::ICMP && f.proto != proto::ICMP6;
     let link = e.link.unwrap_or_default();
-    let real = |m: Option<Mac>| m.filter(|m| !m.is_group() && m.0 != [0; 6]);
     Some(Contact {
         ends: [
             End {
                 addr: folded(f.src_ip),
-                mac: real(link.src_mac),
+                mac: link.src_mac.filter(|m| real(*m)),
                 spoke: spoke[0],
             },
             End {
                 addr: folded(f.dst_ip),
-                mac: real(link.dst_mac),
+                mac: link.dst_mac.filter(|m| real(*m)),
                 spoke: spoke[1],
             },
         ],
@@ -229,6 +240,11 @@ fn contact(e: &Event) -> Option<Contact> {
 /// An IPv4 address, also when it is written as an IPv6 one.
 fn folded(a: IpAddr) -> IpAddr {
     a.to_canonical()
+}
+
+/// Whether it can be the hardware address of one device.
+fn real(m: Mac) -> bool {
+    !m.is_group() && m.0 != [0; 6]
 }
 
 /// Whether it only counts between neighbours. Everybody can make one up.
@@ -294,67 +310,118 @@ impl Register {
         self.forget_guests();
     }
 
-    /// Whether this says for certain that a device is no guest. While nobody
-    /// here can be one, everything does.
-    fn no_guest(&self, a: Option<IpAddr>, vlan: Option<u16>) -> bool {
-        if self.set.guest_networks.is_empty() {
-            return true;
+    /// Who has this address in this VLAN. This is the only place that decides
+    /// it. While nobody here can be a guest, everybody is at home.
+    fn who(&self, a: Option<IpAddr>, vlan: Option<u16>) -> Who {
+        let set = &self.set;
+        if set.guest_networks.is_empty() {
+            return Who::Home;
         }
-        if a.is_some_and(|a| self.set.is_guest(a)) {
-            return false;
+        if a.is_some_and(|a| set.is_guest(a)) {
+            return Who::Guest;
         }
-        if let Some(v) = vlan
-            && !self.set.guest_vlans.is_empty()
-        {
-            return !self.set.guest_vlans.contains(&v);
+        if let Some(v) = vlan.filter(|_| !set.guest_vlans.is_empty()) {
+            return if set.guest_vlans.contains(&v) {
+                Who::Guest
+            } else {
+                Who::Home
+            };
         }
         // Guests have IPv6 too. As long as no such network of theirs is known,
         // no IPv6 address tells anything.
+        let v6 = || set.guest_networks.iter().any(|n| n.addr().is_ipv6());
         let told =
-            |a: &IpAddr| a.is_ipv4() || self.set.guest_networks.iter().any(|n| n.addr().is_ipv6());
-        a.is_some_and(|a| !nobody(a) && !link_local(a) && self.inside(a) && told(&a))
+            |a: IpAddr| !nobody(a) && !link_local(a) && self.inside(a) && (a.is_ipv4() || v6());
+        if a.is_some_and(told) {
+            Who::Home
+        } else {
+            Who::Unsure
+        }
+    }
+
+    /// The gate: whether anything of what `m` shows may be written down. If
+    /// not, it is counted.
+    fn admit(&mut self, p: &mut Pass, new_line: bool, m: Mac, who: Who) -> bool {
+        match who {
+            Who::Home => return true,
+            Who::Guest => self.guest(p, new_line, m),
+            Who::Unsure if new_line => {
+                self.general.it.unplaced += 1;
+                self.general.touch(p.now);
+            }
+            Who::Unsure => {}
+        }
+        false
     }
 
     fn inside(&self, a: IpAddr) -> bool {
         self.internal.iter().any(|n| n.contains(&a))
     }
 
+    /// Whether a destination can be a guest's. One outside is not.
+    fn maybe_guest(&self, a: IpAddr, vlan: Option<u16>) -> bool {
+        match self.who(Some(a), vlan) {
+            Who::Home => false,
+            Who::Guest => true,
+            Who::Unsure => link_local(a) || self.inside(a),
+        }
+    }
+
     /// Forgets what was written down about guests before the settings said
-    /// which networks are theirs. Devices the owner has confirmed stay.
+    /// which networks are theirs: every device that nothing shows to be at
+    /// home, unless it is confirmed or a router by the settings, and of the
+    /// others all that may be from a visit there.
     fn forget_guests(&mut self) {
         if self.set.guest_networks.is_empty() {
             return;
         }
         let now = self.ticked;
+        let home = |a: &Address| self.who(Some(a.addr), None) == Who::Home;
         let gone = self.devices().filter(|d| {
-            let home = d
-                .addresses
-                .iter()
-                .any(|a| self.no_guest(Some(a.addr), None))
-                || d.vlans.iter().any(|v| self.no_guest(None, Some(v.0)));
-            let guest = d.addresses.iter().any(|a| self.set.is_guest(a.addr))
-                || d.vlans.iter().any(|v| self.set.guest_vlans.contains(&v.0));
-            d.confirmed.is_none() && !home && (guest || d.passing.is_none())
+            let stays = d.confirmed.is_some() || self.set.routers.contains(&d.mac);
+            let vlan = |v: &(u16, i64)| self.who(None, Some(v.0)) == Who::Home;
+            let home = d.addresses.iter().any(home) || d.vlans.iter().any(vlan);
+            !stays && !home
         });
         let gone: BTreeSet<Mac> = gone.map(|d| d.mac).collect();
         for m in &gone {
             self.drop_device(*m, now);
         }
-        for (m, k) in &mut self.devices {
-            let (set, d) = (&self.set, &mut k.it);
-            let n = d.talks.len() + d.addresses.len();
+        let all: Vec<Mac> = self.devices.keys().copied().collect();
+        for m in all {
+            let Some(old) = self.get(m) else { continue };
+            // On a VLAN that is known, any address was let in.
+            let visited = self.set.guest_vlans.is_empty()
+                || old
+                    .vlans
+                    .iter()
+                    .any(|v| self.set.guest_vlans.contains(&v.0))
+                || old.addresses.iter().any(|a| self.set.is_guest(a.addr));
+            let at_home = |a: IpAddr| {
+                !self.set.is_guest(a) && !visited || self.who(Some(a), None) == Who::Home
+            };
+            let mut d = old.clone();
+            d.addresses.retain(|a| at_home(a.addr));
+            d.vlans.retain(|v| !self.set.guest_vlans.contains(&v.0));
             d.talks.retain(|x| match &x.to {
-                To::Address(a) => !set.is_guest(*a),
+                To::Address(a) => at_home(*a) || !self.maybe_guest(*a, None),
                 To::Device(m) => !gone.contains(m),
                 To::Name(_) => true,
             });
-            if d.confirmed.is_none() {
-                for a in d.addresses.iter().filter(|a| set.is_guest(a.addr)) {
-                    unindex(&mut self.by_addr, a.addr, *m);
-                }
-                d.addresses.retain(|a| !set.is_guest(a.addr));
+            if let Some(h) = &mut d.dhcp {
+                h.requested = h.requested.filter(|a| at_home(*a));
+                h.server = h.server.filter(|a| at_home(*a));
             }
-            if n != d.talks.len() + d.addresses.len() {
+            if d == *old {
+                continue;
+            }
+            let mut lost: Vec<IpAddr> = old.addresses.iter().map(|a| a.addr).collect();
+            lost.retain(|a| !d.addresses.iter().any(|x| x.addr == *a));
+            for a in lost {
+                unindex(&mut self.by_addr, a, m);
+            }
+            if let Some(k) = self.devices.get_mut(&m) {
+                k.it = d;
                 k.touch(now);
             }
         }
@@ -518,11 +585,14 @@ impl Register {
             }
         };
         if let Some(d) = &e.dhcp {
-            self.dhcp(&mut p, new_line, d);
+            self.dhcp(&mut p, new_line, d, e.link.and_then(|l| l.vlan));
         } else if let Some(c) = &e.client {
             let who = [(c.host_name.as_deref(), NamedBy::Itself)];
             let names = [who[0], (c.alias.as_deref(), NamedBy::Gateway)];
-            if let Some(m) = c.mac {
+            let who = self.who(c.addr.map(folded), None);
+            if let Some(m) = c.mac.filter(|m| real(*m))
+                && self.admit(&mut p, new_line, m, who)
+            {
                 self.told(&mut p, new_line, m, c.addr, None, &names);
             }
         } else if let Some(c) = contact(e) {
@@ -530,7 +600,7 @@ impl Register {
         } else if matches!(e.kind.as_str(), "dns" | "ssl" | "tls" | "http")
             && matches!(e.source, Source::Zeek | Source::Suricata)
         {
-            self.names(&mut p, e);
+            self.names(&mut p, new_line, e);
         }
         if !p.fresh.is_empty() && p.fresh.iter().all(|f| !f.1) {
             self.seen_before += 1;
@@ -611,42 +681,28 @@ impl Register {
         }
     }
 
-    /// Whose an address is at `t`, as far as somebody was given it.
-    fn held(&self, a: IpAddr, t: i64) -> Held {
+    /// Whose an address is at `t`. Routers that the settings name have none of
+    /// what they pass on. One that only looks like a router still counts.
+    fn whose(&self, a: IpAddr, t: i64) -> Whose {
         let all = self.by_addr.get(&a).map_or(&[][..], |v| v);
-        let all = all.iter().filter_map(|m| self.get(*m));
-        held(all, a, t, |d| d.passes_on(&self.set, self.watched))
+        let all = all.iter().filter(|m| !self.set.routers.contains(m));
+        whose(all.filter_map(|m| self.get(*m)), a, t)
     }
 
-    /// The device behind an address, if there is no doubt, and whether it was
+    /// The device behind an address if there is no doubt, and whether it was
     /// given the address.
-    fn by_addr(&self, a: IpAddr, t: i64) -> Option<(Mac, bool)> {
-        match self.held(a, t) {
-            Held::By(m) => return Some((m, true)),
-            Held::Disputed => return None,
-            Held::Nobody => {}
-        }
-        let all = self.by_addr.get(&a)?.iter().filter_map(|m| self.get(*m));
-        let (routers, others): (Vec<_>, Vec<_>) = all
-            .filter(|d| d.holds(a, How::Seen, t).is_some())
-            .partition(|d| d.passes_on(&self.set, self.watched));
-        // One forged packet makes a router of a device. So what it had before
-        // stays with it, unless there is somebody else.
-        let before = |d: &&&Device| d.knew(a, t) && !d.too_many(&self.set, t);
-        let all = match others.len() {
-            0 => routers.iter().filter(before).map(|d| d.mac).collect(),
-            _ => others.iter().map(|d| d.mac).collect::<Vec<_>>(),
-        };
-        match all[..] {
-            [m] => Some((m, false)),
-            _ => None,
+    fn user(&self, a: IpAddr, t: i64) -> Option<(Mac, bool)> {
+        match self.whose(a, t) {
+            Whose::Given(m) => Some((m, true)),
+            Whose::Seen(m) => Some((m, false)),
+            Whose::Disputed | Whose::Unknown => None,
         }
     }
 
-    fn hold(&mut self, p: &mut Pass, new_line: bool, m: Mac, a: Address, since: Option<i64>) {
+    fn hold(&mut self, p: &mut Pass, new_line: bool, m: Mac, a: Address) {
         let addr = a.addr;
         if let Some(d) = self.visit(p, new_line, m, true) {
-            let gone = d.hold(a, since);
+            let gone = d.hold(a);
             let has = d.addresses.iter().any(|x| x.addr == addr);
             for g in gone {
                 unindex(&mut self.by_addr, g, m);
@@ -667,41 +723,15 @@ impl Register {
         until: Option<i64>,
         names: &[(Option<&str>, NamedBy)],
     ) -> Option<&mut Device> {
-        let addr = addr.map(folded).filter(|a| !nobody(*a));
-        if m.is_group() || m.0 == [0; 6] {
-            return None;
-        }
-        if addr.is_some_and(|a| self.set.is_guest(a)) {
-            self.guest(p, new_line, m);
-            return None;
-        }
-        // It may be a guest: only what is known already is seen again.
-        let unplaced = !self.no_guest(addr, None);
-        if unplaced && !self.devices.contains_key(&m) {
-            if new_line {
-                self.general.it.unplaced += 1;
-                self.general.touch(p.now);
-            }
-            return None;
-        }
-        if unplaced {
-            self.visit(p, new_line, m, false);
-            return None;
-        }
-        if let Some(addr) = addr {
-            let others = self.by_addr.get(&addr).into_iter().flatten();
-            let others = others.filter(|x| **x != m).filter_map(|x| self.get(*x));
-            let since = others.filter_map(|d| d.holds(addr, How::Given, p.t));
-            let since = since.map(|x| x.from).max();
+        if let Some(addr) = addr.map(folded).filter(|a| !nobody(*a)) {
             let a = Address {
                 addr,
                 how: How::Given,
                 from: p.t,
                 to: p.end,
                 until,
-                released: None,
             };
-            self.hold(p, new_line, m, a, since);
+            self.hold(p, new_line, m, a);
         }
         let t = p.end;
         let d = self.visit(p, new_line, m, true)?;
@@ -711,44 +741,39 @@ impl Register {
         Some(d)
     }
 
-    fn dhcp(&mut self, p: &mut Pass, new_line: bool, x: &Dhcp) {
-        let Some(m) = x.client_mac else { return };
+    fn dhcp(&mut self, p: &mut Pass, new_line: bool, x: &Dhcp, vlan: Option<u16>) {
+        let Some(m) = x.client_mac.filter(|m| real(*m)) else {
+            return;
+        };
+        // That a device gives an address back is not looked at: anybody can say
+        // so in its name.
         let ack = x.messages.iter().any(|m| m == "ACK");
-        let lease = x.lease_secs.map(|s| s.min(LEASE) as i64 * SECOND);
         let known = &self.set.dhcp_servers;
         let known = known.is_empty() || x.server.is_some_and(|s| known.contains(&folded(s)));
-        let given = x.assigned.filter(|_| ack && known);
+        let given = x.assigned.filter(|_| ack && known).map(folded);
         // What it asks for or claims is not what it has, but tells a guest.
         let near = [x.assigned, x.client, x.requested];
-        if let Some(a) = near.into_iter().flatten().find(|a| self.set.is_guest(*a))
-            && given.is_none()
-        {
-            self.told(p, new_line, m, Some(a), None, &[]);
-            return;
-        }
-        if ack && !known && new_line {
+        let near = near.into_iter().flatten().map(folded);
+        let guest = near.into_iter().find(|a| self.set.is_guest(*a));
+        let who = self.who(given.or(guest), vlan);
+        if ack && !known && new_line && who != Who::Guest {
             self.general.it.other_servers += 1;
             self.general.touch(p.now);
         }
-        let says = |k: &str| x.messages.iter().any(|m| m == k);
-        if !ack && (says("RELEASE") || says("DECLINE")) {
-            let t = p.t;
-            if let Some(d) = self.visit(p, new_line, m, false) {
-                for a in [x.client, x.requested].into_iter().flatten() {
-                    d.release(folded(a), t);
-                }
-            }
+        if !self.admit(p, new_line, m, who) {
+            return;
         }
-        // The names of an exchange without an address are kept if nobody here
-        // can be a guest.
         let names = [
             (x.host_name.as_deref(), NamedBy::Itself),
             (x.client_fqdn.as_deref(), NamedBy::Itself),
         ];
-        let until = lease.map(|l| p.end.saturating_add(l));
-        let (t, server) = (p.end, x.server.filter(|_| known));
-        // It may be what it had as a guest.
-        let requested = x.requested.filter(|a| !self.set.is_guest(*a));
+        let lease = x.lease_secs.filter(|_| known);
+        let until = lease.map(|s| p.end.saturating_add(s.min(LEASE) as i64 * SECOND));
+        // It may ask for what it had as a guest.
+        let home = |a: &IpAddr| self.who(Some(folded(*a)), vlan) == Who::Home;
+        let requested = x.requested.filter(home);
+        let server = x.server.filter(|_| known).filter(home);
+        let t = p.end;
         let Some(d) = self.told(p, new_line, m, given, until, &names) else {
             return;
         };
@@ -756,62 +781,45 @@ impl Register {
         h.exchanges += 1;
         if t >= h.last {
             h.last = t;
-            h.lease_secs = x.lease_secs.filter(|_| known).or(h.lease_secs);
+            h.lease_secs = lease.or(h.lease_secs);
             h.server = server.or(h.server);
             h.requested = requested.or(h.requested);
             h.messages = x.messages.iter().take(8).map(|m| clean(m, 16)).collect();
         }
     }
 
+    /// A contact is written down for the hardware address in the packet, never
+    /// for another one that has the address: that may be somebody else.
     fn connection(&mut self, p: &mut Pass, new_line: bool, c: &Contact) {
-        let guest_vlan = c.vlan.is_some_and(|v| self.set.guest_vlans.contains(&v));
-        let who = c.ends.map(|e| {
-            if self.set.is_guest(e.addr) {
-                if let Some(m) = e.mac.filter(|_| e.spoke) {
-                    self.guest(p, new_line, m);
-                }
-                return None;
-            }
-            if guest_vlan {
-                return None;
-            }
-            let who = self.end(p, new_line, e, c.vlan);
-            who.filter(|w| self.devices.contains_key(&w.0))
-        });
-        let [client, server] = who;
+        let [client, server] = c.ends.map(|e| self.end(p, new_line, e, c.vlan));
         let (to, port) = (c.ends[1].addr, c.port);
-        if !c.answered
-            || nobody(to)
-            || self.maybe_guest(to, c.vlan)
-            || client == server && client.is_some()
-        {
+        if !c.answered || nobody(to) || self.maybe_guest(to, c.vlan) {
             return;
         }
-        let max = self.set.destinations;
+        let (day, max) = (day_of(p.end), self.set.destinations);
         if let Some((m, given)) = client {
             // What is behind a router is not the router.
             let sure = server.filter(|s| s.1 || !self.passes_on(s.0));
-            let to = sure.map_or(To::Address(to), |s| To::Device(s.0));
-            let day = day_of(p.end);
-            if let Some(d) = self.visit(p, new_line, m, false) {
+            let to = match sure.or_else(|| self.user(to, p.t)) {
+                Some((s, _)) => To::Device(s),
+                None => To::Address(to),
+            };
+            if to != To::Device(m)
+                && let Some(d) = self.visit(p, new_line, m, false)
+            {
                 d.talks_to(to, day, given, max);
             }
         }
-        if let (Some((m, given)), Some(port), true) = (server, port, c.service) {
-            let day = day_of(p.end);
-            if let Some(d) = self.visit(p, new_line, m, false) {
-                d.offers(c.proto, port, day, given);
-            }
+        if let (Some((m, given)), Some(port), true) = (server, port, c.service)
+            && client.is_none_or(|x| x.0 != m)
+            && let Some(d) = self.visit(p, new_line, m, false)
+        {
+            d.offers(c.proto, port, day, given);
         }
     }
 
-    /// Whether a destination can be a guest's address. One outside is not.
-    fn maybe_guest(&self, a: IpAddr, vlan: Option<u16>) -> bool {
-        self.set.is_guest(a) || (link_local(a) || self.inside(a)) && !self.no_guest(Some(a), vlan)
-    }
-
-    /// Finds the device at one end of a connection, and notes what it shows
-    /// about it. Returns also whether it was given its address.
+    /// Notes what a connection shows about the device at one end. Returns for
+    /// whom the contact counts, and whether as one it was given the address of.
     fn end(
         &mut self,
         p: &mut Pass,
@@ -819,86 +827,64 @@ impl Register {
         e: End,
         vlan: Option<u16>,
     ) -> Option<(Mac, bool)> {
+        let who = self.who(Some(e.addr), vlan);
         // Whoever sends a frame chooses where to, so only an answer shows that
         // somebody is there.
         let Some(m) = e.mac.filter(|_| e.spoke) else {
-            return self.by_addr(e.addr, p.t).filter(|_| !nobody(e.addr));
+            let user = self.user(e.addr, p.t);
+            return user.filter(|_| who == Who::Home && !nobody(e.addr));
         };
-        let t = p.end;
+        let listed = self.set.routers.contains(&m);
         let near = link_local(e.addr);
         let outside = e.addr.is_ipv4() && !nobody(e.addr) && !near && !self.inside(e.addr);
-        if self.no_guest(Some(e.addr), vlan) || self.set.routers.contains(&m) {
-            if let (Some(d), Some(v)) = (self.visit(p, new_line, m, true), vlan) {
-                d.vlan(v, t);
+        if !self.admit(p, new_line, m, who) {
+            // That a router is there and passes on traffic is no guest's
+            // business. Nothing else is written down.
+            if listed {
+                self.visit(p, new_line, m, true);
             }
-        } else {
-            // It may be a guest: only what is known already is seen again.
-            if !self.devices.contains_key(&m) {
-                if new_line {
-                    self.general.it.unplaced += 1;
-                    self.general.touch(p.now);
-                }
-                return None;
+            if outside && who == Who::Unsure {
+                self.passing(p, new_line, m);
             }
-            self.visit(p, new_line, m, false);
-            if !outside {
-                return None;
-            }
+            return None;
+        }
+        let t = p.end;
+        if let (Some(d), Some(v)) = (self.visit(p, new_line, m, true), vlan) {
+            d.vlan(v, t);
         }
         if nobody(e.addr) {
             return Some((m, false));
         }
-        // What it had goes on. If somebody else was given it since, that shows
-        // that two have it.
-        let had = |how| {
-            self.get(m)
-                .is_some_and(|d| d.holds(e.addr, how, p.t).is_some())
-        };
-        let leased = had(How::Given);
-        let router = self.passes_on(m);
-        let knows = self.get(m).is_some_and(|d| d.knows(e.addr, p.t));
-        let a = Address {
-            addr: e.addr,
-            how: if leased { How::Given } else { How::Seen },
-            from: p.t,
-            to: t,
-            until: None,
-            released: None,
-        };
-        if leased || knows && !router {
-            self.hold(p, new_line, m, a.clone(), None);
-        }
-        let others = match self.held(e.addr, p.t) {
-            Held::By(x) if x == m => return Some((m, true)),
-            Held::Disputed if leased || knows && !router => return Some((m, false)),
-            Held::Nobody => false,
-            _ => !near,
-        };
         // An IPv6 address from outside looks like one from inside, unless the
         // network is listed.
-        if others && router && self.get(m).is_some_and(|d| d.knew(e.addr, p.t)) {
-            // It had the address before it was taken for a router, and the other
-            // one after. That proves nothing, and nobody can say whose it is.
-            self.hold(p, new_line, m, a, None);
+        if outside {
+            self.passing(p, new_line, m);
             return None;
         }
-        if others || outside {
-            self.passing(p, new_line, m);
-            return self.by_addr(e.addr, p.t);
+        let is = |f: &dyn Fn(&Device) -> bool| self.get(m).is_some_and(f);
+        let had = is(&|d| d.had(e.addr, p.t));
+        let leased = is(&|d| d.leased(e.addr, p.t));
+        // What was seen without a lease goes on beside one. Otherwise a short
+        // false lease would make an address free that is in use.
+        let seen = !leased || is(&|d| d.seen(e.addr, p.t));
+        for (how, it) in [(How::Given, leased), (How::Seen, seen)] {
+            let a = Address {
+                addr: e.addr,
+                how,
+                from: p.t,
+                to: t,
+                until: None,
+            };
+            if it {
+                self.hold(p, new_line, m, a);
+            }
         }
-        self.hold(p, new_line, m, a, None);
-        // Only this is a sign that it still passes on traffic. Its own address
-        // is none, or one forged packet would last for as long as it talks.
         let too_many = self.get(m).is_some_and(|d| d.too_many(&self.set, t));
-        if too_many && !self.set.not_routers.contains(&m) {
+        if !had && !leased && too_many && !self.set.not_routers.contains(&m) {
             self.passing(p, new_line, m);
-        } else if !router {
-            return Some((m, false));
         }
-        if near {
-            return Some((m, false));
-        }
-        self.by_addr(e.addr, p.t)
+        let given = self.whose(e.addr, p.t) == Whose::Given(m);
+        (given || near || !listed).then_some((m, given))
     }
 
     fn passing(&mut self, p: &mut Pass, new_line: bool, m: Mac) {
@@ -906,7 +892,7 @@ impl Register {
         let (t, end) = (p.t, p.end);
         let again = !self.passes_on(m);
         if let Some(d) = self.visit(p, new_line, m, false) {
-            // What it had between two such times is its own.
+            // What it had between two such times was its own.
             if again {
                 d.passing = None;
             }
@@ -915,20 +901,30 @@ impl Register {
                 last: end,
                 watched_last: watched,
             });
-            (x.first, x.last) = (x.first.min(t), x.last.max(end));
+            x.last = x.last.max(end);
             x.watched_last = watched;
         }
     }
 
-    /// Names a device asked for or spoke to.
-    fn names(&mut self, p: &mut Pass, e: &Event) {
+    /// Names a device asked for or spoke to. There is no hardware address here.
+    fn names(&mut self, p: &mut Pass, new_line: bool, e: &Event) {
         let Some(f) = e.flow else { return };
         let (from, to) = (folded(f.src_ip), folded(f.dst_ip));
-        if nobody(to) || self.set.is_guest(from) {
+        let vlan = e.link.and_then(|l| l.vlan);
+        if nobody(to) || self.who(Some(from), vlan) != Who::Home {
             return;
         }
-        let Some((m, given)) = self.by_addr(from, p.t) else {
-            return;
+        let (m, given) = match self.whose(from, p.t) {
+            Whose::Given(m) => (m, true),
+            Whose::Seen(m) => (m, false),
+            Whose::Unknown => return,
+            Whose::Disputed => {
+                if new_line {
+                    self.general.it.in_dispute += 1;
+                    self.general.touch(p.now);
+                }
+                return;
+            }
         };
         let (day, max) = (day_of(p.end), self.set.destinations);
         if let Some(d) = self.visit(p, false, m, false) {
@@ -984,11 +980,11 @@ impl Register {
         g.seen.difference(&routers).count()
     }
 
-    /// Addresses that two devices claim now.
+    /// Addresses that more than one device may be using now.
     fn disputed(&self) -> usize {
         let several = self.by_addr.iter().filter(|(_, v)| v.len() > 1);
         several
-            .filter(|(a, _)| self.held(**a, self.wall) == Held::Disputed)
+            .filter(|(a, _)| self.whose(**a, self.wall) == Whose::Disputed)
             .count()
     }
 
@@ -1014,6 +1010,7 @@ impl Register {
             "guest_events_without_room": g.guests.more,
             "without_address": g.unplaced,
             "disputed_addresses": self.disputed(),
+            "events_in_dispute": g.in_dispute,
             "leases_from_other_servers": g.other_servers,
             "lines_seen_before": self.seen_before,
             "odd_time": self.odd_time,

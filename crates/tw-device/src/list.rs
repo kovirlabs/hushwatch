@@ -1,7 +1,7 @@
 //! The record as text, for somebody to go through.
 
 use crate::book::{folder, read_all};
-use crate::device::{Address, Days, Device, Held, How, NamedBy, To, day_of, held};
+use crate::device::{Address, Days, Device, How, NamedBy, To, Whose, day_of, whose};
 use crate::{DAY, Settings};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -223,8 +223,8 @@ pub fn list(state: &Path, set: &Settings, wall: i64, only: &str) -> Result<Strin
         let _ = writeln!(out, "  {}", one_line(d, set, watched));
         if !only.is_empty() {
             let disputed = |a: &Address| {
-                let is_router = |d: &Device| routers.contains(&d.mac);
-                held(all.iter(), a.addr, wall, is_router) == Held::Disputed && a.covers(wall)
+                let all = all.iter().filter(|d| !set.routers.contains(&d.mac));
+                a.live(wall) && whose(all, a.addr, wall) == Whose::Disputed
             };
             details(&mut out, d, &routers, set, disputed, day_of(wall));
         }

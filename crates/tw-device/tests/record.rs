@@ -253,6 +253,7 @@ fn a_device_has_limits_and_a_burst_hides_nothing() {
     s.dhcp(a, "10.20.0.5", "a");
     s.tls("10.20.0.5", "regular.example");
     s.wait(DAY);
+    s.dhcp(a, "10.20.0.5", "a");
     s.tls("10.20.0.5", "regular.example");
     s.tls("10.20.0.5", "hide-me.example");
     for i in 0..500 {
