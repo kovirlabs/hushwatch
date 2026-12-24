@@ -567,7 +567,18 @@ fn the_record_of_devices_survives_being_killed() {
     };
     const ROUNDS: u64 = 10;
     let key = "00:00:5e:00:53:03";
-    for round in 0..ROUNDS {
+    // Until a place was recorded, a start is a first one: it reads the file from
+    // the beginning, and cannot know that it did so before.
+    say(0);
+    let e = Running(program(&["run"]).spawn().unwrap());
+    let places = d.path().join("state/places.json");
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while !std::fs::read_to_string(&places).is_ok_and(|t| t.contains("dhcp.log")) {
+        assert!(std::time::Instant::now() < until, "no place recorded");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    drop(e);
+    for round in 1..ROUNDS {
         let e = Running(program(&["run"]).spawn().unwrap());
         say(round);
         // Long enough now and then for the place to move on.
