@@ -311,7 +311,7 @@ S1 (series over time):
 cargo test -p tw-signal                               # same series in any order and after any crash; unknown is not zero
 cargo test -p hushwatch-engine --test series          # the real program, killed with kill -9
 cargo run --release -p tw-signal --example limits -- MACHINE   # memory, files and time
-hushwatch-engine series CONFIG [TEXT]                 # whose behaviour is followed; for a whole name, every hour
+hushwatch-engine series CONFIG [TEXT]                 # off unless [series] enabled; for a whole name, every hour
 ```
 
 (Add milestone-specific commands here as they appear.)
