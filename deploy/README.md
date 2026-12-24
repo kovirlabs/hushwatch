@@ -192,6 +192,10 @@ for as long as it was silent. Findings about canaries do not wait for any of thi
 **When `devices_learned` comes, go through `$e :` once** (below): whatever was
 done until then counts as normal, also by an intruder.
 
+**Set `routers` first** (below). Otherwise a device that passes on connections for
+three days while it is learned counts as a router, and what is seen with it is
+left out.
+
 A report says what it rests on. Anybody on the network can send a lone packet in
 the name of another device, so do not blame a device for one. `reports = false`
 under `[devices]` switches the reports off and keeps the record; switched on

@@ -296,7 +296,8 @@ R4 (reports about devices):
 
 ```
 cargo test -p tw-device --test reports                # each report once, a quiet home, floods, forged packets, guests
-SEEDS=300 cargo test -p tw-device --test reports anything   # the random one, for longer
+cargo test -p tw-device --test forged                 # forged packets take no report away
+SEEDS=300 cargo test -p tw-device --test reports --test forged   # the random ones, for longer
 cargo test -p hushwatch-engine --test delivery what_is_new  # the real program, killed, with an index that comes and goes
 hushwatch-engine devices CONFIG single ADDRESS [no]   # one purpose: new names it asks for are reported
 ```
