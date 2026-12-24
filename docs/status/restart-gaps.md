@@ -48,7 +48,10 @@ The same reports whether alerts are read one by one or all at once | pass (faile
 Names that `serde_json` can give a meaning, in alerts: read as any other name, no canary hidden, strings in strings add no depth | pass (all failed while `raw_value` was on) | `cargo test -p tw-ingest --test names`
 The same in documents: stored and returned as they were sent | pass (12 of 24 failed while it was on) | `cargo test -p hushwatch-index-server --test api no_name`
 hushwatch-index finds what was written just before | pass | `cargo test -p hushwatch-index-server --test api what_was`
-WORKSPACE
+Everything: 384 passed, 1 ignored (`make_the_old_index`, which made test data once), with the checks against live Zeek, Suricata and Docker left out | pass | `HUSHWATCH_SKIP_LIVE=1 cargo test --workspace`
+Format, lints | pass | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+ARM64 | pass | `CC_aarch64_unknown_linux_gnu=gcc cargo check --workspace --all-targets --target aarch64-unknown-linux-gnu`
+Windows | not run: no such target installed here |
 
 ## Decisions
 
