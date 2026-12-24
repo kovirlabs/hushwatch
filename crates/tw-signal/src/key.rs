@@ -1,0 +1,260 @@
+//! Whose behaviour is followed, and what is counted of it.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::net::IpAddr;
+
+/// Longest name that is kept whole, in bytes.
+const NAME: usize = 64;
+
+/// Whose series it is. An address stands for whoever has it at that time; the
+/// record of devices (`tw-device`) knows who that was.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Key {
+    /// An address inside.
+    Host(IpAddr),
+    Account(String),
+    /// A Wazuh agent.
+    Agent(String),
+    /// JA4 of a TLS client.
+    Fingerprint(String),
+    /// A capture tool, by its name in the configuration.
+    Sensor(String),
+    /// An address inside and one it asked.
+    Pair(IpAddr, IpAddr),
+    /// An account and the agent that reported it.
+    AccountAt(String, String),
+    /// A fingerprint and the address inside that it asked.
+    FingerprintAt(String, IpAddr),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Host,
+    Account,
+    Agent,
+    Fingerprint,
+    Sensor,
+    Pair,
+    AccountAt,
+    FingerprintAt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feature {
+    /// Connections it began, answered or not.
+    Connections,
+    /// Those that nobody answered.
+    Failed,
+    /// Connections of others that it answered.
+    Served,
+    /// Bytes on the wire, in the hour in which the connection began.
+    BytesOut,
+    BytesIn,
+    /// Names asked for at a DNS server.
+    Queries,
+    /// Different addresses asked. An estimate; see [`different`].
+    Destinations,
+    /// Alerts, whatever they say.
+    Events,
+    /// Failed sign-ins.
+    Failures,
+    /// Packets a capture tool has seen.
+    Packets,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 8] = [
+        Kind::Host,
+        Kind::Account,
+        Kind::Agent,
+        Kind::Fingerprint,
+        Kind::Sensor,
+        Kind::Pair,
+        Kind::AccountAt,
+        Kind::FingerprintAt,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Host => "host",
+            Kind::Account => "account",
+            Kind::Agent => "agent",
+            Kind::Fingerprint => "fingerprint",
+            Kind::Sensor => "sensor",
+            Kind::Pair => "pair",
+            Kind::AccountAt => "account_at",
+            Kind::FingerprintAt => "fingerprint_at",
+        }
+    }
+
+    /// What is counted, in the order in which it is stored. Add only at the end.
+    pub fn features(self) -> &'static [Feature] {
+        use Feature::*;
+        match self {
+            Kind::Host => &[
+                Connections,
+                Failed,
+                Served,
+                BytesOut,
+                BytesIn,
+                Queries,
+                Destinations,
+            ],
+            Kind::Account => &[Events, Failures],
+            Kind::Agent => &[Events],
+            Kind::Fingerprint => &[Connections, Destinations],
+            Kind::Sensor => &[Packets],
+            Kind::Pair => &[Connections, BytesOut],
+            Kind::AccountAt => &[Events, Failures],
+            Kind::FingerprintAt => &[Connections],
+        }
+    }
+
+    /// Pairs of any kind keep the times of their events instead of minutes.
+    pub fn is_pair(self) -> bool {
+        matches!(self, Kind::Pair | Kind::AccountAt | Kind::FingerprintAt)
+    }
+}
+
+impl Key {
+    pub fn kind(&self) -> Kind {
+        match self {
+            Key::Host(_) => Kind::Host,
+            Key::Account(_) => Kind::Account,
+            Key::Agent(_) => Kind::Agent,
+            Key::Fingerprint(_) => Kind::Fingerprint,
+            Key::Sensor(_) => Kind::Sensor,
+            Key::Pair(..) => Kind::Pair,
+            Key::AccountAt(..) => Kind::AccountAt,
+            Key::FingerprintAt(..) => Kind::FingerprintAt,
+        }
+    }
+
+    /// Whether two pairs have the same first half, and so share its places.
+    pub(crate) fn same_owner(&self, o: &Key) -> bool {
+        match (self, o) {
+            (Key::Pair(a, _), Key::Pair(b, _)) => a == b,
+            (Key::AccountAt(a, _), Key::AccountAt(b, _))
+            | (Key::FingerprintAt(a, _), Key::FingerprintAt(b, _)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ", self.kind().name())?;
+        match self {
+            Key::Host(a) => write!(f, "{a}"),
+            Key::Account(s) | Key::Agent(s) | Key::Fingerprint(s) | Key::Sensor(s) => {
+                f.write_str(s)
+            }
+            Key::Pair(a, b) => write!(f, "{a} > {b}"),
+            Key::AccountAt(a, b) => write!(f, "{a} > {b}"),
+            Key::FingerprintAt(a, b) => write!(f, "{a} > {b}"),
+        }
+    }
+}
+
+/// A number made of bytes. The same in every version and on every machine, since
+/// it is stored; it is no protection against somebody who looks for two that
+/// give the same.
+pub(crate) fn mix(bytes: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    h ^ (h >> 31)
+}
+
+/// A name a stranger chose, safe to store and to show: lower case, only letters,
+/// digits and visible ASCII, and not too long. If that changed it, a number made
+/// of the whole name follows, so that two names stay two.
+pub(crate) fn name(s: &str) -> Option<String> {
+    let s = s.trim();
+    if s.is_empty() || s == "-" {
+        return None;
+    }
+    // Before the rest, so that a long one does not cost much.
+    let low = s.to_lowercase();
+    let ok = |c: char| c.is_ascii_graphic() || c == ' ' || c.is_alphanumeric();
+    if low.len() <= NAME && low.chars().all(ok) {
+        return Some(low);
+    }
+    let mut out = String::new();
+    for c in low.chars().map(|c| if ok(c) { c } else { '\u{fffd}' }) {
+        if out.len() + c.len_utf8() > NAME - 17 {
+            break;
+        }
+        out.push(c);
+    }
+    Some(format!("{out}#{:016x}", mix(low.as_bytes())))
+}
+
+/// The bit of an address in a set of 64.
+pub(crate) fn bit(a: IpAddr) -> u64 {
+    let h = match a {
+        IpAddr::V4(x) => mix(&x.octets()),
+        IpAddr::V6(x) => mix(&x.octets()),
+    };
+    1 << (h >> 58)
+}
+
+/// How many different addresses have set these bits, by the share of the bits
+/// that are still free (linear counting). From 64 bits: right within a few up to
+/// about 60, rough up to 200, and never more than 266, which means "or more".
+pub(crate) fn different(bits: u64) -> u64 {
+    let free = f64::from(bits.count_zeros());
+    if free < 1.0 {
+        return 266;
+    }
+    (-64.0 * (free / 64.0).ln()).round() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_of_strangers() {
+        assert_eq!(name(" Bob "), Some("bob".into()));
+        assert_eq!(name("-"), None);
+        assert_eq!(name("j\u{fc}rgen"), Some("j\u{fc}rgen".into()));
+        for bad in ["a\nb", "a\u{202e}b", "\u{1b}[2Jx", "a\u{200b}"] {
+            let n = name(bad).unwrap();
+            assert!(n.contains('#') && !n.contains(char::is_control), "{n:?}");
+            assert_ne!(n, bad);
+        }
+        let long = |end: &str| name(&("x".repeat(5000) + end)).unwrap();
+        assert!(long("a").len() <= NAME && long("a") != long("b"));
+        assert!(name(&"\u{fc}".repeat(500)).unwrap().len() <= NAME);
+    }
+
+    #[test]
+    fn different_addresses_are_estimated() {
+        let bits = |n: u32| {
+            (0..n).fold(0, |b, i| {
+                b | bit(IpAddr::from((0xc633_6400 + i).to_be_bytes()))
+            })
+        };
+        assert_eq!(different(bits(0)), 0);
+        assert_eq!(different(bits(1)), 1);
+        for (n, off) in [(5, 1), (20, 4), (60, 15)] {
+            let d = different(bits(n)) as i64;
+            assert!((d - i64::from(n)).abs() <= off, "{n}: {d}");
+        }
+        assert_eq!(different(bits(5000)), 266);
+    }
+
+    #[test]
+    fn stored_numbers_do_not_change() {
+        // Worked out by hand in another language.
+        assert_eq!(mix(b"hushwatch"), 13_875_801_695_036_023_910);
+    }
+}
