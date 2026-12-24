@@ -2,6 +2,7 @@
 fails if a document it acknowledged is missing or stored twice afterwards.
 
 usage: python3 lab/index/kill.py [ROUNDS]     (needs Docker and hushwatch/index:local)
+INDEX_IMAGE names another image.
 HW_CPUSET limits the processors, as in deploy/env.example.
 """
 import base64, http.client, json, os, random, secrets, subprocess, sys, tempfile, threading, time
@@ -57,7 +58,7 @@ def main(rounds, folder):
     cpus = os.environ.get("HW_CPUSET")
     r = docker("run", "-d", "--name", NAME, *(["--cpuset-cpus", cpus] if cpus else []), "--network", "host", "-v", f"{NAME}:/data",
                "-v", f"{users}:/run/users:ro", "-e", "HUSHWATCH_INDEX_DATA=/data", "-e", "HUSHWATCH_INDEX_USERS=/run/users",
-               "-e", "HUSHWATCH_INDEX_PLAIN=1", "-e", f"HUSHWATCH_INDEX_LISTEN=127.0.0.1:{PORT}", "hushwatch/index:local")
+               "-e", "HUSHWATCH_INDEX_PLAIN=1", "-e", f"HUSHWATCH_INDEX_LISTEN=127.0.0.1:{PORT}", os.environ.get("INDEX_IMAGE", "hushwatch/index:local"))
     if r.returncode:
         sys.exit(r.stderr)
     wait()
