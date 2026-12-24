@@ -68,6 +68,8 @@ are regular and harmless.
 
 ## A knowledge layer on the entity graph
 
+First part proposed on its own: [device-register-proposal.md](device-register-proposal.md).
+
 Status: candidate, look at it with D5. The spec's entity graph (`tw-graph`)
 records what was **seen**: who connected to, signed in to or started what. It
 has no place for what things **are**. A small typed layer would add:
