@@ -302,7 +302,7 @@ impl Client {
         out: &mut Stored,
     ) -> Result<usize, String> {
         let now = now_micros();
-        let mut known: HashMap<(String, String), Result<Option<String>, ()>> = HashMap::new();
+        let mut known: HashMap<(String, String), Result<Option<Value>, ()>> = HashMap::new();
         for docs in queue.make_contiguous()[..n].chunks(LOOK) {
             let name = |d: &Doc| json!({"_index": index_name(d.ts_micros, now), "_id": d.id});
             let body = json!({"docs": docs.iter().map(name).collect::<Vec<_>>()});
@@ -330,8 +330,8 @@ impl Client {
                     }
                     Ok(Kept::New) => {}
                     Ok(Kept::Both(b)) => {
-                        d.bare = d.bare.and_then(|_| keep::bare(&b).ok());
-                        d.body = b;
+                        d.bare = d.bare.map(|_| keep::bare(&b));
+                        d.body = b.to_string();
                     }
                     Err(_) => out.not_compared += 1,
                 },
@@ -339,7 +339,7 @@ impl Client {
                 Err(()) => out.not_compared += 1,
             }
             // Another version may follow in the same request.
-            *s = Ok(Some(d.body.clone()));
+            *s = serde_json::from_str(&d.body).map(Some).map_err(|_| ());
             left.push(d);
         }
         let n = left.len();

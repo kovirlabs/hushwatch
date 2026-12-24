@@ -43,8 +43,10 @@ Four days of backlog: a live signature is reported first; slow sign-ins over day
 A report made again after `kill -9` is no weaker: signatures, a worse hit after it, a window rule | pass | `cargo test -p hushwatch-engine --test restart -- kill_ forgotten`
 An index whose answer makes no sense holds up nothing | pass | `cargo test -p hushwatch-engine --test restart an_index`
 A line of a day has the same number from every place and with every remembered number; places from before this step; cut, spoiled and false gzip files, links, folders; files that are too old; absurd state; the clock put back; a long way into a compressed file goes in pieces | pass | `cargo test -p hushwatch-engine --lib tail`
-Putting reports together: nothing shrinks, it does not grow without end, evidence of any depth, odd answers | pass | `cargo test -p hushwatch-engine --lib keep`
+Putting reports together: nothing shrinks, it does not grow without end, odd reports and answers | pass | `cargo test -p hushwatch-engine --lib keep`
 The same reports whether alerts are read one by one or all at once | pass (failed before) | `cargo test -p hushwatch-engine --test catalogue a_report_covers`
+Names that `serde_json` can give a meaning, in alerts: read as any other name, no canary hidden, strings in strings add no depth | pass (all failed while `raw_value` was on) | `cargo test -p tw-ingest --test names`
+The same in documents: stored and returned as they were sent | pass (12 of 24 failed while it was on) | `cargo test -p hushwatch-index-server --test api no_name`
 hushwatch-index finds what was written just before | pass | `cargo test -p hushwatch-index-server --test api what_was`
 WORKSPACE
 
@@ -82,6 +84,19 @@ WORKSPACE
   losing one is worse than weakening one.
 - **Other detections**: window rules had the same weakness (16 accounts became 8)
   and so had the catalogue's for a moment after a crash. Both are covered.
+- **`serde_json` without `raw_value`.** An earlier commit of this branch turned it
+  on to copy evidence as text. Cargo then turns it on for all crates, and an
+  object whose first name is `$serde_json::private::RawValue` is read
+  differently: with a number or text that is no JSON the whole line was refused,
+  so a canary could be hidden; the index refused such documents, or stored what
+  the string held; and one line of less than 1 MiB with strings in strings
+  overflowed the stack and ended the program. It is off again, and evidence is an
+  ordinary value: `tw_rules::keep` has limited it to 16 levels.
+  `cargo tree -e features -i serde_json --workspace --all-features --target all`
+  shows `alloc`, `default`, `indexmap`, `preserve_order` and `std`, and neither
+  `raw_value` nor `arbitrary_precision` from any dependency. The tests fail if
+  that changes. For a feature that only a dependency of another crate turns on,
+  they must be run for the whole workspace.
 - **Found on the way**: the catalogue let a report go on beyond its hour while it
   was not stored. After a crash the same alerts made other reports, and a
   message was named twice. Now a report ends with its hour, and up to 24 wait

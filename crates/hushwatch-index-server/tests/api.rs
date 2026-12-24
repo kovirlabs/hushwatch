@@ -1188,3 +1188,45 @@ fn counts_by_hour_source_and_template() {
     assert_eq!(s.send("", "GET", path, "", None).0, 401);
     s.stop();
 }
+
+/// Features of `serde_json` can give such names a meaning; see the test
+/// `names.rs` of tw-ingest. The index must store and return what it was given.
+#[test]
+fn no_name_in_a_document_has_a_meaning_of_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    let mut wrong = vec![];
+    let mut n = 0;
+    for name in [
+        "$serde_json::private::RawValue",
+        "$serde_json::private::Number",
+    ] {
+        for value in [
+            json!(7),
+            json!("{no json"),
+            json!("8"),
+            json!(r#"{"x":[1]}"#),
+        ] {
+            for doc in [
+                format!(r#"{{"{name}":{value}}}"#),
+                format!(r#"{{"{name}":{value},"b":2}}"#),
+                format!(r#"{{"a":{{"{name}":{value},"b":2}}}}"#),
+            ] {
+                n += 1;
+                let b = format!("{{\"index\":{{\"_index\":\"i\",\"_id\":\"{n}\"}}}}\n{doc}\n");
+                let (code, r) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
+                let (_, got) = s.send(ADMIN, "GET", &format!("/i/_source/{n}"), "", None);
+                if code != 200 || r["errors"] != json!(false) || got.to_string() != doc {
+                    wrong.push(format!("{doc}\n  {code} {r}\n  {got}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {n}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+    s.stop();
+}

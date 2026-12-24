@@ -8,12 +8,11 @@
 //! The index is asked, and not a file of the engine's own: a file can be older
 //! than the index after a crash, or lost, and this holds for all rules.
 //!
-//! Evidence is copied as text and never taken apart: it comes from strangers,
-//! and can be nested deeper than a parser goes.
+//! Evidence comes from strangers, but [`tw_rules::keep`] has limited its depth
+//! and size before it gets here.
 
-use serde::{Deserialize, Serialize};
-use serde_json::value::{RawValue, to_raw_value};
-use std::collections::BTreeMap;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
 /// Values, original events and bytes of these up to which a report is filled
 /// with what the other one had.
@@ -22,8 +21,6 @@ const EVENTS: usize = 20;
 const EVENT_BYTES: usize = 64 << 10;
 /// Summaries of versions that said something else.
 const EARLIER: usize = 5;
-
-type Fields = BTreeMap<String, Box<RawValue>>;
 
 /// What of a report is compared or put together. The rest is only carried on.
 #[derive(Default, Deserialize)]
@@ -35,7 +32,7 @@ struct Report {
     weight: Vec<u64>,
     summary: String,
     values: Vec<String>,
-    evidence: Vec<Box<RawValue>>,
+    evidence: Vec<Value>,
     earlier: Vec<String>,
 }
 
@@ -47,11 +44,14 @@ impl Report {
 
     /// Whether nothing in it is less than in the other one.
     fn covers(&self, o: &Report) -> bool {
-        let at = |v: &[u64], i| v.get(i).copied().unwrap_or(0);
         self.rank() >= o.rank()
             && self.observed >= o.observed
             && (0..o.weight.len()).all(|i| at(&self.weight, i) >= o.weight[i])
     }
+}
+
+fn at(v: &[u64], i: usize) -> u64 {
+    v.get(i).copied().unwrap_or(0)
 }
 
 /// Adds what is missing, up to some number.
@@ -70,17 +70,16 @@ pub enum Kept {
     /// Write the new one.
     New,
     /// Write this instead.
-    Both(String),
-}
-
-fn raw(v: &impl Serialize) -> serde_json::Result<Box<RawValue>> {
-    to_raw_value(v)
+    Both(Value),
 }
 
 /// Compares a report with the stored one of the same id. Fails if one of them
 /// is no report.
-pub fn keep(new: &str, stored: &str) -> serde_json::Result<Kept> {
-    let (n, s): (Report, Report) = (serde_json::from_str(new)?, serde_json::from_str(stored)?);
+pub fn keep(new: &str, stored: &Value) -> serde_json::Result<Kept> {
+    let new: Map<String, Value> = serde_json::from_str(new)?;
+    let old: Map<String, Value> = Deserialize::deserialize(stored)?;
+    let n: Report = Deserialize::deserialize(&Value::from(new.clone()))?;
+    let s: Report = Deserialize::deserialize(stored)?;
     let (more, less) = (n.covers(&s), s.covers(&n));
     let has = |a: &Report, b: &Report| b.values.iter().all(|v| a.values.contains(v));
     if less && (has(&s, &n) || s.values.len() >= VALUES) {
@@ -91,96 +90,70 @@ pub fn keep(new: &str, stored: &str) -> serde_json::Result<Kept> {
     }
     // The stronger one tells the story. If neither is, the new one does, and
     // what the stored one said is kept beside it.
-    let (text, mut a, b) = if less { (stored, s, n) } else { (new, n, s) };
-    let mut out: Fields = serde_json::from_str(text)?;
+    let (mut out, mut a, b) = if less { (old, s, n) } else { (new, n, s) };
     if a.rank() < b.rank() {
-        out.insert("confidence".into(), raw(&b.confidence)?);
+        out.insert("confidence".into(), b.confidence.clone().into());
     }
-    out.insert("observed".into(), raw(&a.observed.max(b.observed))?);
+    out.insert("observed".into(), a.observed.max(b.observed).into());
     let len = a.weight.len().max(b.weight.len());
-    let at = |v: &[u64], i| v.get(i).copied().unwrap_or(0);
-    let weight: Vec<u64> = (0..len)
-        .map(|i| at(&a.weight, i).max(at(&b.weight, i)))
-        .collect();
-    out.insert("weight".into(), raw(&weight)?);
+    let weight = (0..len).map(|i| at(&a.weight, i).max(at(&b.weight, i)));
+    out.insert("weight".into(), weight.collect());
     fill(&mut a.values, &b.values, VALUES);
-    out.insert("values".into(), raw(&a.values)?);
+    out.insert("values".into(), a.values.into());
     fill(&mut a.earlier, &b.earlier, EARLIER);
     if !more && !less && a.summary != b.summary {
         fill(&mut a.earlier, &[b.summary], EARLIER);
     }
     if !a.earlier.is_empty() {
-        out.insert("earlier".into(), raw(&a.earlier)?);
+        out.insert("earlier".into(), a.earlier.into());
     }
-    let mut bytes: usize = a.evidence.iter().map(|e| e.get().len()).sum();
+    let mut bytes: usize = a.evidence.iter().map(|e| e.to_string().len()).sum();
     for e in b.evidence {
-        bytes += e.get().len();
+        if a.evidence.contains(&e) {
+            continue;
+        }
+        bytes += e.to_string().len();
         if a.evidence.len() >= EVENTS || bytes > EVENT_BYTES {
             break;
         }
-        if !a.evidence.iter().any(|x| x.get() == e.get()) {
-            a.evidence.push(e);
+        a.evidence.push(e);
+    }
+    out.insert("evidence".into(), a.evidence.into());
+    Ok(Kept::Both(out.into()))
+}
+
+/// What the index has under each of these ids, from its answer: `Ok(None)` if
+/// nothing, and an error if it does not say.
+pub fn stored(answer: &str, ids: &[&str]) -> Vec<Result<Option<Value>, ()>> {
+    let mut answer: Value = serde_json::from_str(answer).unwrap_or_default();
+    let docs = match answer.get_mut("docs").map(Value::take) {
+        Some(Value::Array(d)) if d.len() == ids.len() => d,
+        _ => return vec![Err(()); ids.len()],
+    };
+    let one = |(mut d, id): (Value, &&str)| {
+        if d["_id"] != **id {
+            return Err(());
         }
-    }
-    out.insert("evidence".into(), raw(&a.evidence)?);
-    let out = serde_json::to_string(&out)?;
-    // As it was stored before, when nothing more fits in.
-    let same = less && serde_json::to_string(&serde_json::from_str::<Fields>(stored)?)? == out;
-    Ok(if same { Kept::Stored } else { Kept::Both(out) })
-}
-
-/// The same report without its evidence.
-pub fn bare(body: &str) -> serde_json::Result<String> {
-    let mut f: Fields = serde_json::from_str(body)?;
-    f.insert("evidence".into(), raw(&[(); 0])?);
-    f.insert("evidence_refused".into(), raw(&true)?);
-    serde_json::to_string(&f)
-}
-
-/// The answer to a look at several documents.
-#[derive(Deserialize)]
-struct Answer {
-    docs: Vec<Found>,
-}
-
-#[derive(Deserialize)]
-struct Found {
-    #[serde(rename = "_id")]
-    id: String,
-    #[serde(default)]
-    found: bool,
-    #[serde(rename = "_source")]
-    source: Option<Box<RawValue>>,
-    error: Option<Error>,
-}
-
-#[derive(Deserialize)]
-struct Error {
-    #[serde(rename = "type", default)]
-    kind: String,
-}
-
-/// What the index has under each of these ids: `Ok(None)` if nothing, and an
-/// error if it does not say.
-pub fn stored(answer: &str, ids: &[&str]) -> Vec<Result<Option<String>, ()>> {
-    let docs = serde_json::from_str(answer).map_or(vec![], |a: Answer| a.docs);
-    if docs.len() != ids.len() {
-        return vec![Err(()); ids.len()];
-    }
-    let one = |(d, id): (Found, &&str)| match (d.source, d.error) {
-        _ if d.id != **id => Err(()),
-        (Some(s), None) if d.found => Ok(Some(s.get().to_string())),
-        (None, None) if !d.found => Ok(None),
-        (None, Some(e)) if e.kind == "index_not_found_exception" => Ok(None),
-        _ => Err(()),
+        match (d["found"].as_bool(), d["error"]["type"].as_str()) {
+            (Some(true), None) if d["_source"].is_object() => Ok(Some(d["_source"].take())),
+            (Some(false), None) | (_, Some("index_not_found_exception")) => Ok(None),
+            _ => Err(()),
+        }
     };
     docs.into_iter().zip(ids).map(one).collect()
+}
+
+/// The same report without its evidence, for when that is refused.
+pub fn bare(report: &Value) -> String {
+    let mut v = report.clone();
+    v["evidence"] = json!([]);
+    v["evidence_refused"] = true.into();
+    v.to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
 
     fn report(confidence: &str, observed: u64, weight: &[u64], values: &[&str]) -> Value {
         let evidence: Vec<Value> = values.iter().map(|v| json!({ "event": v })).collect();
@@ -189,23 +162,24 @@ mod tests {
     }
 
     fn both(new: &Value, stored: &Value) -> Value {
-        match keep(&new.to_string(), &stored.to_string()).unwrap() {
-            Kept::Both(b) => serde_json::from_str(&b).unwrap(),
+        match keep(&new.to_string(), stored).unwrap() {
+            Kept::Both(b) => b,
             k => panic!("{k:?}"),
         }
     }
 
     #[test]
     fn the_stronger_one_stays() {
-        let strong = report("high", 10, &[254, 1], &["a", "b"]).to_string();
-        let weak = report("medium", 1, &[252, 0], &["a"]).to_string();
-        assert_eq!(keep(&weak, &strong).unwrap(), Kept::Stored);
-        assert_eq!(keep(&strong, &strong).unwrap(), Kept::Stored);
-        assert_eq!(keep(&strong, &weak).unwrap(), Kept::New);
+        let strong = report("high", 10, &[254, 1], &["a", "b"]);
+        let weak = report("medium", 1, &[252, 0], &["a"]);
+        let kept = |new: &Value, old: &Value| keep(&new.to_string(), old).unwrap();
+        assert_eq!(kept(&weak, &strong), Kept::Stored);
+        assert_eq!(kept(&strong, &strong), Kept::Stored);
+        assert_eq!(kept(&strong, &weak), Kept::New);
         // Reports from before there was a weight.
-        let old = json!({"confidence": "high", "observed": 10, "values": ["a"]}).to_string();
-        assert_eq!(keep(&strong, &old).unwrap(), Kept::New);
-        assert!(matches!(keep(&weak, &old).unwrap(), Kept::Both(_)));
+        let old = json!({"confidence": "high", "observed": 10, "values": ["a"]});
+        assert_eq!(kept(&strong, &old), Kept::New);
+        assert!(matches!(kept(&weak, &old), Kept::Both(_)));
     }
 
     #[test]
@@ -226,7 +200,7 @@ mod tests {
         );
         // The same again changes nothing, and neither does either of them.
         for x in [&r, &a, &b] {
-            assert_eq!(keep(&x.to_string(), &r.to_string()).unwrap(), Kept::Stored);
+            assert_eq!(keep(&x.to_string(), &r).unwrap(), Kept::Stored);
         }
         // One that is stronger than both still names what was known.
         let c = report("high", 12, &[254, 1, 12], &["d"]);
@@ -259,8 +233,8 @@ mod tests {
             let mut new = report("low", 1, &[i % 7 * i, 1000 - i], &[&name]);
             new["summary"] = name.clone().into();
             new["evidence"] = json!(["e".repeat(5000) + &name]);
-            if let Kept::Both(b) = keep(&new.to_string(), &stored.to_string()).unwrap() {
-                stored = serde_json::from_str(&b).unwrap();
+            if let Kept::Both(b) = keep(&new.to_string(), &stored).unwrap() {
+                stored = b;
             }
         }
         let n = |f: &str| stored[f].as_array().unwrap().len();
@@ -269,32 +243,22 @@ mod tests {
     }
 
     #[test]
-    fn evidence_of_any_depth_is_copied_and_odd_reports_are_no_panic() {
-        let deep = "[".repeat(5000) + &"]".repeat(5000);
-        let with = |observed: u64, confidence: &str, v: &str| {
-            format!(
-                r#"{{"confidence":"{confidence}","observed":{observed},"values":["{v}"],"evidence":[{deep}]}}"#
-            )
-        };
-        let (a, b) = (with(9, "low", "a"), with(1, "high", "b"));
-        let Kept::Both(r) = keep(&a, &b).unwrap() else {
-            panic!()
-        };
-        assert!(r.contains(&deep) && r.contains(r#""observed":9"#));
-        assert!(bare(&r).unwrap().len() < 300);
-        let answer = format!(r#"{{"docs":[{{"_id":"1","found":true,"_source":{a}}}]}}"#);
-        assert_eq!(stored(&answer, &["1"]), [Ok(Some(a.clone()))]);
+    fn odd_reports_are_no_panic() {
+        let a = report("low", 9, &[1], &["a"]).to_string();
         for odd in [
-            "",
-            "7",
-            "{}}",
-            r#"{"observed":-1}"#,
-            r#"{"values":[1]}"#,
-            r#"{"observed":"9"}"#,
+            json!(null),
+            json!(7),
+            json!([]),
+            json!({"observed": -1}),
+            json!({"values": [1]}),
+            json!({"observed": "9"}),
         ] {
-            assert!(keep(&a, odd).is_err(), "{odd}");
+            assert!(keep(&a, &odd).is_err(), "{odd}");
         }
-        assert_eq!(keep(&a, "{}").unwrap(), Kept::New);
+        assert_eq!(keep(&a, &json!({})).unwrap(), Kept::New);
+        // Deeper than a parser goes. Nothing the engine writes is.
+        let deep = format!(r#"{{"evidence":{}{}}}"#, "[".repeat(5000), "]".repeat(5000));
+        assert!(keep(&deep, &json!({})).is_err());
     }
 
     #[test]

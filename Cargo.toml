@@ -34,7 +34,9 @@ tw-testgen = { path = "crates/tw-testgen" }
 # MIT OR Apache-2.0.
 serde = { version = "1.0.229", features = ["derive"] }
 # MIT OR Apache-2.0.
-serde_json = { version = "1.0.154", features = ["preserve_order", "raw_value"] }
+# Never with `raw_value` or `arbitrary_precision`: they hold for all crates, and
+# give names a stranger can write a meaning; see tw-ingest/tests/names.rs.
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
 # MIT OR Apache-2.0 (RustCrypto). SHA-1 is what Community ID v1 specifies;
 # tw-template cuts it to 64 bits for template numbers.
 sha1 = "0.11.0"
