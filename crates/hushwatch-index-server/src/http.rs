@@ -58,6 +58,8 @@ pub struct Reply {
 
 pub enum Payload {
     Json(Value),
+    /// JSON that is already written out.
+    Written(Vec<u8>),
     Text(String),
 }
 
@@ -238,20 +240,23 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
     };
     let work = app.clone();
     let reply = tokio::task::spawn_blocking(move || {
-        let r = api::route(&work, &call)?;
-        Ok(match (r.body, filter) {
-            (Payload::Json(v), Some(f)) if r.status < 400 => Reply::with(r.status, f.apply(v)),
-            (body, _) => Reply { body, ..r },
-        })
+        let r = api::route(&work, &call).unwrap_or_else(|e| error(&e));
+        // Writing out a large answer takes a while, and so does freeing it:
+        // the few threads that serve connections must not do that.
+        written(
+            match (r.body, filter) {
+                (Payload::Json(v), Some(f)) if r.status < 400 => Reply::with(r.status, f.apply(v)),
+                (body, _) => Reply { body, ..r },
+            },
+            pretty,
+        )
     })
     .await;
-    let reply = match reply {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => error(&e),
-        Err(_) => error(&Error::internal(
+    let reply = reply.unwrap_or_else(|_| {
+        error(&Error::internal(
             "the request failed inside the server; see its log",
-        )),
-    };
+        ))
+    });
     finish(reply, pretty, head, opaque)
 }
 
@@ -259,17 +264,23 @@ fn error(e: &Error) -> Reply {
     Reply::with(e.status, e.body())
 }
 
+/// The same reply with its JSON written out.
+fn written(r: Reply, pretty: bool) -> Reply {
+    let body = match r.body {
+        Payload::Json(v) if pretty => Payload::Written(format!("{v:#}\n").into_bytes()),
+        Payload::Json(v) => Payload::Written(v.to_string().into_bytes()),
+        b => b,
+    };
+    Reply { body, ..r }
+}
+
 fn finish(r: Reply, pretty: bool, head: bool, opaque: Option<HeaderValue>) -> Response {
+    const JSON: &str = "application/json; charset=UTF-8";
+    let r = written(r, pretty);
     let (kind, body) = match r.body {
-        Payload::Text(s) => ("text/plain; charset=UTF-8", s),
-        Payload::Json(v) => {
-            let s = if pretty {
-                format!("{v:#}\n")
-            } else {
-                v.to_string()
-            };
-            ("application/json; charset=UTF-8", s)
-        }
+        Payload::Text(s) => ("text/plain; charset=UTF-8", s.into_bytes()),
+        Payload::Written(b) => (JSON, b),
+        Payload::Json(v) => (JSON, v.to_string().into_bytes()),
     };
     let n = body.len();
     let mut out = Response::new(if head {
