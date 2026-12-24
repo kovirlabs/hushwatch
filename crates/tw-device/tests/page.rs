@@ -23,8 +23,7 @@ fn confirm(mac: Mac, name: Option<&str>) -> Order {
 
 impl Sim {
     fn view(&self) -> tw_device::View {
-        let s = self.b().register().snapshot();
-        s.view(self.wall())
+        self.b().snapshot().unwrap().view(self.wall())
     }
     fn of(&self, m: Mac) -> Value {
         let v = self.view();

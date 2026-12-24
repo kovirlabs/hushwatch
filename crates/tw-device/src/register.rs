@@ -144,6 +144,10 @@ pub struct Register {
     full_until: [i64; 2],
     /// Devices whose files are to be removed.
     pub(crate) remove: BTreeSet<Mac>,
+    /// Something was deleted or changed by the owner, and that is not on the disk.
+    pub(crate) unsettled: bool,
+    /// Counts what the owner did.
+    pub(crate) version: u64,
     /// Save everything that is unsaved since this moment.
     pub(crate) hurry: Option<Instant>,
     seen_before: u64,
@@ -308,6 +312,8 @@ impl Register {
             general: Kept::new(General::default()),
             full_until: [0; 2],
             remove: BTreeSet::new(),
+            unsettled: false,
+            version: 0,
             hurry: None,
             seen_before: 0,
             odd_time: 0,
@@ -596,14 +602,16 @@ impl Register {
         while all.len() > CHANGES {
             all.pop_front();
         }
+        self.version += 1;
         self.general.touch(now);
     }
 
     /// A copy of everything, so that nobody has to wait while it is written out.
-    pub fn snapshot(&self) -> Snapshot {
+    pub(crate) fn snapshot(&self) -> Snapshot {
         let mut devices: Vec<Device> = self.devices().cloned().collect();
         devices.sort_by_key(|d| (d.mac.is_local(), d.confirmed.is_some(), -d.first, d.mac));
         Snapshot {
+            version: self.version,
             devices,
             watched: self.watched,
             set: self.set.clone(),

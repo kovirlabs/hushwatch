@@ -19,6 +19,8 @@ const MOST: usize = 32 << 20;
 
 /// A copy of the record at one moment.
 pub struct Snapshot {
+    /// Another one after each change by the owner; see `Book::version`.
+    pub version: u64,
     pub(crate) devices: Vec<Device>,
     pub(crate) watched: i64,
     pub(crate) set: Settings,
@@ -217,6 +219,7 @@ mod tests {
         let mut other = d.clone();
         other.mac = Mac([0, 0, 0x5e, 0, 0x53, 2]);
         let s = Snapshot {
+            version: 0,
             devices: vec![d, other],
             watched: 0,
             set: Settings::default(),
