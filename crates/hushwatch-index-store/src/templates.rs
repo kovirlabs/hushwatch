@@ -18,6 +18,7 @@ use crate::shares::Source;
 use serde_json::Value;
 use std::sync::LazyLock;
 pub use tw_template::MASK_VERSION;
+pub use tw_template::alert::MAX_TEXT;
 
 /// The number: 64 bits, written as 16 hex digits.
 pub const FIELD: &str = "@hushwatch:template";
@@ -27,10 +28,6 @@ pub const FIELD: &str = "@hushwatch:template";
 pub const VERSION: &str = "@hushwatch:template_version";
 /// The template itself. It is text somebody else chose: escape it.
 pub const TEXT: &str = "@hushwatch:template_text";
-
-/// Longest text that is kept, in bytes, without the mark for "cut".
-pub const MAX_TEXT: usize = 1024;
-const CUT: &str = "<cut>";
 
 /// The indices whose documents are Wazuh alerts.
 const ALERTS: &str = "wazuh-alerts-";
@@ -96,73 +93,19 @@ pub fn wanted(index: &str) -> bool {
     index.starts_with(ALERTS)
 }
 
-/// The template of an alert: of `full_log`, or of the rule's description if
-/// there is no log text (as for alerts Wazuh makes itself).
+/// The template of an alert, as [`tw_template::alert::read`] finds it. The
+/// engine uses the same, so that both speak of the same numbers.
 pub fn tag(alert: &Value) -> Tag {
-    let text = |v: Option<&Value>| -> Option<String> {
-        let s = v?.as_str()?;
-        (!s.trim().is_empty()).then(|| s.to_string())
-    };
-    let Some(message) = text(alert.get("full_log"))
-        .or_else(|| text(alert.get("rule").and_then(|r| r.get("description"))))
-    else {
-        return Tag::NoMessage;
-    };
-    let mut fields = Vec::new();
-    for part in ["data", "predecoder", "agent", "manager"] {
-        if let Some(v) = alert.get(part) {
-            leaves(v, part.to_string(), &mut fields);
-        }
+    match tw_template::alert::read(alert) {
+        None => Tag::NoMessage,
+        Some(f) => Tag::Of {
+            version: MASK_VERSION,
+            id: f.id.0,
+            text: f.text,
+            cut: f.cut,
+            source: f.source,
+        },
     }
-    let fields: Vec<tw_template::Field> = fields
-        .iter()
-        .map(|(n, v)| tw_template::Field::new(n, v))
-        .collect();
-    let t = tw_template::template(&message, &fields);
-    let (text, cut) = shorten(t.text);
-    Tag::Of {
-        version: MASK_VERSION,
-        id: t.id.0,
-        text,
-        cut,
-        source: Source::of(alert),
-    }
-}
-
-/// Every text in `v` with its path. The depth of a document is limited.
-fn leaves<'a>(v: &'a Value, path: String, out: &mut Vec<(String, &'a str)>) {
-    match v {
-        Value::String(s) => out.push((path, s)),
-        Value::Array(a) => a.iter().for_each(|v| leaves(v, path.clone(), out)),
-        Value::Object(o) => o
-            .iter()
-            .for_each(|(k, v)| leaves(v, format!("{path}.{k}"), out)),
-        _ => {}
-    }
-}
-
-/// Cuts between two characters and never inside a mask or a doubled `<`, so
-/// that what is left can be read like any other template.
-fn shorten(mut t: String) -> (String, bool) {
-    if t.len() <= MAX_TEXT {
-        return (t, false);
-    }
-    let mut end = 0;
-    while let Some(c) = t[end..].chars().next() {
-        let rest = &t[end..];
-        let n = match c {
-            '<' if rest.starts_with("<<") => 2,
-            '<' => rest.find('>').map_or(rest.len(), |n| n + 1),
-            c => c.len_utf8(),
-        };
-        if end + n > MAX_TEXT {
-            break;
-        }
-        end += n;
-    }
-    t.truncate(end);
-    t.push_str(CUT);
-    (t, true)
 }
 
 /// A number as it is shown.
@@ -198,20 +141,5 @@ mod tests {
         ] {
             assert_eq!(read(&bad), None, "{bad}");
         }
-    }
-
-    #[test]
-    fn a_cut_leaves_no_half_mask() {
-        for lead in 0..10 {
-            for unit in ["<<", "<user> ", "é", "\u{1f600}<n>"] {
-                let t = format!("{}{}", "a".repeat(lead), unit.repeat(2000));
-                let (s, cut) = shorten(t.clone());
-                let s = s.strip_suffix(CUT).unwrap();
-                assert!(cut && t.starts_with(s) && s.len() <= MAX_TEXT && s.len() > MAX_TEXT - 12);
-                let singles = s.replace("<<", "");
-                assert_eq!(singles.matches('<').count(), singles.matches('>').count());
-            }
-        }
-        assert_eq!(shorten("<n>".into()), ("<n>".into(), false));
     }
 }
