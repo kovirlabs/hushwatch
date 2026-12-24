@@ -122,7 +122,8 @@ consume = true
 # [devices]
 # guest_networks = ["192.0.2.0/24"]   # counted there, not described
 # guest_vlans = [50]                  # in addition to the networks
-# routers = []                        # hardware addresses, if not recognised
+# dhcp_servers = ["192.0.2.1"]        # leases of others are not believed
+# routers = ["00:00:5e:00:00:01"]    # hardware addresses; far fewer disputes
 
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
