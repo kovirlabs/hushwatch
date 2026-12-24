@@ -1,0 +1,17 @@
+[package]
+name = "tw-template"
+description = "Message templates: a log message with its changing parts masked, and a stable number for it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sha1.workspace = true
+
+[dev-dependencies]
+tw-testgen.workspace = true
+
+[lints]
+workspace = true
