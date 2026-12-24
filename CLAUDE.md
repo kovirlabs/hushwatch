@@ -7,59 +7,26 @@ vector views of behaviour, a contained and reversible response engine, a
 Java-free search store (`hushwatch-index`), and one console. A local or cloud LLM
 explains; it never decides or acts.
 
-Read `docs/SPEC.md` (main spec) and `docs/SPEC-signal.md` (signal-processing
-companion) before any change. They are the source of truth, with the
-decisions below layered on top. Where this file and the specs disagree,
-this file wins and the disagreement is noted in the next status file.
+Planning and design are kept outside this public repo, in
+`~/Documents/hushwatch-planning/` on the development machine. Read `SPEC.md`
+(main spec), `SPEC-signal.md` (signal-processing companion) and
+`CLAUDE-planning.md` (decisions, machines, milestones, open decisions) there
+before any change, and `candidates.md` at the start of a milestone. This file
+wins over `CLAUDE-planning.md`, and that over the specs; note a disagreement in
+that folder. If the folder is not there, ask Evan.
 
-> DRAFT. Items marked TBD are open decisions for Evan.
+**New plans, designs, roadmaps and open questions of direction go into that
+folder**, never into this repo, a commit message or a pull request (Evan,
+2026-12-24). What is public here says what the code does, how to use it, its
+limits and its test results.
 
-## Decisions made by Evan (2026-12-06)
+## Standing decisions
 
 - **hushwatch is the whole appliance, in one repo.** `hushwatch-engine` (the
-  engine), `hushwatch-index` (the store, D9) and the console (D10) are components
-  inside this workspace, not separate repos. The spec's "Repos and crates"
-  table is superseded by the layout below.
-- **One machine, three size profiles.** Everything must fit on one box:
-  | Profile | Hardware | Role |
-  | --- | --- | --- |
-  | `pi` (minimum) | Raspberry Pi 5, 16 GB RAM, NVMe, ARM64 | Home network |
-  | `mini` | NUC or mini PC, x86-64 | Home or small office |
-  | `1u` (maximum) | One 1U server, e.g. Dell R440 | Small to mid-size business |
-  The spec's 48 to 64 GB budget is the `1u` profile only. The `pi`
-  profile cannot hold the stock services (about 18 GB; the Java Wazuh
-  indexer alone recommends 16 GB in 4.14 and 32 GB in 5.0), so the `pi`
-  profile depends on `hushwatch-index` and a reduced service set. See
-  `docs/budget.md`.
-- **The `pi` profile is the first target (2026-12-06).** The prototype
-  stays light: it must run on a Raspberry Pi 5 16 GB before anything is
-  added that only fits on `mini` or `1u`. `hushwatch-index` (spec D9)
-  therefore moves up to come straight after D3 (see Milestones). Until it
-  exists, the `pi` profile runs the Wazuh manager without the indexer or
-  dashboard, and `hushwatch-engine` reads the manager's alerts file
-  directly. On the Pi, services run as containers on the host OS, not in
-  VMs.
-- **Names (2026-12-06).** The correlation engine is `hushwatch-engine`
-  (the spec's "tidewatch") and the store is `hushwatch-index` (the spec's
-  "tidx"); both old names were taken (`docs/landscape.md`, name check).
-  Status files written before this date use the old names.
-- **Enforcement is UniFi + CrowdSec, with an OPNsense lab.** The production
-  gateway is UniFi and stays the main router. `tw-respond`'s adapters are
-  CrowdSec, OPNsense and the UniFi Network API. The official UniFi API has
-  no client block, VLAN move or expiry (`docs/respond-survey.md`), so the
-  UniFi adapter is limited to firewall groups, and `tw-respond` enforces
-  expiry itself; use of UniFi's undocumented legacy API is an open
-  question.
-- **Lab topology on the R440 (2026-12-06, Evan to build).** Two Proxmox VMs:
-  (1) a sensor VM (Ubuntu, Zeek and Suricata in IDS mode) on the R440's
-  second embedded port (BCM5720), cabled to a mirror port on the UniFi
-  switch, through a bridge with no IP, `bridge-ageing 0` and offloads off
-  (passthrough of one port of the embedded dual-port NIC is unlikely to
-  work, as both ports usually share an IOMMU group); (2) an OPNsense VM whose
-  WAN is a VLAN from the UniFi and whose LAN is an isolated lab VLAN with
-  no route out. The OPNsense VM is the development target for `tw-respond`
-  (REST API, CrowdSec plugin, inline Suricata) and the lab segment for all
-  attack replays. It never routes production traffic.
+  engine) and `hushwatch-index` (the store) are components inside this
+  workspace. Older status files use the names "tidewatch" and "tidx".
+- **Everything must fit on one box**, down to a Raspberry Pi 5 with 16 GB
+  (ARM64). Size profiles: `docs/budget.md`.
 - **Licence: GPL-3.0-only** (`LICENSE`). `rulelanes` (GPL-3.0-only) may be
   a crate dependency.
 - **Reuse the sibling repos rather than rebuild them** (see Repo map).
@@ -93,7 +60,7 @@ that task. Rule ID ranges already taken: 100010 to 100399 (UniFi),
 100500 to 100599 (flowlanes). hushwatch's own Wazuh rules, if any, use
 100600 to 100799.
 
-## Workspace layout (target; create pieces as milestones need them)
+## Workspace layout
 
 ```
 crates/
@@ -103,30 +70,17 @@ crates/
   tw-key/       Community ID, JA4 fields, entity IDs (join keys)
   tw-window/    sliding-window counters, per-entity baselines        (D3)
   tw-device/    the record of which devices are on the network      (R2, R3)
-  tw-rules/     built-in detections; rulelanes for Wazuh syntax; Sigma (D3+)
-  tw-graph/     embedded entity graph, first-seen edges               (D5)
-  tw-signal/    series by hour and minute, baselines by hour of the week     (S1);
-                CUSUM, spectrogram, Lomb-Scargle, fusion via bytelanes (S2-S5)
-  tw-learn/     small learned models: linfa, then Burn if it wins    (L1-L3)
-  tw-vector/    session embeddings, nearest neighbour                 (D7)
-  tw-triage/    evidence bundle, LLM summary, text out only           (D8)
-  tw-respond/   SEPARATE BINARY: playbooks, tiers, never-touch, rate limit,
-                audit; adapters: UniFi, CrowdSec, later OPNsense      (D4)
-  tw-beat/      keyed hopping heartbeat agent, no_std core            (S6)
+  tw-rules/     built-in detections; rulelanes for Wazuh syntax
+  tw-signal/    series by hour and minute, baselines by hour of the week     (S1)
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
-console/        Tauri app (D10)
 deploy/         compose files and multi-arch images, one profile per size
 lab/            throwaway lab stacks and replay tooling (never the live stack)
 testdata/       generated logs and pcaps only
-docs/           SPEC.md, SPEC-signal.md, landscape.md, status/
+docs/           landscape.md, benchmark method, API capture, status/
 runs/<machine>/ run files
 ```
-
-The `tw-*` crate prefix is kept for now (free on crates.io, but no longer
-an abbreviation of anything); whether to rename it to `hw-*` before any
-publication is an open question.
 
 ## Hard rules
 
@@ -200,12 +154,6 @@ publication is an open question.
   before each commit. Commit messages end with:
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 
-## Candidate methods
-
-`docs/candidates.md` lists methods that are neither decided nor scheduled, and
-proposed changes to the specs. Read it at the start of each milestone and
-update it when one is adopted or rejected.
-
 ## Status files
 
 Each milestone writes `docs/status/D<n>.md` (or `S<n>.md`):
@@ -216,10 +164,11 @@ Machine: <name>   Date: <YYYY-MM-DD>
 ## Built
 ## Gate results
 check | pass/fail | command that produced it
-## Corrections to the spec
-## Open questions for Evan
+## Limits
 ## Requests for other repos
 ```
+
+Corrections to the specs and open questions for Evan go into the planning folder.
 
 Run files go in `runs/<machine>/<YYYY-MM-DD>-<name>.json`. Never edit a
 run file after it is committed.
@@ -334,58 +283,3 @@ hushwatch-engine series CONFIG [TEXT]                 # off unless [series] enab
 ```
 
 (Add milestone-specific commands here as they appear.)
-
-## Machines
-
-| Machine | Use | Limits |
-| --- | --- | --- |
-| Ryzen 7 5700X desktop, Windows 11, Docker Desktop (WSL2), rustc 1.99.1 | Development; D0 and D2; offline pcap replay through Zeek/Suricata containers | Off 9:30pm to 9am; Docker cannot capture from the physical NIC; Windows cannot isolate a core, so tail-latency figures are provisional |
-| Dev VM on the R440 (Ubuntu 24.04, Proxmox) | Main development machine from 2026-12-06; D1 onward; Linux measurements | Setup steps in `docs/lab-setup.md`; sibling repos cloned next to hushwatch |
-| Sensor VM and OPNsense VM on the R440 | Mirror-port sensing (D1); lab firewall and isolated lab VLAN for replays and `tw-respond` (D4) | `docs/lab-setup.md` |
-| Evan's Ubuntu dev server | Spare Linux host | Available on request |
-| Raspberry Pi 5 16 GB + NVMe | `pi` profile target; the first target | Not yet in hand (TBD). One Gigabit port; the single PCIe lane carries the NVMe, so the mirror port needs a USB 3.0 Gigabit adapter. No Proxmox, no VMs: containers on the host OS. OPNsense has no official ARM64 build, so the firewall is never on the Pi |
-| Dell PowerEdge R440 (2x Xeon Silver 4214) under Proxmox | `1u` profile target; hushwatch runs as Proxmox VMs or containers | 64 GB RAM, up to 96 GB provisionable through Proxmox; 1.5 TB NVMe plus about 2 TB more on the host (Evan, 2026-12-06) |
-
-## Milestones in this repo
-
-Main spec D0 to D10, with the signal milestones S1 to S6 between D6 and
-D7 and S7 after D10. The learned models, L1 to L3 (`docs/SPEC-learned.md`),
-come after S4 and before D7. Changes from the spec:
-
-- **D0** adds: a reuse map against `rulelanes` and `flowlanes`; a
-  per-profile resource budget (`pi`, `mini`, `1u`); the UniFi Network API
-  and CrowdSec survey for `tw-respond` (documentation only). The capture
-  proxy runs in front of a **separate lab** Wazuh indexer, not the live
-  one.
-- **D1** (off-the-shelf baseline) needs a Linux host with a mirror port;
-  it is done on the Ubuntu server, not here. D2 does not wait for it:
-  D2's gate uses generated pcaps replayed offline through Zeek and
-  Suricata containers, plus generated Wazuh events for the same flows.
-- **Order changed for the `pi` profile (Evan, 2026-12-06):** D3, then
-  **D9 (`hushwatch-index`)**, then D4 onward. D9's gate gains: runs within
-  the `pi` budget on ARM64, with RAM measured on a Pi 5 once one is in
-  hand. D10 (console) is the `pi` profile's screen in place of the Wazuh
-  dashboard.
-- **D1** gains a `pi` run: the reduced `pi` service set on a Pi 5 with a
-  USB 3.0 Gigabit adapter on the mirror port, RAM and packet loss
-  measured.
-- **D4** develops against the lab OPNsense VM and CrowdSec, in dry-run
-  first; the UniFi adapter covers firewall groups on the production
-  gateway.
-
-## Open decisions (TBD)
-
-- ~~GitHub owner and remote~~: decided 2026-12-06: `kovirlabs/hushwatch`, public.
-- Crate prefix: keep `tw-*` or rename to `hw-*` before publication.
-- UniFi legacy (undocumented) API for client block and VLAN move.
-- ~~Number of spare NICs on the R440~~: decided 2026-12-06: embedded
-  Broadcom BCM5720, 2 x 1 GbE. Port 1: Proxmox management plus a
-  VLAN-aware bridge (production VLAN for OPNsense WAN, lab VLAN for its
-  LAN). Port 2: the mirror port, on a bridge with no IP for the sensor VM.
-  A PCIe NIC (e.g. Intel i350) is optional later, for passthrough or more
-  ports.
-- Whether the always-on host for burn-in is the Ubuntu server or a Pi.
-- ~~R440 RAM and storage~~: decided 2026-12-06: 64 GB (up to 96 GB via Proxmox), 1.5 TB NVMe + about 2 TB on the host.
-- Never-touch list and automatic tier-2 list contents.
-- Triage LLM: local (Ryzen, Mac) or cloud API.
-- Which identity logs exist beyond UniFi (Microsoft 365, Google, VPN).
