@@ -87,9 +87,11 @@ fn alert(t: i64, user: &str, mut data: Value) -> (&'static str, Event) {
 }
 
 /// Where an address can stand in an alert.
-fn places(a: &Value) -> [Value; 4] {
+fn places(a: &Value) -> [Value; 6] {
     [
         json!({"srcip": a}),
+        json!({"src": a}),
+        json!({"unifi_src_client_ip": a}),
         json!({"unifi_client_ip": a}),
         json!({"win": {"eventdata": {"ipAddress": a}}}),
         json!({"win": {"eventdata": {"sourceIp": a}}}),
@@ -247,12 +249,12 @@ fn an_address_that_cannot_be_read_may_be_a_guests() {
         "::1%",
         "- 10.50.0.7",
     ] {
-        assert_eq!(named(&guests, &json!(a)), [false; 4], "{a}");
+        assert_eq!(named(&guests, &json!(a)), [false; 6], "{a}");
         // Without guests there is nobody to leave out.
-        assert_eq!(named(&site(&[], &[]), &json!(a)), [true; 4], "{a}");
+        assert_eq!(named(&site(&[], &[]), &json!(a)), [true; 6], "{a}");
     }
     for a in [json!(170_000_007), json!(["10.50.0.7"]), json!({"ip": "x"})] {
-        assert_eq!(named(&guests, &a), [false; 4], "{a}");
+        assert_eq!(named(&guests, &a), [false; 6], "{a}");
     }
     // These say that there is no address, or that it is the machine itself.
     for a in [
@@ -268,12 +270,51 @@ fn an_address_that_cannot_be_read_may_be_a_guests() {
         "127.0.0.1",
         "::1%1",
     ] {
-        assert_eq!(named(&guests, &json!(a)), [true; 4], "{a:?}");
+        assert_eq!(named(&guests, &json!(a)), [true; 6], "{a:?}");
     }
-    assert_eq!(named(&guests, &Value::Null), [true; 4]);
+    assert_eq!(named(&guests, &Value::Null), [true; 6]);
     // One that can be read, in a network that is no guest's.
     for a in ["10.0.0.2", " 10.0.0.2 ", "2001:db8:1::2%eth0"] {
-        assert_eq!(named(&guests, &json!(a)), [true; 4], "{a}");
+        assert_eq!(named(&guests, &json!(a)), [true; 6], "{a}");
+    }
+}
+
+/// A field that nobody listed can be the one that tells where it came from.
+#[test]
+fn a_guests_address_in_any_field_counts_when_no_other_tells() {
+    let guests = site(&["10.50.0.0/24", "2001:db8:50::/48"], &[]);
+    let named = |data: &Value| {
+        let mut s = Store::new(Settings::default(), guests.clone());
+        let (source, e) = alert(START, "guestname", data.clone());
+        s.see(("a", 1), source, &e, START, Instant::now());
+        let d = s.dump().to_string();
+        assert!(d.contains("agent server"), "{data}");
+        d.contains("guestname")
+    };
+    for data in [
+        json!({"src_ip": "10.50.0.7"}),
+        json!({"src_ip": "10.50.0.7:5000"}),
+        json!({"src_ip": "[2001:db8:50::7]:5000"}),
+        json!({"src_ip": "::ffff:10.50.0.7"}),
+        json!({"cloud": {"calls": [{"from": "2001:db8:50::7%3"}]}}),
+        json!({"text": "accepted for guestname from 10.50.0.7, port 22"}),
+        json!({"text": "from=10.50.0.7."}),
+        json!({"text": "IP:10.50.0.7"}),
+        json!({"src_ip": "::ffff:a32:7"}),
+        json!({"src_ip": "2001:db8:50:0:0:0:0:7:5000"}),
+        json!({"srcip": "-", "src_ip": "10.50.0.7"}),
+        json!({"win": {"eventdata": {"ipAddress": "::1", "clientAddress": "10.50.0.7"}}}),
+    ] {
+        assert!(!named(&data), "{data}");
+    }
+    for data in [
+        json!({}),
+        json!({"text": "10:50:07 std::x 1.2.3 02:00:5e:00:00:01 10.50.0.700", "n": 7}),
+        json!({"src_ip": "10.0.0.2"}),
+        // Somebody at home did something to a guest.
+        json!({"srcip": "10.0.0.2", "dstip": "10.50.0.7"}),
+    ] {
+        assert!(named(&data), "{data}");
     }
 }
 
@@ -303,9 +344,14 @@ fn no_way_to_write_a_guests_address_gets_an_account_in() {
             };
         }
         // Another field may name a good one.
-        let mut data = places(&json!(a))[r.range(0, 3) as usize].clone();
+        let mut data = places(&json!(a))[r.range(0, 5) as usize].clone();
         if data.get("srcip").is_none() && r.range(0, 1) == 0 {
             data["srcip"] = json!(*r.pick(&[&"10.0.0.2", &"-", &"LOCAL"]));
+        }
+        // Or it stands where nobody looks for one, but can be read.
+        if r.range(0, 3) == 0 {
+            let field = *r.pick(&[&"src_ip", &"ClientIP", &"text"]);
+            data = json!({"more": [{field: format!("from {} to", a.trim())}]});
         }
         let (source, e) = alert(START, "guestname", data);
         s.see(("a", n), source, &e, START, Instant::now());

@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
-use tw_event::{Event, Flow, Source, clean, proto};
+use tw_event::{Event, Flow, Source, came_from, clean, proto};
 use tw_key::EntityId;
 use tw_window::{Limits, Lost};
 use window::{Hit, Window};
@@ -185,10 +185,15 @@ fn source_of(e: &Event) -> Option<IpAddr> {
     if let Some(f) = &e.flow {
         return Some(folded(f.src_ip));
     }
-    ["data.srcip", "data.win.eventdata.ipAddress", "src_host"]
-        .iter()
-        .find_map(|p| text(&e.raw, p)?.parse().ok())
-        .map(folded)
+    let data = &e.raw["data"];
+    [
+        (data, came_from::CONNECTION[0]),
+        (data, came_from::WINDOWS_SIGN_IN),
+        (&e.raw, "src_host"),
+    ]
+    .iter()
+    .find_map(|(v, p)| text(v, p)?.parse().ok())
+    .map(folded)
 }
 
 /// Who did what an event tells of, and in brackets what else helps to find the

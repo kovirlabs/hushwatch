@@ -7,7 +7,7 @@ use crate::{Settings, Site};
 use ipnet::IpNet;
 use serde_json::Value;
 use std::net::IpAddr;
-use tw_event::{Event, FingerprintKind, Source, proto};
+use tw_event::{Event, FingerprintKind, Source, came_from, proto};
 
 pub(crate) struct Fact {
     pub key: Key,
@@ -102,19 +102,33 @@ fn address(v: &Value) -> Result<Option<IpAddr>, Unreadable> {
     a.map(|a| Some(a.to_canonical())).map_err(|_| Unreadable)
 }
 
+/// Whether an address for which `is` holds stands anywhere in this, also in the
+/// middle of a text or with a port behind it.
+fn mentions(v: &Value, is: &dyn Fn(IpAddr) -> bool) -> bool {
+    let read = |t: &str| t.parse().is_ok_and(|a: IpAddr| is(a.to_canonical()));
+    // A colon can be part of the address, or stand before or behind it.
+    let word = |t: &str| {
+        let t = t.trim_end_matches('.');
+        let mut starts = t.match_indices(':').map(|(i, _)| &t[..i]);
+        read(t) || starts.any(read) || t.split(':').any(read)
+    };
+    match v {
+        Value::String(t) => t
+            .split(|c: char| !c.is_ascii_hexdigit() && c != '.' && c != ':')
+            .any(word),
+        Value::Array(all) => all.iter().any(|v| mentions(v, is)),
+        Value::Object(all) => all.values().any(|v| mentions(v, is)),
+        _ => false,
+    }
+}
+
 /// The addresses from which an alert says that somebody came.
 fn from(e: &Event) -> Result<Vec<IpAddr>, Unreadable> {
     let d = &e.raw["data"];
-    let w = &d["win"]["eventdata"];
-    let text = [
-        &d["srcip"],
-        &d["unifi_client_ip"],
-        &w["ipAddress"],
-        &w["sourceIp"],
-    ];
     let mut all = vec![];
-    for v in text {
-        all.extend(address(v)?);
+    for path in came_from::all() {
+        let v = path.split('.').try_fold(d, |v, k| v.get(k));
+        all.extend(address(v.unwrap_or(&Value::Null))?);
     }
     let known = [
         e.flow.map(|f| f.src_ip),
@@ -143,6 +157,10 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
         }
         // Who cannot be placed is treated like a guest.
         let guest = match from(e) {
+            // If no field that is known tells from where, any other may.
+            Ok(all) if follow.any() && !all.iter().any(|a| single(*a)) => {
+                mentions(&e.raw["data"], &|a| !follow.other(a, vlan))
+            }
             Ok(all) => all.iter().any(|a| !follow.other(*a, vlan)),
             Err(Unreadable) => follow.any(),
         };
