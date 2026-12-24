@@ -10,7 +10,7 @@ Needs the images hushwatch-r1-e2e/{sensor-feed,feed,engine}:
     docker build -f deploy/Dockerfile --target $t -t hushwatch-r1-e2e/$t .; done
 HW_CPUSET limits the processors, as in deploy/env.example.
 """
-import json, os, subprocess, sys, tempfile, time
+import json, os, signal, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORK = tempfile.mkdtemp(prefix="sensor-feed-")
@@ -205,6 +205,8 @@ def main():
     check("the feed cannot see the index", r.returncode != 0)
 
 
+# So that it also cleans up when it is told to stop.
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 try:
     main()
 finally:
