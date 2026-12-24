@@ -89,6 +89,11 @@ pub struct Config {
     /// before new events arrive. Should be at least the longest window.
     #[serde(default = "replay")]
     pub replay_secs: u64,
+    /// Files of alerts that were not read while the engine was stopped, or
+    /// behind, are read later if they are at most this many days older than the
+    /// current one. 0 reads none, and only counts them.
+    #[serde(default = "catch_up")]
+    pub catch_up_days: u32,
     /// After a start, wait this long before calling a source silent, so that
     /// what has piled up can be read first.
     #[serde(default = "grace")]
@@ -109,6 +114,10 @@ pub struct Config {
 
 fn replay() -> u64 {
     900
+}
+
+fn catch_up() -> u32 {
+    crate::tail::CATCH_UP
 }
 
 fn grace() -> u64 {

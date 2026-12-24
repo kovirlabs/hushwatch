@@ -84,6 +84,9 @@ pub struct Detection {
     pub observed: usize,
     pub threshold: usize,
     pub window_secs: i64,
+    /// What else says how much is behind it, each the more the worse. A later
+    /// version of the same detection may have less after a restart.
+    pub weight: Vec<u64>,
     /// The things counted, as many as `evidence_max`.
     pub values: Vec<String>,
     /// Original events, one per value, as many as were kept. Of a very large
@@ -691,6 +694,7 @@ impl Rules {
             observed: f.observed,
             threshold: f.threshold,
             window_secs: f.window_secs,
+            weight: vec![],
             values: f.values,
             evidence: f.evidence,
         })

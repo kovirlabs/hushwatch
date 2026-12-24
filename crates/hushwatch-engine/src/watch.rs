@@ -38,7 +38,7 @@ impl News {
     pub fn is_new(&mut self, p: Place) -> bool {
         match self.until {
             None => true,
-            Some(u) if p.file == u.file && p.offset > u.offset => {
+            Some(u) if p.is_after(&u) => {
                 self.until = None;
                 true
             }
@@ -281,6 +281,7 @@ fn report(
         observed: usize::try_from(secs).unwrap_or(0),
         threshold: s.limit.map_or(0, |l| l.as_secs() as usize),
         window_secs: 0,
+        weight: vec![],
         values: vec![],
         evidence: vec![],
     }
@@ -390,8 +391,7 @@ mod tests {
                 let place = Place {
                     file: 1,
                     offset: u64::from(secs),
-                    line: 0,
-                    head: 0,
+                    ..Place::default()
                 };
                 (
                     *i,
@@ -509,8 +509,7 @@ mod tests {
         let p = |file, offset| Place {
             file,
             offset,
-            line: 0,
-            head: 0,
+            ..Place::default()
         };
         let mut n = News::new(Some(p(2, 50)));
         // From an older file, up to the last one heard, and on.
@@ -529,6 +528,20 @@ mod tests {
         n.round(0);
         assert!(n.is_new(p(7, 2)));
         assert!(News::new(None).is_new(p(1, 1)));
+        // Of files for each day it is known which is the later one, also when it
+        // has been compressed since and is another file.
+        let q = |day, file, offset| Place {
+            day,
+            ..p(file, offset)
+        };
+        for (at, new) in [
+            (q(4, 9, 99), false),
+            (q(5, 8, 50), false),
+            (q(5, 8, 51), true),
+            (q(6, 1, 1), true),
+        ] {
+            assert_eq!(News::new(Some(q(5, 2, 50))).is_new(at), new);
+        }
     }
 
     #[test]

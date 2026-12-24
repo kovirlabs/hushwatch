@@ -441,18 +441,27 @@ fn a_crash_at_any_moment_neither_loses_nor_repeats_a_report() {
 
 #[test]
 fn an_index_that_is_away_loses_no_report_and_fills_no_memory() {
-    let mut s = Sim::learned(small(), &["192.0.2.1"]);
+    let set = Settings {
+        per_source: 300,
+        ..small()
+    };
+    let mut s = Sim::learned(set, &["192.0.2.1"]);
     // Nothing is collected for five hours.
     for i in 0..10 {
         s.say("192.0.2.1", &words(i));
         s.wait(30 * MINUTE);
     }
     s.store();
-    assert_eq!(s.found(), [("new_message", A, 10)]);
-    s.say("192.0.2.1", &words(10));
-    s.wait(2 * MINUTE);
+    // As many as if it had been there: one for each hour.
+    assert_eq!(s.found(), [("new_message", A, 2); 5]);
+    // Nor for five days: then the last one takes in the rest.
+    for i in 10..250 {
+        s.say("192.0.2.1", &words(i));
+        s.wait(30 * MINUTE);
+    }
     s.store();
-    assert_eq!(s.found(), [("new_message", A, 10), ("new_message", A, 1)]);
+    let all: Vec<usize> = s.found().iter().map(|f| f.2).collect();
+    assert_eq!((all.len(), all.iter().sum::<usize>()), (5 + 25, 250));
 }
 
 #[test]
@@ -600,5 +609,41 @@ fn a_line_read_again_after_a_restart_is_still_new() {
         assert_eq!(told(&mut s), [None, Some(Odd::New), None]);
         s.store();
         assert_eq!(s.found(), [("new_message", A, 1)]);
+    }
+}
+
+#[test]
+fn a_report_covers_its_hour_however_much_is_read_at_once() {
+    // Days of alerts are read in a moment when the engine was away. After a
+    // crash more or less of them is read before the reports are collected, and
+    // that must not make other reports of the same messages.
+    let dir = tempfile::tempdir().unwrap();
+    let set = Settings {
+        learning_days: 0,
+        ..Settings::default()
+    };
+    let start = Instant::now();
+    let hours = 2 * HOUR as i64 * SECOND;
+    let told = |at_once: u64| {
+        let mut c = Catalogue::open(dir.path(), set.clone(), 1, start).unwrap();
+        let mut all = BTreeMap::new();
+        for i in 1..=20 {
+            let v = json!({"agent": {"id": "000"}, "location": "a", "full_log": words(i)});
+            let ts = WALL - (20 - i as i64) * hours;
+            let f = alert::read(&v).unwrap();
+            c.add(("in", i), &f, &v, Some(ts), WALL, start);
+            if i % at_once == 0 {
+                // Never written: as after a crash.
+                for d in c.collect(start, false).reports {
+                    all.insert(index::id(&d), d.values);
+                }
+            }
+        }
+        all
+    };
+    let one = told(1);
+    assert_eq!(one.len(), 20);
+    for n in [2, 5, 20] {
+        assert_eq!(told(n), one, "{n}");
     }
 }

@@ -238,6 +238,9 @@ impl Odd {
     }
 }
 
+/// Reports of a source whose time is over, kept until they are handed over.
+const CLOSED: usize = 24;
+
 /// Lines of a source remembered as new or rare.
 const ODD: usize = 200;
 
@@ -301,6 +304,10 @@ struct Kept {
     #[serde(default)]
     odd: VecDeque<(String, u64, Odd)>,
     reports: BTreeMap<Kind, Report>,
+    /// Those before them that were not handed over yet. Never in a file, since
+    /// all are handed over before one is written.
+    #[serde(skip)]
+    closed: Vec<(Kind, Report)>,
     templates: HashMap<u64, Entry>,
 }
 
@@ -394,11 +401,16 @@ impl Kept {
     }
 
     fn report(&mut self, kind: Kind, t: i64, most: usize, example: String, raw: &Value) {
-        // One that was not handed over yet goes on, so there is never more than
-        // one to keep, however long the index is away.
-        let goes_on = |r: &Report| t < r.start.saturating_add(kind.covers()) || r.sent < r.count;
+        // Only the times in the alerts say which report a message is in, so that
+        // it is the same one when they are read again, faster or slower. If
+        // there are too many to keep, because the index is away, one goes on.
+        let full = self.closed.len() >= CLOSED;
+        let goes_on =
+            |r: &Report| t < r.start.saturating_add(kind.covers()) || (full && r.sent < r.count);
         if !self.reports.get(&kind).is_some_and(goes_on) {
-            self.reports.insert(kind, Report::new(t));
+            let old = self.reports.insert(kind, Report::new(t));
+            let old = old.filter(|r| r.sent < r.count);
+            self.closed.extend(old.map(|r| (kind, r)));
         }
         let Some(r) = self.reports.get_mut(&kind) else {
             return;
@@ -493,6 +505,7 @@ impl Kept {
             observed: usize::try_from(n).unwrap_or(usize::MAX),
             threshold,
             window_secs: kind.covers() / SECOND,
+            weight: vec![],
             values: r.examples.clone(),
             evidence: r.evidence.iter().map(|e| tw_rules::shown(e)).collect(),
         }
@@ -550,6 +563,9 @@ impl Slot {
 
     fn collect(&mut self, set: &Settings, now: Instant, all: bool, out: &mut Vec<Detection>) {
         let label = &self.label;
+        let closed = std::mem::take(&mut self.kept.closed);
+        let of = |(kind, r): &(Kind, Report)| self.kept.detection(*kind, r, label, set);
+        out.extend(closed.iter().map(of));
         let mut due = Vec::new();
         for (kind, r) in &mut self.kept.reports {
             let wait = r
@@ -564,7 +580,7 @@ impl Slot {
             let r = &self.kept.reports[kind];
             out.push(self.kept.detection(*kind, r, label, set));
         }
-        if !due.is_empty() {
+        if !due.is_empty() || !closed.is_empty() {
             self.touch(now);
         }
     }
@@ -749,7 +765,7 @@ impl Catalogue {
             k.watched_last + self.set.patience(around)
         };
         // One with a report that is not stored yet has to stay.
-        let told = |k: &Kept| k.reports.values().all(|r| r.sent == r.count);
+        let told = |k: &Kept| k.closed.is_empty() && k.reports.values().all(|r| r.sent == r.count);
         let gone = self
             .slots
             .iter()

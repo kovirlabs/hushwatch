@@ -298,6 +298,12 @@ cargo test -p tw-rules --test signatures              # every match in every ord
 cargo run --release -p tw-rules --example signatures -- MACHINE   # cost of a hit
 ```
 
+Restarts of the engine:
+
+```
+cargo test -p hushwatch-engine --test restart         # the real program: missed days, kill -9, weaker reports
+```
+
 (Add milestone-specific commands here as they appear.)
 
 ## Machines

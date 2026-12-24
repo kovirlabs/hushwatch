@@ -92,10 +92,17 @@ fn unread(line: &str) -> Option<Event> {
 }
 
 /// Returns whether the message is new or rare.
-fn learn(c: &mut Catalogue, rules: &Rules, input: &str, p: &Parsed, now: Instant) -> Option<Odd> {
+fn learn(
+    c: &mut Catalogue,
+    rules: &Rules,
+    input: &str,
+    p: &Parsed,
+    wall: i64,
+    now: Instant,
+) -> Option<Odd> {
     let m = p.message.as_ref()?;
     if let Some(start) = &m.broken {
-        c.unreadable((input, p.place.line), start, now_micros(), now);
+        c.unreadable((input, p.place.line), start, wall, now);
         return None;
     }
     let e = p.event.as_deref().or(m.unread.as_ref())?;
@@ -108,7 +115,7 @@ fn learn(c: &mut Catalogue, rules: &Rules, input: &str, p: &Parsed, now: Instant
         return None;
     };
     let line = (input, p.place.line);
-    c.add(line, f, &e.raw, e.ts_micros, now_micros(), now)
+    c.add(line, f, &e.raw, e.ts_micros, wall, now)
 }
 
 enum Out {
@@ -135,11 +142,14 @@ struct Shared {
     behind: Mutex<BTreeMap<String, u64>>,
     truncated: AtomicU64,
     lost_places: AtomicU64,
+    files_not_read: AtomicU64,
     read_errors: AtomicU64,
     stored: AtomicU64,
     /// Taken from `waiting` and not stored yet.
     held: AtomicU64,
     without_evidence: AtomicU64,
+    already: AtomicU64,
+    not_compared: AtomicU64,
     set_aside: AtomicU64,
     failed_writes: AtomicU64,
     /// New lines per input, since `deliver` last looked.
@@ -232,13 +242,15 @@ impl Engine {
             let learned = shared.catalogue.as_ref();
             let learned = learned.map_or(0, |c| lock(c).last_line(&name));
             let recorded = shared.devices.as_ref().map_or(0, |d| d.last_line(&name));
-            let t = Tail::new(i.path.clone(), places.get(&name).copied())
+            // Only Wazuh has a file for each day. The others are one that grows.
+            let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
+            let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
                 .max_line(i.max_line_bytes.unwrap_or(MAX_LINE))
                 .number_after(learned.max(recorded));
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
                 eprintln!(
-                    "hushwatch-engine: {name} was replaced while the engine was stopped; lines may be missing"
+                    "hushwatch-engine: {name} was replaced while the engine was stopped, and the rest of the file it was in is gone; lines may be missing"
                 );
             }
             let news = News::new(heard.place(&name).filter(|_| !t.lost_place));
@@ -271,7 +283,7 @@ impl Engine {
             while !s.stop.load(Relaxed) {
                 let mut n = 0;
                 *lock(&s.round) = Some(Instant::now());
-                for (input, (_, _, tail, news)) in inputs.iter_mut().enumerate() {
+                for (input, (name, _, tail, news)) in inputs.iter_mut().enumerate() {
                     let mut new = None;
                     let r = tail.read(|text, place| {
                         if news.is_new(place) {
@@ -287,8 +299,12 @@ impl Engine {
                         };
                         lock(&s.heard).insert(input, h);
                     }
+                    for note in tail.notes.drain(..) {
+                        eprintln!("hushwatch-engine: {name}: {note}");
+                    }
                     match r {
                         Ok(k) => {
+                            let k = k.max(usize::from(tail.busy()));
                             news.round(k);
                             n += k;
                         }
@@ -306,6 +322,8 @@ impl Engine {
                     *lock(&s.behind) = b;
                     s.truncated
                         .store(inputs.iter().map(|i| i.2.truncated).sum(), Relaxed);
+                    s.files_not_read
+                        .store(inputs.iter().map(|i| i.2.not_read).sum(), Relaxed);
                 }
                 if n > 0 {
                     idler.worked(ctx)
@@ -372,6 +390,7 @@ impl Engine {
                 let now = now_micros();
                 let began = Instant::now();
                 let got = event_rx.recv_with(256, |mut p| {
+                    let now = p.place.now(now);
                     // The rules have not seen it yet, and a canary is worth more
                     // than the right time.
                     let unread = p.message.as_mut().and_then(|m| m.unread.as_mut());
@@ -380,10 +399,9 @@ impl Engine {
                         let found = rules.see(e, now).into_iter();
                         out_tx.send_all(found.map(|d| Out::Found(Box::new(Doc::new(&d)))));
                     }
-                    let odd = s
-                        .catalogue
-                        .as_ref()
-                        .and_then(|c| learn(&mut lock(c), &rules, &s.names[p.input], &p, began));
+                    let odd = s.catalogue.as_ref().and_then(|c| {
+                        learn(&mut lock(c), &rules, &s.names[p.input], &p, now, began)
+                    });
                     if let (Some(d), Some(e)) = (&s.devices, &p.event) {
                         d.see((&s.names[p.input], p.place.line), e, now, began);
                     }
@@ -496,11 +514,14 @@ impl Shared {
             "detections_stored": self.stored.load(Relaxed),
             "detections_waiting": lock(&self.waiting).found.len() as u64 + self.held.load(Relaxed),
             "detections_without_evidence": self.without_evidence.load(Relaxed),
+            "detections_already_stored": self.already.load(Relaxed),
+            "detections_not_compared": self.not_compared.load(Relaxed),
             "detections_set_aside": self.set_aside.load(Relaxed),
             "failed_writes": self.failed_writes.load(Relaxed),
             "read_errors": self.read_errors.load(Relaxed),
             "inputs_truncated": self.truncated.load(Relaxed),
             "places_lost": self.lost_places.load(Relaxed),
+            "files_not_read": self.files_not_read.load(Relaxed),
         })
     }
 }
@@ -583,6 +604,13 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             s.held.store(batch.found.len() as u64, Relaxed);
             s.stored.fetch_add(out.stored, Relaxed);
             s.without_evidence.fetch_add(out.without_evidence, Relaxed);
+            s.already.fetch_add(out.already, Relaxed);
+            let odd = s.not_compared.fetch_add(out.not_compared, Relaxed);
+            if odd == 0 && out.not_compared > 0 {
+                eprintln!(
+                    "hushwatch-engine: the index does not say what it has; a stronger report may be replaced"
+                );
+            }
             for (d, why) in &out.refused {
                 set_aside(&cfg.state, d, why);
                 s.set_aside.fetch_add(1, Relaxed);
