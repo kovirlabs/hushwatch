@@ -18,8 +18,13 @@ const MARK = /\p{M}/u;
 
 let page = null; // what the server said last
 let shown = ''; // what is on the screen, to leave it alone if nothing is new
+let display = null; // the hardware address of the device on the screen
+let form = null; // what the form for changes is about: { mac, touched() }
 let turn = 0;
-let busy = false;
+let wanted = 0; // the turn of the load that the person waits for, or 0
+let due = false; // what that load still has to do on the screen
+let busy = false; // an order is running
+let keep = false; // the next change of the address is the page's own
 let lost = false; // the last load failed
 const room = {}; // how many entries of each list are shown
 let owner = null; // the owner's sign-in, only in memory and not for long
@@ -116,9 +121,12 @@ function title(d) {
   return [d.mac];
 }
 
+// The same with the hardware address, which no other device has.
+const called = (d) => [title(d), d.label || d.calls_itself || d.gateway_calls_it ? ` (${d.mac})` : ''];
+
 function link(mac) {
   const d = page.list.devices.find((x) => x.mac === mac);
-  return d ? el('a', { href: `#${mac}` }, title(d), d.label || d.calls_itself || d.gateway_calls_it ? ` (${mac})` : '') : mac;
+  return d ? el('a', { href: `#${mac}` }, called(d)) : mac;
 }
 
 function badges(d) {
@@ -243,7 +251,7 @@ function drawDevice(d) {
   const parts = [el('p', {}, el('a', { href: '#' }, 'All devices')),
     el('h2', { id: 'title', tabindex: -1 }, title(d)), el('p', {}, badges(d)),
     // The form is below lists that can be long.
-    el('p', {}, el('button', { type: 'button', id: 'to-form', click: () => $('name').focus() }, d.confirmed === null ? 'Name or confirm it' : 'Change it'))];
+    el('p', {}, el('button', { type: 'button', id: 'to-form', click: () => $('name')?.focus() }, d.confirmed === null ? 'Name or confirm it' : 'Change it'))];
   const facts = [['Hardware address', d.mac + (d.made_up ? ' (made up by the device)' : '')], ['First seen', time(d.first)], ['Last seen', time(d.last)],
     ['Confirmed', d.confirmed === null ? 'not yet' : time(d.confirmed)]];
   if (d.vlans.length) facts.push(['VLAN', d.vlans.map((v) => v.id).join(', ')]);
@@ -293,7 +301,11 @@ function as() {
   return signed() ? { credentials: 'omit', headers: { authorization: owner } } : { headers: {} };
 }
 
+// What the address names, which is ahead of the screen while a page loads.
+const asked = () => location.hash.slice(1);
+
 async function order(mac, what, body) {
+  if (mac !== display || mac !== asked()) throw new Error('this form was about another device than the one you asked for. Nothing was changed');
   const who = as();
   forget = Date.now() + 900e3;
   const r = await ask(`/${mac}/${what}`, {
@@ -315,6 +327,7 @@ function drawChange(d) {
   const may = about.may_change;
   const name = el('input', { id: 'name', maxlength: 64, autocomplete: 'off', spellcheck: 'false' });
   name.value = d.label || '';
+  name.defaultValue = name.value;
   const user = el('input', { id: 'owner', autocomplete: 'username', spellcheck: 'false', value: 'owner' });
   const pass = el('input', { id: 'password', type: 'password', autocomplete: 'current-password' });
   const sign = el('fieldset', { hidden: may || !!signed() }, el('legend', {}, 'Sign in to change something'),
@@ -331,27 +344,41 @@ function drawChange(d) {
       forget = Date.now() + 900e3;
     }
     busy = true;
-    for (const b of box.querySelectorAll('button')) b.disabled = true;
+    lock();
+    name.readOnly = true;
+    // The person may go on to another device before the answer comes.
+    const here = () => asked() === d.mac;
     tell('Waiting for the engine');
     try {
       await order(d.mac, what, body);
       pass.value = '';
       sign.hidden = true;
-      then();
+      name.defaultValue = name.value;
+      if (here()) {
+        then();
+      } else {
+        tell(`${d.mac}: ${what === 'delete' ? 'the device was deleted.' : 'saved.'}`);
+        load(false);
+      }
     } catch (e) {
       if (e.status === 401 || e.status === 403) { owner = null; sign.hidden = may; }
       tell('');
-      fail(e.status === 401 ? 'That user or password is not right. Nothing was changed.' : `Not done: ${e.message}`);
+      const why = e.status === 401 ? 'That user or password is not right. Nothing was changed.' : `Not done: ${e.message}`;
+      fail(here() ? why : `${d.mac}: ${why}`);
     } finally {
       busy = false;
-      for (const b of box.querySelectorAll('button')) b.disabled = false;
+      name.readOnly = false;
+      lock();
     }
   };
+  // Also the form of another device, if that is what is there now.
+  const lock = () => { for (const b of box.querySelectorAll('button')) b.disabled = busy; };
   const kept = page.alerts_kept_days ? `for ${count(page.alerts_kept_days, 'day', 'days')}` : 'until the disk space set for it is used up';
   const sure = el('div', { class: 'sure', hidden: true, role: 'group', 'aria-label': 'Delete this device' },
-    el('p', {}, 'Everything in the record about this device goes: its names, addresses and destinations, and its place among the destinations of others. If it is still on the network, it comes back as a new one.'),
+    el('p', {}, 'Delete ', called(d), '?'),
+    el('p', {}, 'Everything in the record about it goes: its names, addresses and destinations, and its place among the destinations of others. If it is still on the network, it comes back as a new one.'),
     el('p', {}, `Not deleted: alerts and detections that name it, which are kept ${kept}, the logs of the manager and the sensor, and, if the engine is set to count behaviour over time, the counts for its addresses. That a device was deleted stays noted, with your name and without its address.`),
-    el('button', { type: 'button', id: 'delete', class: 'danger', click: () => run('delete', {}, () => { location.hash = ''; tell('The device was deleted.'); }) }, 'Delete it'), ' ',
+    el('button', { type: 'button', id: 'delete', class: 'danger', click: () => run('delete', {}, () => { keep = true; location.hash = ''; tell('The device was deleted.'); }) }, 'Delete it'), ' ',
     el('button', { type: 'button', id: 'keep', click: () => { sure.hidden = true; ask1.focus(); } }, 'Keep it'));
   const ask1 = el('button', { type: 'button', id: 'ask', click: () => { sure.hidden = false; $('keep').focus(); } }, 'Delete\u2026');
   box.replaceChildren(el('h2', {}, d.confirmed === null ? 'What is it?' : 'Change'),
@@ -361,25 +388,50 @@ function drawChange(d) {
     } }, sign, el('p', {}, el('label', {}, 'Name ', name), ' ', el('button', { type: 'submit' }, d.confirmed === null ? 'Confirm' : 'Save')),
     el('p', { class: 'soft' }, 'Such as "Printer in the hall". Confirming means that you know this device. It may be left without a name.')),
     ask1, sure);
+  lock();
+  form = { mac: d.mac, touched: () => !sure.hidden || pass.value !== '' || user.value !== user.defaultValue || name.value !== name.defaultValue };
 }
 
-// Loads what the address names. If the person did not ask for it, what he is
-// doing is left alone.
-async function load(asked) {
+function dropForm() {
+  form = null;
+  $('change').replaceChildren();
+}
+
+// Keeps what the person is doing in it, but never for another device.
+function renewForm(d, how) {
+  if (form?.mac === d.mac && (form.touched() || (!how && $('change').contains(document.activeElement)))) return false;
+  drawChange(d);
+  return true;
+}
+
+// Loads what the address names. `how` is false for the timer, 'moved' after the
+// person went somewhere, and true if the same is to be shown anew. The timer
+// waits for what the person asked for, and never takes its place.
+async function load(how) {
+  if (!how && wanted) return;
   const mine = ++turn;
-  const mac = location.hash.slice(1);
+  if (how) {
+    wanted = mine;
+    if (due !== 'moved') due = how;
+  }
+  const mac = asked();
   const one = MAC.test(mac);
+  // A request that never ends would stop the timer for good.
+  const options = { signal: AbortSignal.timeout(30000) };
   try {
-    const p = await ask('');
-    const d = one && p.list ? await ask(`/${mac}`).catch((e) => { if (e.status === 404) return null; throw e; }) : null;
-    if (mine !== turn) return;
+    const p = await ask('', options);
+    const d = one && p.list ? await ask(`/${mac}`, options).catch((e) => { if (e.status === 404) return null; throw e; }) : null;
+    if (mine !== turn || mac !== asked()) return;
     page = p;
-    if (lost || asked === 'moved') fail('');
+    if (lost) fail('');
     lost = false;
     drawState();
+    const todo = due;
+    due = false;
     const what = JSON.stringify([mac, p.list, d, p.about.may_change, $('text').value]);
     if (what === shown) return;
     shown = what;
+    display = d ? d.mac : null;
     const at = document.activeElement?.getAttribute?.('href');
     if (!p.list) {
       $('view').replaceChildren();
@@ -390,23 +442,34 @@ async function load(asked) {
     } else {
       drawList();
     }
-    if (!d) $('change').replaceChildren();
-    else if (asked || !$('change').children.length) drawChange(d);
+    const fresh = d ? renewForm(d, todo) : true;
+    if (!d) dropForm();
     $('find').hidden = one;
     document.title = `${d ? plain(d.label || d.mac) : 'Devices'} - hushwatch`;
     // Whoever goes on by keyboard stays where he was.
     if (at && at !== '#') [...document.querySelectorAll('#view a')].find((a) => a.getAttribute('href') === at)?.focus();
-    if (asked && one) $('title')?.focus();
-    if (asked === 'moved') scrollTo(0, 0);
+    if (todo && one && fresh) $('title')?.focus();
+    if (todo === 'moved') scrollTo(0, 0);
   } catch (e) {
     if (mine !== turn) return;
     lost = true;
     fail(`The devices could not be loaded: ${plain(e.message)}`);
+  } finally {
+    if (wanted === mine) wanted = 0;
   }
 }
 
 $('find').addEventListener('submit', (e) => e.preventDefault());
-$('text').addEventListener('input', () => { if (page?.list && !MAC.test(location.hash.slice(1))) { drawList(); shown = ''; } });
-window.addEventListener('hashchange', () => { if (location.hash) tell(''); load('moved'); });
+$('text').addEventListener('input', () => { if (page?.list && !MAC.test(asked())) { drawList(); shown = ''; } });
+window.addEventListener('hashchange', () => {
+  // What is on the screen is not what was asked for any more.
+  dropForm();
+  display = null;
+  shown = '';
+  fail('');
+  if (!keep && !busy) tell('');
+  keep = false;
+  load('moved');
+});
 setInterval(() => { if (!document.hidden && !busy) load(false); }, 10000);
 load('moved');

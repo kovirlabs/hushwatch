@@ -75,12 +75,20 @@ const open = async (who, more = {}) => {
   const ctx = await browser.newContext({ httpCredentials: { username: who, password: pass(who) }, viewport: { width: 1200, height: 900 }, ...more });
   const p = await ctx.newPage();
   p.on('request', (r) => hosts.add(new URL(r.url()).origin));
-  p.on('console', (m) => words.push(m.text()));
+  p.on('console', (m) => { if (!shooting) words.push(m.text()); });
   p.on('pageerror', (e) => words.push(`error: ${e}`));
   p.on('dialog', (d) => { words.push('dialog'); d.dismiss(); });
   return p;
 };
-const shot = async (p, name) => { if (process.env.OUT) await p.screenshot({ path: `${process.env.OUT}/${name}.png`, fullPage: true }); };
+// Playwright adds a style of its own for it, which the policy refuses in WebKit.
+let shooting = false;
+const shot = async (p, name) => {
+  if (!process.env.OUT) return;
+  shooting = true;
+  await p.screenshot({ path: `${process.env.OUT}/${name}.png`, fullPage: true });
+  await wait(200);
+  shooting = false;
+};
 const ready = (p, text) => p.waitForFunction((t) => document.getElementById('view').textContent.includes(t), text, { timeout: 15000 });
 // The page of one device, not the one before it.
 const device = (p, m) => p.waitForFunction((x) => document.querySelector('#view dd')?.textContent.startsWith(x), m, { timeout: 15000 });
@@ -203,6 +211,92 @@ await wait(4000);
 check((await api('reader', `/${mac(16)}`))[0] === 200, 'another site cannot delete a device', tried.join());
 await away.close(); site.close();
 await victim.close();
+
+// The form belongs to the device that is shown, whatever comes late. Orders are
+// caught here, so that a wrong one can be seen and does no harm.
+{
+  const [A, B] = [mac(17), mac(101)];
+  const p = await open('owner', { viewport: { width: 700, height: 300 } });
+  const go = (m) => p.evaluate((x) => { location.hash = x; }, m);
+  const orders = [];
+  let state = 'waiting';
+  await p.route('**/_hushwatch/devices/*/{confirm,delete}', (r) => { orders.push(r.request().url().split('/').slice(-2).join(' ')); return r.fulfill({ status: 202, json: { order: 'x' } }); });
+  await p.route('**/_hushwatch/devices/order/x', (r) => r.fulfill({ json: { state, text: '' } }));
+  // Only the first answer about a device is held back, as a slow network would.
+  const hold = async (m) => {
+    let release; let first = true;
+    const gate = new Promise((f) => { release = f; });
+    const url = `**/_hushwatch/devices/${m}`;
+    await p.route(url, async (r) => { if (first) { first = false; await gate; } await r.continue().catch(() => {}); });
+    return async () => { release(); await wait(700); await p.unroute(url); };
+  };
+  const inForm = () => p.textContent('#change');
+  const soon = async (f, ms = 5000) => { for (let i = 0; i < ms / 100; i += 1) { if (await f().catch(() => false)) return true; await wait(100); } return false; };
+  const click = (id) => p.click(id, { timeout: 3000 }).then(() => true, () => false);
+
+  await p.goto(`${base}/_ui/devices#${A}`); await device(p, A);
+  await click('#ask');
+  const asks = await inForm();
+  check(asks.includes(A) && asks.includes('calls itself <img src=x onerror="window.hit=1">') && await clean(p), 'the question before deleting names the device and its address, as text');
+  await p.evaluate(() => scrollTo(0, 9999));
+  let release = await hold(B);
+  await go(B); await wait(300);
+  check(await inForm() === '', 'the form goes at once when another device is asked for', await inForm());
+  let calls = 0; const counted = () => { calls += 1; };
+  p.on('request', counted); await wait(11000); p.off('request', counted);
+  check(calls === 0, 'the timer waits while something is asked for', calls);
+  await release();
+  await device(p, B);
+  check(await p.evaluate(() => document.activeElement.id === 'title' && scrollY === 0), 'the timer does not take the place of what was asked for: reading begins at the top');
+  await click('#ask');
+  check((await inForm()).includes(B) && !(await inForm()).includes(A), 'after a slow answer the form is that of the device shown', await inForm());
+  state = 'failed';
+  await click('#delete'); await wait(1200);
+  check(orders.join() === `${B} delete`, 'and so is the order', orders.join());
+
+  // The address has changed, and the page has not heard of it yet.
+  orders.length = 0;
+  await go(A); await device(p, A); await soon(async () => (await p.locator('#ask').count()) === 1);
+  await click('#ask');
+  await p.evaluate((x) => { const b = document.getElementById('delete'); location.hash = x; b.click(); }, B);
+  await wait(500);
+  check(orders.length === 0, 'an order for a device that is no longer shown is refused', orders.join());
+
+  // There and back before the answer came.
+  await go(A); await device(p, A); await soon(async () => (await p.locator('#name').count()) === 1);
+  release = await hold(B);
+  await go(B); await wait(200); await go(A); await wait(500); await release();
+  check(await soon(async () => (await p.locator('#name').count()) === 1 && (await inForm()).includes(A)), 'going back before the answer came brings the form back');
+
+  // Going on while an order runs.
+  for (const [what, id] of [['confirm', '#naming button[type=submit]'], ['delete', '#delete']]) {
+    orders.length = 0; state = 'waiting';
+    await go(''); await wait(700); await go(A); await device(p, A); await soon(async () => (await p.locator('#name').count()) === 1);
+    if (what === 'delete') await click('#ask');
+    await click(id); await wait(700);
+    await go(B); await device(p, B); await soon(async () => (await p.locator('#name').count()) === 1);
+    await p.fill('#name', 'typed for B'); state = 'done'; await wait(2500);
+    const said = await p.textContent('#said');
+    check(await p.evaluate(() => location.hash) === `#${B}` && orders.join() === `${A} ${what}`, `${what}: the end of an order leaves the person where he went`, `${await p.evaluate(() => location.hash)} ${orders.join()}`);
+    check(said.includes(A), `${what}: and says which device it was about`, said);
+    check(await p.inputValue('#name', { timeout: 1000 }).catch(() => '') === 'typed for B', `${what}: and leaves alone what was typed there`);
+  }
+
+  // New data comes while he types or is being asked.
+  await go(''); await wait(700); await go(B); await device(p, B); await soon(async () => (await p.locator('#name').count()) === 1);
+  await p.fill('#name', 'half a na'); await click('#ask');
+  await p.evaluate(() => document.activeElement.blur());
+  const before = await p.textContent('#view');
+  await settled((await change(B, 'confirm', { name: 'by another' }))[1].order);
+  check(await soon(async () => (await p.textContent('#view')) !== before, 20000), 'news about the device is shown');
+  check(await p.inputValue('#name') === 'half a na' && await p.isVisible('#delete') && (await inForm()).includes(B), 'and a name half typed and an open question stay');
+  await click('#keep'); await p.fill('#name', ''); await p.evaluate(() => document.activeElement.blur());
+  await go(''); await wait(700); await go(B); await device(p, B);
+  await soon(async () => (await p.locator('#name').count()) === 1);
+  await settled((await change(B, 'confirm', { name: 'another again' }))[1].order);
+  check(await soon(async () => (await p.inputValue('#name')) === 'another again', 20000), 'a form nobody touched shows the new name');
+  await p.close();
+}
 
 // On a phone, and in the dark.
 const phone = await open('reader', { viewport: { width: 360, height: 740 }, colorScheme: 'dark', hasTouch: true });
