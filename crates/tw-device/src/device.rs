@@ -1,5 +1,6 @@
 //! What is kept of one device.
 
+use crate::news::{Fact, Known, News};
 use crate::{DAY, Settings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -127,6 +128,8 @@ pub struct Offer {
     pub port: u16,
     #[serde(flatten)]
     pub days: Days,
+    #[serde(default, skip_serializing_if = "Known::is_default")]
+    pub(crate) known: Known,
 }
 
 /// The other end of a contact.
@@ -173,6 +176,8 @@ pub struct Talk {
     pub to: To,
     #[serde(flatten)]
     pub days: Days,
+    #[serde(default, skip_serializing_if = "Known::is_default")]
+    pub(crate) known: Known,
 }
 
 /// A device was seen with addresses that cannot be its own.
@@ -208,6 +213,12 @@ pub struct Device {
     pub talks: Vec<Talk>,
     /// Services, destinations and addresses that found no room.
     pub not_kept: u64,
+    /// The owner says that it does one thing only, as a camera does.
+    #[serde(default)]
+    pub single: bool,
+    /// What has to be told about it.
+    #[serde(default, skip_serializing_if = "News::is_default")]
+    pub(crate) news: News,
     /// The engine's own clock when this was written.
     pub(crate) watched: i64,
     /// The last line counted of each input.
@@ -270,6 +281,8 @@ impl Device {
             services: vec![],
             talks: vec![],
             not_kept: 0,
+            single: false,
+            news: News::default(),
             watched,
             lines: BTreeMap::new(),
         }
@@ -423,38 +436,75 @@ impl Device {
         trim(&mut self.vlans, VLANS, |v| v.1);
     }
 
-    pub(crate) fn offers(&mut self, proto: u8, port: u16, day: i32, given: bool) {
-        let same = |o: &&mut Offer| (o.proto, o.port) == (proto, port);
-        if let Some(o) = self.services.iter_mut().find(same) {
-            return o.days.see(day, given);
-        }
-        if self.services.len() >= SERVICES {
+    /// Notes a service. `None` if there is no room for it.
+    pub(crate) fn offers(
+        &mut self,
+        proto: u8,
+        port: u16,
+        day: i32,
+        given: bool,
+    ) -> Option<Fact<'_>> {
+        let same = |o: &Offer| (o.proto, o.port) == (proto, port);
+        let old = self.services.iter().position(same);
+        if old.is_none() && self.services.len() >= SERVICES {
             let all = self.services.iter().map(|o| &o.days).enumerate();
             let Some(i) = weakest(all, day) else {
                 self.not_kept += 1;
-                return;
+                return None;
             };
             self.services.remove(i);
         }
-        let days = Days::on(day, given);
-        self.services.push(Offer { proto, port, days });
+        let i = old.unwrap_or_else(|| {
+            self.services.push(Offer {
+                proto,
+                port,
+                days: Days::on(day, given),
+                known: Known::default(),
+            });
+            self.services.len() - 1
+        });
+        let o = &mut self.services[i];
+        o.days.see(day, given);
+        Some(Fact {
+            known: &mut o.known,
+            days: o.days,
+            new: old.is_none(),
+        })
     }
 
-    pub(crate) fn talks_to(&mut self, to: To, day: i32, given: bool, max: usize) {
-        if let Some(x) = self.talks.iter_mut().find(|x| x.to == to) {
-            return x.days.see(day, given);
-        }
+    /// Notes a destination. `None` if there is no room for it.
+    pub(crate) fn talks_to(
+        &mut self,
+        to: To,
+        day: i32,
+        given: bool,
+        max: usize,
+    ) -> Option<Fact<'_>> {
+        let old = self.talks.iter().position(|x| x.to == to);
         let same = |x: &(usize, &Talk)| x.1.to.kind() == to.kind();
-        if self.talks.iter().enumerate().filter(same).count() >= max {
+        if old.is_none() && self.talks.iter().enumerate().filter(same).count() >= max {
             let all = self.talks.iter().enumerate().filter(same);
             let Some(i) = weakest(all.map(|(i, x)| (i, &x.days)), day) else {
                 self.not_kept += 1;
-                return;
+                return None;
             };
             self.talks.remove(i);
         }
-        let days = Days::on(day, given);
-        self.talks.push(Talk { to, days });
+        let i = old.unwrap_or_else(|| {
+            self.talks.push(Talk {
+                to,
+                days: Days::on(day, given),
+                known: Known::default(),
+            });
+            self.talks.len() - 1
+        });
+        let x = &mut self.talks[i];
+        x.days.see(day, given);
+        Some(Fact {
+            known: &mut x.known,
+            days: x.days,
+            new: old.is_none(),
+        })
     }
 
     /// Drops destinations with no contact since `day`.

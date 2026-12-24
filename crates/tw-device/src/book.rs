@@ -9,6 +9,7 @@
 
 use crate::device::Device;
 use crate::register::{General, Register};
+use crate::tell::Handed;
 use crate::{SECOND, Settings};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,8 @@ const GENERAL: &str = "general";
 pub enum Order {
     /// The device is known. With a name, it is called that from now on.
     Confirm { mac: Mac, name: Option<String> },
+    /// It does one thing only, as a camera or a plug does, or not.
+    Single { mac: Mac, yes: bool },
     /// Forget it and everything about it.
     Delete { mac: Mac },
 }
@@ -264,6 +267,7 @@ impl Book {
         for p in orders {
             let done = read_order(&p).and_then(|o| match o {
                 Order::Confirm { mac, name } => r.confirm(mac, name.as_deref(), wall, now),
+                Order::Single { mac, yes } => r.single(mac, yes, now),
                 Order::Delete { mac } => r.delete(mac, now),
             });
             answers.push((p, done));
@@ -282,6 +286,17 @@ impl Book {
                 }
             }
         }
+    }
+
+    /// Reports to be stored. They are in the files already, so call it after
+    /// [`Book::work`], and [`Book::stored`] when the index has them. `all` is
+    /// for the end.
+    pub fn reports(&self, now: Instant, all: bool) -> Handed {
+        self.register().hand_out(now, all)
+    }
+
+    pub fn stored(&self, handed: &Handed, now: Instant) {
+        self.register().stored(handed, now);
     }
 
     /// Returns the names of files that could not be written or removed.
@@ -343,7 +358,9 @@ fn collect(r: &mut Register, now: Instant, all: bool) -> Due {
     let old = |t: Instant| all || pressed(t) || now.saturating_duration_since(t) >= SAVE;
     let mut left = false;
     for (m, d) in &mut r.devices {
-        let Some(t) = d.unsaved.filter(|t| old(*t)) else {
+        // A report waits until it is in the file.
+        let presses = d.it.news.presses();
+        let Some(t) = d.unsaved.filter(|t| presses || old(*t)) else {
             continue;
         };
         if due.files.len() >= AT_ONCE && !all {
@@ -351,6 +368,7 @@ fn collect(r: &mut Register, now: Instant, all: bool) -> Due {
             continue;
         }
         d.it.watched = watched;
+        d.it.news.in_file();
         // Nothing in it can fail to be written as JSON.
         if let Ok(b) = serde_json::to_vec(&d.it) {
             d.writing = d.unsaved.take();
@@ -360,8 +378,10 @@ fn collect(r: &mut Register, now: Instant, all: bool) -> Due {
     // The clock is in it, so it is written now and then in any case.
     let g = &mut r.general;
     let behind = watched - g.it.watched >= SAVE.as_secs() as i64 * SECOND;
-    if all || behind || g.unsaved.is_some_and(old) {
+    let presses = g.it.full.iter().any(|c| c.state.unwritten());
+    if all || behind || presses || g.unsaved.is_some_and(old) {
         g.it.watched = watched;
+        g.it.full.iter_mut().for_each(|c| c.state.in_file());
         if let Ok(b) = serde_json::to_vec(&g.it) {
             g.writing = g.unsaved.take();
             due.files.push((GENERAL.into(), b));

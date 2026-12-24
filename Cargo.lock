@@ -1954,6 +1954,7 @@ dependencies = [
  "tempfile",
  "tw-event",
  "tw-ingest",
+ "tw-rules",
  "tw-testgen",
 ]
 

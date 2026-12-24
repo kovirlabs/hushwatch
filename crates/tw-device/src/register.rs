@@ -2,6 +2,8 @@
 
 use crate::device::{Address, Device, How, LONG, NamedBy, Passing, To, Whose, day_of, whose};
 use crate::guests::{self, Who, link_local, nobody};
+use crate::news::{self, Basis, Case, Ear, Group};
+use crate::tell::{self, Kind};
 use crate::{DAY, SECOND, Settings};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -66,6 +68,10 @@ pub(crate) struct General {
     /// Events from an address that more than one device may be using.
     in_dispute: u64,
     dropped: u64,
+    /// How long each input has been heard, for each [`Kind`] of line.
+    pub(crate) ears: BTreeMap<String, [Ear; 3]>,
+    /// Reports that there was no place for a device.
+    pub(crate) full: Vec<Case>,
 }
 
 /// Something with a file, and since when that is behind.
@@ -105,11 +111,11 @@ pub struct Register {
     pub(crate) watched: i64,
     ticked: Instant,
     /// The time by this machine's clock when it was last told.
-    wall: i64,
+    pub(crate) wall: i64,
     swept: Option<i64>,
     pub(crate) devices: HashMap<Mac, Kept<Device>>,
     /// Who has or had an address.
-    by_addr: HashMap<IpAddr, Vec<Mac>>,
+    pub(crate) by_addr: HashMap<IpAddr, Vec<Mac>>,
     pub(crate) general: Kept<General>,
     /// No device makes way before this (watched), for each kind.
     full_until: [i64; 2],
@@ -117,6 +123,8 @@ pub struct Register {
     pub(crate) remove: BTreeSet<Mac>,
     /// Save everything that is unsaved since this moment.
     pub(crate) hurry: Option<Instant>,
+    /// When reports about several devices were stored.
+    pub(crate) handed: BTreeMap<(Group, i64), Instant>,
     seen_before: u64,
     odd_time: u64,
     pub(crate) unreadable_files: u64,
@@ -124,36 +132,42 @@ pub struct Register {
 }
 
 /// One line on its way through the register.
-struct Pass<'a> {
+pub(crate) struct Pass<'a> {
     input: &'a str,
     line: u64,
+    pub(crate) event: &'a Event,
     /// When it began and was last seen.
-    t: i64,
-    end: i64,
-    now: Instant,
+    pub(crate) t: i64,
+    pub(crate) end: i64,
+    pub(crate) now: Instant,
     /// Whether the line is new for the devices it was about so far.
-    fresh: Vec<(Mac, bool)>,
+    pub(crate) fresh: Vec<(Mac, bool)>,
+    /// What it proves.
+    pub(crate) basis: Basis,
+    /// Whether its input is known for long enough to say what is new there.
+    pub(crate) open: bool,
 }
 
 /// One end of a connection.
 #[derive(Clone, Copy)]
-struct End {
-    addr: IpAddr,
+pub(crate) struct End {
+    pub(crate) addr: IpAddr,
     mac: Option<Mac>,
     /// It has sent something, so it exists.
     spoke: bool,
 }
 
 /// A connection with the side first that asked, and what is known of it.
-struct Contact {
-    ends: [End; 2],
-    proto: u8,
-    port: Option<u16>,
+pub(crate) struct Contact {
+    pub(crate) ends: [End; 2],
+    pub(crate) proto: u8,
+    pub(crate) port: Option<u16>,
     vlan: Option<u16>,
     /// The first side asked and the other one answered.
     answered: bool,
     /// The other side offers a service there.
     service: bool,
+    basis: Basis,
 }
 
 /// Reads who asked whom from the records of whole connections. Only what the
@@ -226,6 +240,12 @@ fn contact(e: &Event) -> Option<Contact> {
         vlan: link.vlan,
         answered: answered && ports,
         service: service && ports,
+        basis: match (answered && ports, tcp && e.source != Source::Flowlanes) {
+            (true, true) => Basis::Connection,
+            // Flow records show one direction only.
+            (true, false) if e.source != Source::Flowlanes => Basis::Answered,
+            _ => Basis::Packet,
+        },
     })
 }
 
@@ -254,6 +274,7 @@ impl Register {
             full_until: [0; 2],
             remove: BTreeSet::new(),
             hurry: None,
+            handed: BTreeMap::new(),
             seen_before: 0,
             odd_time: 0,
             unreadable_files: 0,
@@ -266,12 +287,26 @@ impl Register {
     pub(crate) fn load(&mut self, general: General, mut all: Vec<Device>) {
         self.watched = general.watched;
         self.general = Kept::new(general);
+        let g = &mut self.general.it;
+        if !self.set.reports {
+            (g.ears, g.full) = Default::default();
+        }
+        g.full.iter_mut().for_each(|c| c.state.in_file());
         all.sort_by_key(|d| {
             let long = d.watched_last - d.watched_first >= LONG;
             (d.confirmed.is_none(), !long, -d.watched_last, d.mac)
         });
-        for d in all {
+        for d in &all {
             self.watched = self.watched.max(d.watched);
+        }
+        for mut d in all {
+            d.news.in_file();
+            // Reports begin with learning, also for devices known before.
+            let begins = self.set.reports && d.news.since.is_none();
+            if begins || !self.set.reports {
+                d.news = news::News::default();
+                d.news.since = begins.then_some(self.watched);
+            }
             let made_up = d.mac.is_local();
             if d.confirmed.is_none() && self.count(made_up) >= self.places(made_up) {
                 self.general.it.dropped += 1;
@@ -281,7 +316,11 @@ impl Register {
             for a in &d.addresses {
                 index(&mut self.by_addr, a.addr, d.mac);
             }
-            self.devices.insert(d.mac, Kept::new(d));
+            let mut k = Kept::new(d);
+            if begins {
+                k.touch(self.ticked);
+            }
+            self.devices.insert(k.it.mac, k);
         }
         self.forget_guests();
     }
@@ -306,7 +345,7 @@ impl Register {
         false
     }
 
-    fn inside(&self, a: IpAddr) -> bool {
+    pub(crate) fn inside(&self, a: IpAddr) -> bool {
         self.gate.inside(a)
     }
 
@@ -359,6 +398,7 @@ impl Register {
                 h.requested = h.requested.filter(|a| at_home(*a));
                 h.server = h.server.filter(|a| at_home(*a));
             }
+            d.news.forget(|m| gone.contains(&m), |a| !at_home(a));
             if d == *old {
                 continue;
             }
@@ -412,6 +452,7 @@ impl Register {
             self.watched = self.watched.saturating_add(gone);
         }
         self.ticked = now;
+        self.settle(now);
         if self.swept.is_some_and(|t| self.watched - t < SWEEP) {
             return;
         }
@@ -425,10 +466,17 @@ impl Register {
         // By the calendar, also when the engine was off: it is a promise about
         // how long habits are kept.
         let first = day_of(wall) - self.set.destination_days as i32;
+        let oldest = i64::from(first) * DAY;
         for d in self.devices.values_mut() {
-            if d.it.drop_talks(first) {
+            if d.it.drop_talks(first) | d.it.news.prune(wall, oldest) {
                 d.touch(now);
             }
+        }
+        let n = self.general.it.full.len();
+        let over = |c: &Case| !c.state.open() && wall - c.start > 2 * DAY || c.start < oldest;
+        self.general.it.full.retain(|c| !over(c));
+        if n != self.general.it.full.len() {
+            self.general.touch(now);
         }
         if self.general.it.guests.day != 0 {
             self.new_day(day_of(wall), now);
@@ -469,6 +517,18 @@ impl Register {
         })
     }
 
+    /// Notes whether a device does one thing only.
+    pub fn single(&mut self, mac: Mac, yes: bool, now: Instant) -> Result<String, String> {
+        let d = self.devices.get_mut(&mac).ok_or("no such device")?;
+        d.it.single = yes;
+        d.touch(now);
+        Ok(if yes {
+            format!("{mac} has a single purpose: names it never asked for before are reported")
+        } else {
+            format!("{mac} has no single purpose: names it asks for are not reported")
+        })
+    }
+
     /// Deletes a device and everything about it, also where it is a destination
     /// of others.
     pub fn delete(&mut self, mac: Mac, now: Instant) -> Result<String, String> {
@@ -481,7 +541,8 @@ impl Register {
         for d in self.devices.values_mut() {
             let n = d.it.talks.len();
             d.it.talks.retain(|x| x.to != To::Device(mac));
-            if n != d.it.talks.len() {
+            let told = d.it.news.forget(|m| m == mac, |_| false);
+            if told || n != d.it.talks.len() {
                 d.touch(now);
             }
         }
@@ -515,10 +576,13 @@ impl Register {
         let mut p = Pass {
             input,
             line,
+            event: e,
             t,
             end: end.unwrap_or(t).min(wall).max(t),
             now,
             fresh: vec![],
+            basis: Basis::Told,
+            open: false,
         };
         let new_line = match self.general.it.lines.get_mut(input) {
             Some(l) if line <= *l => false,
@@ -532,8 +596,10 @@ impl Register {
             }
         };
         if let Some(d) = &e.dhcp {
+            p.open = self.hear(input, Kind::Lease, p.end, now);
             self.dhcp(&mut p, new_line, d, e.link.and_then(|l| l.vlan));
         } else if let Some(c) = &e.client {
+            p.open = self.hear(input, Kind::Lease, p.end, now);
             let who = [(c.host_name.as_deref(), NamedBy::Itself)];
             let names = [who[0], (c.alias.as_deref(), NamedBy::Gateway)];
             let who = self.who(c.addr.map(folded), None);
@@ -543,10 +609,14 @@ impl Register {
                 self.told(&mut p, new_line, m, c.addr, None, &names);
             }
         } else if let Some(c) = contact(e) {
+            p.open = self.hear(input, Kind::Contact, p.end, now);
+            p.basis = c.basis;
             self.connection(&mut p, new_line, &c);
         } else if matches!(e.kind.as_str(), "dns" | "ssl" | "tls" | "http")
             && matches!(e.source, Source::Zeek | Source::Suricata)
         {
+            p.open = self.hear(input, Kind::Name, p.end, now);
+            p.basis = tell::basis_of_names(e);
             self.names(&mut p, new_line, e);
         }
         if !p.fresh.is_empty() && p.fresh.iter().all(|f| !f.1) {
@@ -556,7 +626,13 @@ impl Register {
 
     /// The device, if this line is new for it. Makes a record if there is none,
     /// there is room, and `create`.
-    fn visit(&mut self, p: &mut Pass, new_line: bool, m: Mac, create: bool) -> Option<&mut Device> {
+    pub(crate) fn visit(
+        &mut self,
+        p: &mut Pass,
+        new_line: bool,
+        m: Mac,
+        create: bool,
+    ) -> Option<&mut Device> {
         if !self.devices.contains_key(&m) {
             if !create {
                 return None;
@@ -574,15 +650,22 @@ impl Register {
                 if new_line && !p.fresh.iter().any(|f| f.0 == m) {
                     p.fresh.push((m, true));
                     self.general.it.without_room[usize::from(m.is_local())] += 1;
+                    if self.set.reports {
+                        news::count_full(&mut self.general.it.full, p.t);
+                    }
                     self.general.touch(p.now);
                 }
                 return None;
             }
             // It is back: its old file is overwritten, not removed.
-            self.devices
-                .insert(m, Kept::new(Device::new(m, p.t, self.watched)));
+            let mut d = Device::new(m, p.t, self.watched);
+            if self.set.reports {
+                self.begin(&mut d, p);
+            }
+            self.devices.insert(m, Kept::new(d));
         }
-        let watched = self.watched;
+        let (watched, reports) = (self.watched, self.set.reports);
+        let forgotten = i64::from(self.set.destination_days) * DAY;
         let d = self.devices.get_mut(&m)?;
         let fresh = match p.fresh.iter().find(|f| f.0 == m) {
             Some(f) => f.1,
@@ -595,8 +678,15 @@ impl Register {
                     let d = &mut d.it;
                     d.lines.insert(p.input.into(), p.line);
                     d.events += 1;
+                    if reports && p.t - d.last >= forgotten {
+                        d.news.again = Some(watched);
+                        d.news.learned = false;
+                    }
                     (d.first, d.last) = (d.first.min(p.t), d.last.max(p.end));
                     d.watched_last = watched;
+                    if reports {
+                        Register::shown(d, p, watched);
+                    }
                 }
                 fresh
             }
@@ -630,7 +720,7 @@ impl Register {
 
     /// Whose an address is at `t`. Routers that the settings name have none of
     /// what they pass on. One that only looks like a router still counts.
-    fn whose(&self, a: IpAddr, t: i64) -> Whose {
+    pub(crate) fn whose(&self, a: IpAddr, t: i64) -> Whose {
         let all = self.by_addr.get(&a).map_or(&[][..], |v| v);
         let all = all.iter().filter(|m| !self.set.routers.contains(m));
         whose(all.filter_map(|m| self.get(*m)), a, t)
@@ -743,7 +833,6 @@ impl Register {
         if !c.answered || nobody(to) || self.maybe_guest(to, c.vlan) {
             return;
         }
-        let (day, max) = (day_of(p.end), self.set.destinations);
         if let Some((m, given)) = client {
             // What is behind a router is not the router.
             let sure = server.filter(|s| s.1 || !self.passes_on(s.0));
@@ -751,17 +840,14 @@ impl Register {
                 Some((s, _)) => To::Device(s),
                 None => To::Address(to),
             };
-            if to != To::Device(m)
-                && let Some(d) = self.visit(p, new_line, m, false)
-            {
-                d.talks_to(to, day, given, max);
+            if to != To::Device(m) {
+                self.reaches(p, new_line, c, (m, given), to);
             }
         }
         if let (Some((m, given)), Some(port), true) = (server, port, c.service)
             && client.is_none_or(|x| x.0 != m)
-            && let Some(d) = self.visit(p, new_line, m, false)
         {
-            d.offers(c.proto, port, day, given);
+            self.serves(p, new_line, c, (m, given), port);
         }
     }
 
@@ -791,7 +877,7 @@ impl Register {
                 self.visit(p, new_line, m, true);
             }
             if outside && who == Who::Unsure {
-                self.passing(p, new_line, m);
+                self.passing(p, new_line, m, e.addr);
             }
             return None;
         }
@@ -805,9 +891,10 @@ impl Register {
         // An IPv6 address from outside looks like one from inside, unless the
         // network is listed.
         if outside {
-            self.passing(p, new_line, m);
+            self.passing(p, new_line, m, e.addr);
             return None;
         }
+        self.placed(p, m, e, vlan);
         let is = |f: &dyn Fn(&Device) -> bool| self.get(m).is_some_and(f);
         let had = is(&|d| d.had(e.addr, p.t));
         let leased = is(&|d| d.leased(e.addr, p.t));
@@ -828,13 +915,13 @@ impl Register {
         }
         let too_many = self.get(m).is_some_and(|d| d.too_many(&self.set, t));
         if !had && !leased && too_many && !self.set.not_routers.contains(&m) {
-            self.passing(p, new_line, m);
+            self.passing(p, new_line, m, e.addr);
         }
         let given = self.whose(e.addr, p.t) == Whose::Given(m);
         (given || near || !listed).then_some((m, given))
     }
 
-    fn passing(&mut self, p: &mut Pass, new_line: bool, m: Mac) {
+    fn passing(&mut self, p: &mut Pass, new_line: bool, m: Mac, a: IpAddr) {
         let watched = self.watched;
         let (t, end) = (p.t, p.end);
         let again = !self.passes_on(m);
@@ -850,6 +937,7 @@ impl Register {
             });
             x.last = x.last.max(end);
             x.watched_last = watched;
+            self.routes(p, m, a);
         }
     }
 
@@ -869,16 +957,12 @@ impl Register {
                 if new_line {
                     self.general.it.in_dispute += 1;
                     self.general.touch(p.now);
+                    self.unclear(p, from);
                 }
                 return;
             }
         };
-        let (day, max) = (day_of(p.end), self.set.destinations);
-        if let Some(d) = self.visit(p, false, m, false) {
-            for to in e.domains.iter().filter_map(|n| To::name(n)) {
-                d.talks_to(to, day, given, max);
-            }
-        }
+        self.asks(p, (m, given), from);
     }
 
     fn new_day(&mut self, day: i32, now: Instant) {
@@ -963,6 +1047,7 @@ impl Register {
             "odd_time": self.odd_time,
             "unreadable_files": self.unreadable_files,
             "save_errors": self.save_errors,
+            "reports": self.telling(),
         })
     }
 }

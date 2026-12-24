@@ -95,6 +95,9 @@ fn one_line(d: &Device, set: &Settings, watched: i64) -> String {
     if d.confirmed.is_some() {
         s += "  confirmed";
     }
+    if d.single {
+        s += "  has a single purpose";
+    }
     for by in [NamedBy::Itself, NamedBy::Gateway] {
         let same = d.names.iter().filter(|n| n.by == by);
         if let Some(n) = same.max_by_key(|n| n.last) {
@@ -110,6 +113,9 @@ fn one_line(d: &Device, set: &Settings, watched: i64) -> String {
         s += "  passes on traffic of others";
     }
     let _ = write!(s, "  {} to {}", time(d.first), time(d.last));
+    if set.reports && d.news.learning(watched, true) {
+        s += "  is being learned";
+    }
     s
 }
 
