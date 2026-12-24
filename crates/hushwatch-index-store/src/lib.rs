@@ -20,5 +20,6 @@ pub mod search;
 pub mod store;
 pub mod text;
 pub mod wal;
+pub mod zones;
 
 pub use error::{Error, Result};
