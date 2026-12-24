@@ -1216,7 +1216,8 @@ fn no_name_in_a_document_has_a_meaning_of_its_own() {
                 let b = format!("{{\"index\":{{\"_index\":\"i\",\"_id\":\"{n}\"}}}}\n{doc}\n");
                 let (code, r) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
                 let (_, got) = s.send(ADMIN, "GET", &format!("/i/_source/{n}"), "", None);
-                if code != 200 || r["errors"] != json!(false) || got.to_string() != doc {
+                let got = got.to_string();
+                if code != 200 || r["errors"] != json!(false) || got != doc {
                     wrong.push(format!("{doc}\n  {code} {r}\n  {got}"));
                 }
             }

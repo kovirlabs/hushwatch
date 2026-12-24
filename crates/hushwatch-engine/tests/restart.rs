@@ -371,7 +371,14 @@ fn killed_over_many_days_it_reports_everything_once() {
         append(p, &alert(at, "1", &words(n), json!({})));
         n
     };
-    let mut before: Option<PathBuf> = None;
+    // Until a place was recorded, every start is a first one, which reads only
+    // the current file.
+    let first = lab.rotate(DAYS);
+    write(DAYS, &first);
+    let e = lab.start();
+    lab.recorded(&first);
+    kill(e);
+    let mut before = Some(first);
     let mut last = 0;
     for ago in (0..DAYS).rev() {
         // Killed in the middle of a day, at its end, or after two of them.

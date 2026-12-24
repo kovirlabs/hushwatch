@@ -104,6 +104,10 @@ WORKSPACE
 
 ## What it handles badly
 
+- An engine that is killed in the first 15 minutes after its very first start
+  (`replay_secs`) has no recorded place. The next start is a first one again and
+  reads only the current file; if that changed in between, the rest of the one
+  before is not read, **and that is not counted**.
 - Counts from before and after a restart are not added up: the higher one stays.
 - A report found again on a later day goes to another daily index if its events
   are more than a day old. It is then there twice, and the two are not compared.
