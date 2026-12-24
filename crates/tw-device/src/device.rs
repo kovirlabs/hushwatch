@@ -129,13 +129,24 @@ pub struct Offer {
     pub days: Days,
 }
 
-/// Whether it is an address, also with brackets, a zone or a port around it. As
-/// a name it would get past the rules for guests.
-fn is_address(s: &str) -> bool {
-    let bare = s.trim_start_matches('[');
-    let bare = bare.split([']', '%']).next().unwrap_or(bare);
-    let host = bare.rsplit_once(':').map_or(bare, |(host, _)| host);
-    [bare, host].iter().any(|x| x.parse::<IpAddr>().is_ok())
+/// The host name in a text, without a port and the dot at the end. Anything that
+/// is none is refused, because an address kept as a name would get past the rules
+/// for guests, and there are many ways to write one. A name does not end in a
+/// number: programs read that as an address (URL standard, "ends in a number").
+fn host_name(s: &str) -> Option<&str> {
+    let s = s.trim();
+    let s = match s.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|c| c.is_ascii_digit()) => host,
+        _ => s,
+    };
+    let s = s.strip_suffix('.').unwrap_or(s);
+    let fits = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+    let label = |l: &str| !l.is_empty() && l.bytes().all(fits);
+    let (_, last) = s.rsplit_once('.')?;
+    let hex = last.strip_prefix("0x").or(last.strip_prefix("0X"));
+    let number = last.bytes().all(|c| c.is_ascii_digit())
+        || hex.is_some_and(|h| h.bytes().all(|c| c.is_ascii_hexdigit()));
+    (s.split('.').all(label) && !number).then_some(s)
 }
 
 /// The other end of a contact.
@@ -151,21 +162,13 @@ impl To {
     /// A name of a destination, if it is one that says something. The end of a
     /// long one is kept, because that tells whose it is.
     pub(crate) fn name(s: &str) -> Option<To> {
-        let s = s.trim_end_matches('.');
-        let local = |end: &str| {
-            let n = s.len().checked_sub(end.len());
-            n.and_then(|n| s.get(n..))
-                .is_some_and(|x| x.eq_ignore_ascii_case(end))
-        };
-        if !s.contains('.') || local(".arpa") || local(".local") || is_address(s) {
+        let s = host_name(s)?.to_ascii_lowercase();
+        if s.ends_with(".arpa") || s.ends_with(".local") {
             return None;
         }
         let start = s.len().saturating_sub(DESTINATION);
-        let start = (start..=s.len()).find(|i| s.is_char_boundary(*i))?;
         let dots = if start > 0 { "..." } else { "" };
-        // A replaced character can be longer than what it stands for.
-        let end = clean(&s[start..], 3 * DESTINATION);
-        Some(To::Name(format!("{dots}{}", end.to_lowercase())))
+        Some(To::Name(format!("{dots}{}", &s[start..])))
     }
 
     fn kind(&self) -> u8 {

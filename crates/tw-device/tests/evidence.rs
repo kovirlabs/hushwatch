@@ -645,33 +645,112 @@ fn has_address(s: &Sim, m: Mac, a: &str) -> bool {
     s.get(m).unwrap().addresses.iter().any(|x| x.addr == a)
 }
 
-/// A device at home asks a guest's by its address, with a port behind it.
-#[test]
-fn an_address_with_something_around_it_is_no_name() {
+/// The names kept of a device at home that asks for these hosts.
+fn asked_for(hosts: &[String]) -> Vec<String> {
     let mut s = Sim::new(with_guests());
     ack(&mut s, mac(false, 5), "10.20.0.5", "10.20.0.1", 86400);
     let t = jiff::Timestamp::from_microsecond(s.wall()).unwrap();
     let t = t.strftime("%Y-%m-%dT%H:%M:%S%.6f+0000").to_string();
-    for host in [
-        "10.50.0.7",
-        "10.50.0.7.",
-        "10.50.0.7:8080",
-        "[::ffff:10.50.0.7]",
-        "[::ffff:10.50.0.7]:8080",
-        "::ffff:10.50.0.7%3",
-        "fe80::10.50.0.7%3",
-        "home.example:8080",
-    ] {
+    for host in hosts {
         let v = json!({"timestamp": t, "event_type": "http", "src_ip": "10.20.0.5",
             "src_port": 50000, "dest_ip": OUT, "dest_port": 8080, "proto": "TCP",
             "http": {"hostname": host}});
         s.say(Format::SuricataEve, v);
     }
-    let all = files(&s);
-    assert!(
-        all.contains("home.example") && !all.contains("10.50.0.7"),
-        "{all}"
-    );
+    let all = talks(&s, mac(false, 5)).into_iter();
+    all.map(|t| t.0).collect()
+}
+
+/// A device at home asks a guest's by its address, however that is written.
+#[test]
+fn what_is_no_host_name_is_not_kept_as_one() {
+    for host in [
+        "10.50.0.7",
+        "10.50.0.7.",
+        "10.50.0.7:8080",
+        "10.50.0.7.:8080",
+        "[10.50.0.7.]:8080",
+        "[::ffff:10.50.0.7]",
+        "[::ffff:10.50.0.7]:8080",
+        "::ffff:10.50.0.7%3",
+        "fe80::10.50.0.7%3",
+        "010.050.000.007",
+        "0x0a.50.0.7",
+        "10.50.0.0x7",
+        "10.50.0.0X7.",
+        "10.50.0.0x",
+        "10.50.7",
+        "a.example.7",
+        "user@10.50.0.7",
+        "user:word@10.50.0.7:80",
+        "http://10.50.0.7/x",
+        "10.50.0.7/x.example",
+        "10.50.0.7?a.example",
+        "10.50.0.7#a.example",
+        "10.50.0.7\\a.example",
+        "10%2e50%2e0%2e7.example",
+        "10.50.0.%37",
+        "\u{ff11}\u{ff10}.50.0.\u{ff17}",
+        "10\u{3002}50\u{3002}0\u{3002}7",
+        "10.50.0.7\u{ff0e}",
+        "10.50.0.\u{0667}",
+        "10.50.0.7, a.example",
+        "10.50.0.7..example",
+        " 10.50.0.7 :80",
+        "10.50.0.7:80:80",
+        "a.example:10.50.0.7",
+    ] {
+        assert_eq!(asked_for(&[host.into()]), [""; 0], "{host}");
+    }
+    for (host, name) in [
+        ("home.example", "home.example"),
+        (" Home.Example. ", "home.example"),
+        ("home.example:8080", "home.example"),
+        ("home.example.:8080", "home.example"),
+        ("home.example:", "home.example"),
+        ("_ldap._tcp.home.example", "_ldap._tcp.home.example"),
+        ("7.example", "7.example"),
+        ("a.7up", "a.7up"),
+        ("a.0xyz", "a.0xyz"),
+        ("xn--bcher-kva.example", "xn--bcher-kva.example"),
+    ] {
+        assert_eq!(asked_for(&[host.into()]), [name], "{host}");
+    }
+}
+
+#[test]
+fn no_way_to_write_an_address_makes_it_a_name() {
+    let mut r = tw_testgen::message::Rng::new(7);
+    let mut hosts = vec![];
+    for _ in 0..5000 {
+        let part = |r: &mut tw_testgen::message::Rng, n: u64| match r.range(0, 4) {
+            0 => format!("{n:03}"),
+            1 => format!("0x{n:x}"),
+            2 => format!("0{n:o}"),
+            _ => n.to_string(),
+        };
+        let i = r.range(1, 250);
+        let mut a = [10, 50, 0, i].map(|n| part(&mut r, n)).join(".");
+        for _ in 0..r.range(0, 4) {
+            a = match r.range(0, 12) {
+                0 => format!("{a}."),
+                1 => format!("{a}:{i}"),
+                2 => format!("[{a}]"),
+                3 => format!("::ffff:{a}"),
+                4 => format!("{a}%{i}"),
+                5 => format!("user@{a}"),
+                6 => format!("http://{a}"),
+                7 => format!("{a}/index.html"),
+                8 => format!(" {a}\t"),
+                9 => a.replacen('.', "%2e", 1),
+                10 => a.replacen('.', "\u{3002}", 1),
+                11 => a.replacen('0', "\u{ff10}", 1),
+                _ => a.to_uppercase(),
+            };
+        }
+        hosts.push(a);
+    }
+    assert_eq!(asked_for(&hosts), [""; 0]);
 }
 
 /// A guest may bring along an address that a device at home has.
