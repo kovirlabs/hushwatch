@@ -108,7 +108,7 @@ Initial detections, in order of build:
 4. **Beaconing.** Regular outbound intervals with low jitter to a rare destination, grouped by JA4 rather than IP.
 5. **New lateral path.** A first-ever authentication edge between two internal hosts, or an account used on a host it has never touched.
 6. **Known-tool similarity.** A session close in vector space to a labelled ARTEX-style or C2 session from your own lab captures.
-7. **Suricata and Sigma hits** promoted when they coincide with any of the above on the same entity.
+7. **Suricata and Sigma hits** promoted when they coincide with any of the above on the same entity. Suricata's part is built: [D7a](status/D7a.md).
 
 Each rule has a confidence level that sets which response tier it may trigger (next section). Baselines are learned per entity over a burn-in period of two weeks before statistical rules can act automatically.
 
