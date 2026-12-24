@@ -3,6 +3,7 @@
 use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
+use crate::series::{self, Said};
 use crate::tail::{MAX_LINE, Place, Tail, free};
 use crate::watch::{Captures, Heard, News, State, Watch};
 use serde_json::{Value, json};
@@ -39,6 +40,8 @@ struct Parsed {
     input: usize,
     event: Option<Box<Event>>,
     message: Option<Box<Message>>,
+    /// A capture tool speaks of itself.
+    said: Option<Said>,
     place: Place,
 }
 
@@ -160,6 +163,7 @@ struct Shared {
     /// The sources, as [`Watch::status`] gives them.
     sources: Mutex<Value>,
     catalogue: Option<Mutex<Catalogue>>,
+    series: Option<tw_signal::Book>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -223,9 +227,11 @@ impl Engine {
         let set = &cfg.templates;
         let open = || Catalogue::open(&cfg.state, set.clone(), MASK_VERSION, Instant::now());
         let catalogue = set.enabled.then(open).transpose()?;
+        let series = series::open(&cfg)?;
         let shared = Arc::new(Shared {
             names: cfg.inputs.iter().map(name).collect(),
             catalogue: catalogue.map(Mutex::new),
+            series,
             ..Shared::default()
         });
 
@@ -233,6 +239,7 @@ impl Engine {
         for i in &cfg.inputs {
             let format = Format::from_name(&i.format).ok_or("unknown format")?;
             let name = i.path.display().to_string();
+            let counted = shared.series.as_ref().map_or(0, |b| b.last_line(&name));
             // Only Wazuh has a file for each day. The others are one that grows.
             let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
             let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
@@ -241,7 +248,8 @@ impl Engine {
                     shared
                         .catalogue
                         .as_ref()
-                        .map_or(0, |c| lock(c).last_line(&name)),
+                        .map_or(0, |c| lock(c).last_line(&name))
+                        .max(counted),
                 );
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
@@ -253,6 +261,7 @@ impl Engine {
             inputs.push((name, format, t, news));
         }
         let formats: Vec<Format> = inputs.iter().map(|i| i.1).collect();
+        let sources: Vec<String> = cfg.inputs.iter().map(|i| i.source_name()).collect();
 
         let mut cores = Vec::new();
         if cfg.pin {
@@ -341,6 +350,7 @@ impl Engine {
                     let r = read_bytes(formats[l.input], &l.text);
                     let message = (formats[l.input] == Format::WazuhAlerts)
                         .then(|| Box::new(Message::new(r.as_ref(), &l.text)));
+                    let mut said = None;
                     let event = match r {
                         Ok(e) => {
                             c.events_out += 1;
@@ -355,6 +365,7 @@ impl Engine {
                                 .and_then(|t| capture(formats[l.input], t))
                             {
                                 lock(&s.captures).add(l.input, now_micros(), x);
+                                said = text.and_then(|t| Said::new(x, t));
                             }
                             None
                         }
@@ -363,6 +374,7 @@ impl Engine {
                         input: l.input,
                         event,
                         message,
+                        said,
                         place: l.place,
                     });
                 });
@@ -398,6 +410,15 @@ impl Engine {
                     let odd = s.catalogue.as_ref().and_then(|c| {
                         learn(&mut lock(c), &rules, &s.names[p.input], &p, now, began)
                     });
+                    if let Some(b) = &s.series {
+                        let line = (&s.names[p.input][..], p.place.line);
+                        let source = &sources[p.input];
+                        if let Some(e) = &p.event {
+                            b.see(line, source, e, now, began);
+                        } else if let Some(x) = &p.said {
+                            b.said(line, source, (x.at, x.packets), now, began);
+                        }
+                    }
                     if let Some(e) = &p.event {
                         out_tx.send_all(
                             rules
@@ -501,6 +522,7 @@ impl Shared {
             "rules": *lock(&self.rules),
             "heard": *lock(&self.sources),
             "messages": self.catalogue.as_ref().map(|c| lock(c).status()),
+            "series": self.series.as_ref().map(tw_signal::Book::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
             "detections_stored": self.stored.load(Relaxed),
@@ -576,6 +598,10 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
                 due = Some(d);
             }
         }
+        // It reports nothing, so it need not wait for the index.
+        if let Some(b) = &s.series {
+            b.work(Instant::now(), ended);
+        }
         let reported = !reports.is_empty();
         for d in &reports {
             eprintln!("hushwatch-engine: {}", d.summary);
@@ -642,11 +668,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             let input = &cfg.inputs[*i];
             let name = input.path.display().to_string();
             // What is read before this place will not be read again, so it has to
-            // be in the catalogue's files.
+            // be in the files of the catalogue and the series.
             let learned = |c: &Mutex<Catalogue>| lock(c).saved_up_to(*t);
             if now - *t >= old
                 && saved.get(&name) != Some(p)
                 && s.catalogue.as_ref().is_none_or(learned)
+                && s.series.as_ref().is_none_or(|b| b.saved_up_to(*t))
             {
                 saved.insert(name, *p);
                 changed = true;

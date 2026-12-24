@@ -17,6 +17,10 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
   hushwatch-engine templates CONFIG [TEXT]
                                     list the messages learned for each source, or
                                     for those with TEXT in their name
+  hushwatch-engine series CONFIG [TEXT]
+                                    list whose behaviour is followed, or those
+                                    with TEXT in their name; for a whole name as
+                                    listed, every hour
   hushwatch-engine once [--rules FILE] FORMAT:FILE ...
                                     read files once and print detections
 
@@ -33,6 +37,8 @@ fn main() -> ExitCode {
         ["health", c] => health(Path::new(c)),
         ["templates", c] => templates(c, ""),
         ["templates", c, only] => templates(c, only),
+        ["series", c] => series(c, ""),
+        ["series", c, only] => series(c, only),
         ["once", ref rest @ ..] => replay(rest),
         _ => {
             print!("{HELP}");
@@ -75,6 +81,19 @@ fn templates(c: &str, only: &str) -> Result<(), String> {
     let c = Config::read(Path::new(c))?;
     let list = hushwatch_engine::catalogue::list(&c.state, &c.templates, only)?;
     // Whoever reads it may stop early.
+    let _ = std::io::stdout().write_all(list.as_bytes());
+    Ok(())
+}
+
+fn series(c: &str, only: &str) -> Result<(), String> {
+    use std::io::Write;
+    let c = Config::read(Path::new(c))?;
+    let list = tw_signal::list(
+        &c.state,
+        &c.series,
+        &hushwatch_engine::series::site(&c),
+        only,
+    )?;
     let _ = std::io::stdout().write_all(list.as_bytes());
     Ok(())
 }

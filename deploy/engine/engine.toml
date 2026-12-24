@@ -116,6 +116,13 @@ consume = true
 # per_source = 500     # different messages kept for each
 # rare_bits = 10.0     # higher: fewer reports of rare messages
 
+# Behaviour over time: counts by hour and minute, and what is usual for an hour
+# of the week. It reports nothing. All settings are in
+# crates/tw-signal/src/lib.rs; `ignore` keeps guests out of it.
+# [series]
+# time_zone = "Europe/Berlin"   # of the hours of the week; default UTC
+# ignore = ["192.0.2.0/24"]     # networks that are not followed
+
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
 wazuh_rules = ["100102"]
