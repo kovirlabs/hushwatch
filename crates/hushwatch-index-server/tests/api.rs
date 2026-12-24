@@ -1025,3 +1025,71 @@ fn reports_can_be_counted_by_rule_source_and_day() {
     );
     s.stop();
 }
+
+/// The baseline of a detector: a reader may ask for it, and the names in it
+/// are text somebody else chose.
+#[test]
+fn counts_by_hour_source_and_template() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    let word = json!({"type": "keyword"});
+    s.ok("PUT", "/_template/wazuh", json!({"index_patterns": ["wazuh-alerts-*"], "mappings": {"properties": {
+        "timestamp": {"type": "date"}, "location": word, "agent": {"properties": {"id": word}}, "rule": {"properties": {"id": word}}}}}));
+    let evil = "\"]}<b>\u{202e}\n192.0.2.9";
+    let mut b = String::new();
+    // 2026-12-07 was a Monday.
+    for (at, location) in [
+        ("2026-12-07T01:00:00.000Z", evil),
+        ("2026-12-07T01:59:59.999Z", evil),
+        ("2026-12-07T02:00:00.000Z", evil),
+        ("2026-12-14T01:30:00.000Z", evil),
+        ("2026-12-14T01:30:00.000Z", "/var/log/a b+c"),
+    ] {
+        let doc = json!({"timestamp": at, "agent": {"id": "000"}, "location": location, "rule": {"id": "900001"}, "full_log": "it failed"});
+        let index = format!("wazuh-alerts-4.x-{}", at[..10].replace('-', "."));
+        b += &format!("{}\n{doc}\n", json!({"index": {"_index": index}}));
+    }
+    let (code, v) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
+    assert_eq!((code, &v["errors"]), (200, &json!(false)), "{v}");
+    let ask = |q: &str| s.send(READER, "GET", &format!("/_hushwatch/counts{q}"), "", None);
+
+    let (code, v) = ask("?from=2026-12-01&to=2026-12-20&by=week_hour");
+    assert_eq!(
+        (code, &v["exact"], &v["counted"]),
+        (200, &json!(true), &json!(5)),
+        "{v}"
+    );
+    let rows = v["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (&rows[0]["location"], &rows[0]["counts"]),
+        (&json!(evil), &json!([[1, 3], [2, 1]]))
+    );
+    assert_eq!(rows[0]["template"].as_str().unwrap().len(), 16);
+    assert_eq!(rows[0]["template"], rows[1]["template"]);
+
+    // The end is not part of the range.
+    let (_, v) = ask("?from=2026-12-07T01:00:00.000Z&to=2026-12-07T02:00:00.000Z");
+    assert_eq!(v["rows"][0]["counts"], json!([[1_796_605_200_000i64, 2]]));
+    let (_, v) = ask("?from=2026-12-01&by=day&agent=000&location=%2Fvar%2Flog%2Fa+b%2Bc");
+    let n = v["rows"].as_array().unwrap().len();
+    assert_eq!((&v["counted"], n), (&json!(1), 1), "{v}");
+    let (_, v) = ask("?from=2026-12-01&agent=999");
+    assert_eq!(v["rows"], json!([]));
+
+    for bad in [
+        "",
+        "?from=x",
+        "?from=2026-12-02&to=2026-12-01",
+        "?from=2026-12-01&by=year",
+        "?from=2026-12-01&size=1",
+        "?from=-9223372036854775808&to=9223372036854775807",
+    ] {
+        assert_eq!(ask(bad).0, 400, "{bad}");
+    }
+    let path = "/_hushwatch/counts?from=2026-12-01";
+    assert_eq!(s.send("", "GET", path, "", None).0, 401);
+    let t = &s.ok("GET", "/_hushwatch/stats", Value::Null)["summaries"];
+    assert!(t["bytes"].as_u64() <= t["max_bytes"].as_u64());
+    s.stop();
+}

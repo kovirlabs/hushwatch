@@ -8,7 +8,7 @@ use hushwatch_index_store::mapping::glob;
 use hushwatch_index_store::shares::Limits;
 use hushwatch_index_store::store::{Action, Lookup, now_ms};
 use hushwatch_index_store::templates::{Counts, MASK_VERSION};
-use hushwatch_index_store::{Error, Result, dates, query};
+use hushwatch_index_store::{Error, Result, dates, query, summaries};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -58,6 +58,7 @@ fn read(app: &App, c: &Call, p: &[&str]) -> Result<Option<Reply>> {
         ),
         ("GET", ["_cat", rest @ ..]) => cat(app, c, rest)?,
         ("GET", ["_hushwatch", "stats"]) => Reply::ok(stats(app)),
+        ("GET", ["_hushwatch", "counts"]) => crate::counts::reply(app, c)?,
 
         (
             "GET",
@@ -379,6 +380,7 @@ fn stats(app: &App) -> Value {
             "mask_version": MASK_VERSION, "alerts_over_limit": t.over_limit,
             "alerts_without_message": t.no_message, "texts_cut": t.text_cut,
         },
+        "summaries": {"bytes": summaries::in_memory().0, "segments": summaries::in_memory().1, "max_bytes": summaries::LIMIT},
         "set_aside": {
             "indices": s.quarantine.indices.iter().map(|(dir, why)| json!({"folder": dir, "why": why})).collect::<Vec<_>>(),
             "logged_writes": s.quarantine.records, "log_tail_bytes": s.quarantine.tail_bytes,
