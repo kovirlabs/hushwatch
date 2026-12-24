@@ -253,6 +253,32 @@ fn guests_are_named_once_for_devices_and_series() {
 }
 
 #[test]
+fn a_shorter_time_to_keep_counts_from_the_next_start() {
+    let d = tempfile::tempdir().unwrap();
+    let cfg = |more: &str| Config::read(&config(d.path(), "http://127.0.0.1:1", more)).unwrap();
+    let open = |c: &Config| hushwatch_engine::series::open(c).unwrap();
+    let on = cfg("");
+    let b = open(&on).unwrap();
+    for i in 0..6 {
+        let t = hours_ago(24 * (6 - i));
+        let e = read_line(
+            Format::ZeekConn,
+            &conn(t, "10.0.0.1", "192.0.2.1").to_string(),
+        );
+        b.see(("a", i as u64 + 1), "zeek", &e.unwrap(), t, Instant::now());
+    }
+    b.work(Instant::now(), true);
+    drop(b);
+    let n = || std::fs::read_dir(on.state.join("series")).unwrap().count();
+    assert_eq!(n(), 6);
+    // Switched off as well: nothing more comes in that would tell the time.
+    let less =
+        "[series]\nenabled = false\ndays = 2\npair_days = 2\nminute_days = 2\nburn_in_days = 2\n";
+    assert!(open(&cfg(less)).is_none());
+    assert_eq!(n(), 2);
+}
+
+#[test]
 fn the_series_are_off_unless_switched_on_and_settings_are_checked() {
     let d = tempfile::tempdir().unwrap();
     let off = config(d.path(), "http://127.0.0.1:1", "[series]\n");

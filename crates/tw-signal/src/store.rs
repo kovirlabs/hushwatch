@@ -11,7 +11,7 @@ use std::time::Instant;
 use tw_event::{Event, Source};
 
 /// An event dated further ahead of the clock than this is in no series: where it
-/// belongs is not known.
+/// belongs is not known. No event can move this limit.
 const AHEAD: i64 = 300 * SECOND;
 
 /// A day, and since when its file is behind.
@@ -103,8 +103,15 @@ pub struct Store {
     site: Site,
     pub(crate) follow: Follow,
     pub(crate) days: BTreeMap<i64, Slot>,
-    /// The latest time in any event that was believed.
+    /// The latest time in any event that was believed. It can be ahead of the
+    /// clock: see [`Store::end`] and [`Store::today`].
     latest: i64,
+    /// This machine's clock when it was last told, or `i64::MIN`.
+    wall: i64,
+    /// The latest time in the files, and when these were read.
+    loaded: Option<(i64, Instant)>,
+    /// The day for which old ones were last let go.
+    folded: Option<i64>,
     /// Days whose files are to be removed.
     pub(crate) remove: Vec<i64>,
     /// Save everything that is unsaved since this moment.
@@ -129,6 +136,9 @@ impl Store {
             site,
             days: BTreeMap::new(),
             latest: i64::MIN,
+            wall: i64::MIN,
+            loaded: None,
+            folded: None,
             remove: vec![],
             hurry: None,
             seen_before: 0,
@@ -140,6 +150,7 @@ impl Store {
         }
     }
 
+    /// What was read from the files. Nothing is too old before the clock is told.
     pub(crate) fn load(&mut self, days: Vec<Day>, now: Instant) {
         for mut d in days {
             self.latest = self.latest.max(d.last);
@@ -152,8 +163,56 @@ impl Store {
             }
             self.days.insert(s.day.day, s);
         }
-        // The settings may leave less room now.
+        self.loaded = (self.latest != i64::MIN).then_some((self.latest, now));
+        self.folded = None;
+    }
+
+    /// Tells the time by this machine's clock, and lets go of what is too old by
+    /// it. A clock that was put back is believed here, but not in [`Store::see`]:
+    /// there, `wall` can be that of an older file.
+    pub fn clock(&mut self, wall: i64, now: Instant) {
+        self.wall = wall;
         self.fold(now);
+    }
+
+    /// Whether something can have happened at `t`, by the clock and never by
+    /// what other events say.
+    fn believed(&self, t: i64, wall: i64, now: Instant) -> bool {
+        if t <= wall.saturating_add(AHEAD) {
+            return true;
+        }
+        // The clock of a small machine may be behind after a start. Then the time
+        // goes on from where the files end, as fast as this machine runs. Only
+        // near there, or a file from the far future would open all days until
+        // then.
+        self.loaded.is_some_and(|(last, at)| {
+            let gone = now.saturating_duration_since(at).as_micros();
+            let last = last.saturating_add(i64::try_from(gone).unwrap_or(i64::MAX));
+            let near = last.saturating_sub(DAY)..=last.saturating_add(AHEAD);
+            last > self.wall.saturating_add(AHEAD) && near.contains(&t)
+        })
+    }
+
+    /// The day by which others are too old. Nothing goes because of a time ahead
+    /// of the clock.
+    fn today(&self) -> i64 {
+        day_of(self.latest.min(self.wall))
+    }
+
+    /// Where the series end for whoever reads them. There can be days in the files
+    /// from when the clock was wrong.
+    fn end(&self) -> i64 {
+        let most = match self.wall {
+            i64::MIN => self.latest,
+            w => self.latest.min(w.saturating_add(AHEAD)),
+        };
+        let last = self.days.range(..=day_of(most)).next_back();
+        last.map_or(most, |(_, s)| s.day.last.min(most))
+    }
+
+    /// The days up to that.
+    fn past(&self) -> impl Iterator<Item = (&i64, &Slot)> {
+        self.days.range(..=day_of(self.end()))
     }
 
     /// Takes in an event: line number `line.1` of the input `line.0`, written by
@@ -204,19 +263,15 @@ impl Store {
         now: Instant,
         what: impl FnOnce(&Store) -> Vec<Fact>,
     ) {
-        // The clock of a small machine may be behind after a start.
-        let most = wall.max(self.latest).saturating_add(AHEAD);
-        if t > most {
+        self.wall = self.wall.max(wall);
+        if !self.believed(t, wall, now) {
             self.ahead += 1;
             return;
         }
-        let end = end.filter(|e| *e <= most);
-        let before = day_of(self.latest);
+        let end = end.filter(|e| self.believed(*e, wall, now));
         self.latest = self.latest.max(end.unwrap_or(t));
-        let today = day_of(self.latest);
-        if today != before {
-            self.fold(now);
-        }
+        self.fold(now);
+        let today = self.today();
         let oldest = today - i64::from(self.set.days);
         // A connection is written down when it is over, so the tool was at work
         // both when it began and when it ended. The end can be recent enough
@@ -271,10 +326,11 @@ impl Store {
 
     /// Lets go of what is too old.
     fn fold(&mut self, now: Instant) {
-        if self.latest == i64::MIN {
+        let today = self.today();
+        if self.latest.min(self.wall) == i64::MIN || self.folded == Some(today) {
             return;
         }
-        let today = day_of(self.latest);
+        self.folded = Some(today);
         let oldest = today - i64::from(self.set.days);
         while let Some(d) = self.days.first_entry().filter(|d| *d.key() <= oldest) {
             self.remove.push(*d.key());
@@ -300,9 +356,9 @@ impl Store {
         all.into_iter().cloned().collect()
     }
 
-    /// The time of the latest event.
+    /// The time of the latest event, but not one ahead of the clock.
     pub fn latest(&self) -> Option<i64> {
-        (self.latest != i64::MIN).then_some(self.latest)
+        (self.latest != i64::MIN).then_some(self.end())
     }
 
     fn work(&self, name: &str, silent_secs: u64) -> Option<Work> {
@@ -381,7 +437,7 @@ impl Store {
                 }
             }
         })?;
-        let first = day_of(self.latest) - i64::from(self.set.minute_days);
+        let first = day_of(self.end()) - i64::from(self.set.minute_days);
         Some(all.between(first * DAY, i64::MAX - all.step))
     }
 
@@ -398,7 +454,7 @@ impl Store {
             Some(d * DAY + r.hours.first().map_or(0, |h| *h as i64) * HOUR)
         };
         let start = self.days.iter().find_map(first)?;
-        let end = self.latest.div_euclid(step) * step;
+        let end = self.end().div_euclid(step) * step;
         let cover = self.cover(k.kind());
         let mut values = Vec::new();
         for d in day_of(start)..=day_of(end) {
@@ -440,7 +496,7 @@ impl Store {
     /// The kept times of a pair in microseconds, in order.
     pub fn times(&self, k: &Key) -> Vec<i64> {
         let mut out = Vec::new();
-        for (d, s) in &self.days {
+        for (d, s) in self.past() {
             let r = s.day.records.get(k);
             let times = r.map_or(&[][..], |r| &r.times);
             out.extend(times.iter().map(|t| d * DAY + i64::from(*t) * 1000));
@@ -455,7 +511,7 @@ impl Store {
         let cover = self.cover(k.kind());
         let mut out = Vec::new();
         let mut last: Option<i64> = None;
-        for (d, s) in &self.days {
+        for (d, s) in self.past() {
             let Some(r) = s.day.records.get(k) else {
                 if self.may_be_missing(k, *d, s) {
                     last = None;
@@ -504,7 +560,7 @@ impl Store {
 
     /// Numbers only: it is stored in the index.
     pub fn status(&self) -> Value {
-        let today = self.days.values().next_back();
+        let today = self.past().last().map(|x| x.1);
         let mut kinds = serde_json::Map::new();
         for k in Kind::ALL {
             let n = |s: &Slot| s.day.records.keys().filter(|x| x.kind() == k).count();

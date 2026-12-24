@@ -133,6 +133,11 @@ impl Book {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// See [`Store::clock`].
+    pub fn clock(&self, wall: i64, now: Instant) {
+        self.store().clock(wall, now);
+    }
+
     /// See [`Store::see`].
     pub fn see(&self, line: (&str, u64), source: &str, e: &Event, wall: i64, now: Instant) {
         self.store().see(line, source, e, wall, now);
