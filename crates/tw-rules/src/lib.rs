@@ -9,15 +9,22 @@
 //! | `stuffing` | one account fails to sign in from many sources | medium |
 //! | `host_sweep` | an internal host reaches many hosts | medium |
 //! | `port_sweep` | an internal host tries many ports of one host | medium |
+//! | `late_events` | one of these had many events that came too late to tell whether they belong together | medium |
 //! | `table_full` | more sources, accounts or targets at once than a window can follow, so that another finding may have been missed | medium |
 //!
 //! Time is the events' own, so the same input gives the same detections. An
 //! event from the future is the exception; see [`Rules::see`].
 //!
-//! Several sources report the same connection. It counts once, at the time it
-//! began and from the side that began it; the first report wins, unless it had
-//! to guess the side and a later one did not. No source is ahead of the
-//! others, so that the rest still count when one falls silent.
+//! Several sources report the same connection. Each direction of it counts
+//! once, at the time it began. An answer does not count, but only evidence
+//! makes something an answer: a tool that saw the other side begin, the other
+//! direction seen earlier, or a broadcast that asked for it. Ports are no
+//! evidence, since whoever scans chooses his own; what only looks like an
+//! answer waits for evidence, and without any is counted by itself. No source
+//! is ahead of the others, so that the rest still count when one falls silent.
+//!
+//! A connection is told when it ends, so events can be hours late. They are
+//! judged among those of their own time; see `window.rs`.
 //!
 //! Memory is bounded, so a flood that is large enough can always push out
 //! what the rules know of somebody else. It cannot do so unseen: that is what
@@ -27,19 +34,22 @@
 
 mod config;
 mod known;
+mod window;
 
 pub use config::Config;
+use config::Threshold;
 
-use known::Known;
+use known::{Counted, Known, Report, Verdict};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
 use tw_event::{Event, Flow, Source, proto};
 use tw_key::EntityId;
-use tw_window::{Distinct, Limits, Lost};
+use tw_window::{Limits, Lost};
+use window::{Hit, Window};
 
 const SECOND: i64 = 1_000_000;
 
@@ -91,7 +101,6 @@ pub struct Stats {
 
 /// An event as text: far smaller than as a parsed value.
 type Raw = Arc<str>;
-type Window<K, V> = Distinct<K, V, Raw>;
 
 pub struct Rules {
     cfg: Config,
@@ -99,15 +108,34 @@ pub struct Rules {
     stuffing: Window<String, IpAddr>,
     hosts: Window<IpAddr, IpAddr>,
     ports: Window<(IpAddr, IpAddr), (u8, u16)>,
+    /// Traffic nobody asked for: hosts by source and port, hosts by source,
+    /// and ports.
+    unasked_hosts_port: Window<(IpAddr, u8, u16), IpAddr>,
+    unasked_hosts: Window<IpAddr, IpAddr>,
+    unasked_ports: Window<(IpAddr, IpAddr), (u8, u16)>,
     known: Known,
+    waiting: VecDeque<Waiting>,
+    /// The latest time any event has told of.
+    latest: i64,
     /// When each finding was last reported, and how large it was.
     reported: HashMap<(&'static str, String), (i64, usize)>,
     /// The latest believable time of an event, and this machine's time when
     /// it was seen.
     clock: Option<(i64, i64)>,
     /// Entities each window had lost when that was last looked at.
-    lost: [u64; 4],
+    lost: [u64; WINDOWS],
     stats: Stats,
+}
+
+const WINDOWS: usize = 7;
+
+/// Something that may be an answer, until there has been time to hear of the
+/// question.
+struct Waiting {
+    until: i64,
+    ts: i64,
+    report: Report,
+    raw: Raw,
 }
 
 /// A finding before it is known to be new.
@@ -151,70 +179,91 @@ fn source_of(e: &Event) -> Option<IpAddr> {
 /// at 32768; Windows and macOS at 49152.
 const EPHEMERAL: u16 = 32768;
 
-/// Who began a connection, as far as its report tells.
+/// What the report of a connection says about who began it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Began {
     /// The source saw the first side begin.
     First,
-    /// It did not see the beginning, or does not say. A tool that comes in
-    /// late takes whoever it hears first for the one who began.
+    /// It did not see the beginning, or does not say. The first side is the
+    /// one that was heard first.
     Unknown,
+    /// Data went both ways, but nobody saw the beginning: a connection from
+    /// before the sensor was started. Nobody gets that far by knocking.
+    UnderWay,
 }
 
-fn began(e: &Event, f: &Flow) -> Began {
-    let known = match (e.source, f.proto) {
-        // Capital letters are the first side's: S is its opening packet.
-        // A connection whose answer was seen has h or, for UDP, d.
-        (Source::Zeek, proto::TCP) => match e.raw["history"].as_str() {
-            Some(h) => h.contains(['S', 'h']),
-            None => true,
-        },
-        (Source::Zeek, _) => e.raw["history"].as_str().is_none_or(|h| h.contains('d')),
-        (Source::Suricata, proto::TCP) => {
-            let flags = text(&e.raw, "tcp.tcp_flags_ts");
-            flags
-                .and_then(|x| u8::from_str_radix(x, 16).ok())
-                .is_some_and(|x| x & 0x02 != 0)
+/// The flow with the side first that began it, or was heard first.
+fn sides(e: &Event, mut f: Flow) -> (Flow, Began) {
+    let r = &e.raw;
+    let known = |b| if b { Began::First } else { Began::Unknown };
+    let flags = |p| text(r, p).and_then(|x| u8::from_str_radix(x, 16).ok());
+    let began = match (e.source, f.proto, r["history"].as_str()) {
+        (Source::Zeek, _, None) => Began::First,
+        // Capital letters are the first side's: S is its opening packet, and
+        // h the answer to that. D and d are data.
+        (Source::Zeek, proto::TCP, Some(h)) if h.contains(['S', 'h']) => Began::First,
+        (Source::Zeek, proto::TCP, Some(h)) if h.contains('D') && h.contains('d') => {
+            Began::UnderWay
         }
-        (Source::Suricata, _) => e.raw["flow"]["pkts_toclient"]
-            .as_u64()
-            .is_some_and(|n| n > 0),
+        // Zeek has turned it around, only because of the ports.
+        (Source::Zeek, _, Some(h)) if h.contains('^') => {
+            std::mem::swap(&mut f.src_ip, &mut f.dst_ip);
+            std::mem::swap(&mut f.src_port, &mut f.dst_port);
+            Began::Unknown
+        }
+        (Source::Zeek, proto::TCP, _) => Began::Unknown,
+        (Source::Zeek, _, Some(h)) => known(h.contains('d')),
+        (Source::Suricata, proto::TCP, _) => {
+            let (a, b) = (flags("tcp.tcp_flags_ts"), flags("tcp.tcp_flags_tc"));
+            match (a.unwrap_or(0), b.unwrap_or(0)) {
+                (a, _) if a & 0x02 != 0 => Began::First,
+                (a, b) if a & b & 0x08 != 0 => Began::UnderWay,
+                _ => Began::Unknown,
+            }
+        }
+        (Source::Suricata, _, _) => {
+            known(r["flow"]["pkts_toclient"].as_u64().is_some_and(|n| n > 0))
+        }
         // An opening packet that nobody answered.
-        (Source::Flowlanes, proto::TCP) => e.raw["fields"]["tcpControlBits"]
-            .as_u64()
-            .is_some_and(|b| b & 0x12 == 0x02),
-        _ => false,
+        (Source::Flowlanes, proto::TCP, _) => {
+            let bits = r["fields"]["tcpControlBits"].as_u64();
+            known(bits.is_some_and(|b| b & 0x12 == 0x02))
+        }
+        _ => Began::Unknown,
     };
-    if known { Began::First } else { Began::Unknown }
+    (f, began)
 }
 
-/// Whether this is an answer and not somebody reaching out. IPFIX reports each
-/// direction as a flow of its own, without saying who began; Zeek and Suricata
-/// do say, but only guess when they missed the beginning. Then a low port
-/// talking to a client's port is taken for the server.
-///
-/// A scan sent from a low port is taken for answers when nobody saw it begin,
-/// or when it is UDP and gets no answer: that is a known gap.
-fn is_reply(f: &Flow, began: Began) -> bool {
-    if let Some(i) = f.icmp {
-        // Only requests reach out: echo, timestamp, information and mask.
-        // The rest are answers, errors, and routers that look for neighbours.
-        let requests: &[u8] = if f.proto == proto::ICMP6 {
-            &[128]
-        } else {
-            &[8, 13, 15, 17]
-        };
-        return !requests.contains(&i.icmp_type);
-    }
-    if began == Began::First {
-        return false;
-    }
+/// Whether this ICMP message is no request. Only requests reach out: echo,
+/// timestamp, information and mask. The rest are answers, errors, and routers
+/// that look for neighbours. This is what the message is, not a guess.
+fn no_request(f: &Flow) -> bool {
+    let requests: &[u8] = if f.proto == proto::ICMP6 {
+        &[128]
+    } else {
+        &[8, 13, 15, 17]
+    };
+    f.icmp.is_some_and(|i| !requests.contains(&i.icmp_type))
+}
+
+/// Whether the ports are those of a server that answers a client.
+fn looks_like_answer(f: &Flow) -> bool {
     match (f.proto, f.src_port, f.dst_port) {
-        // DHCP servers.
+        // DHCP.
         (proto::UDP, Some(67), Some(68)) | (proto::UDP, Some(547), Some(546)) => true,
         (_, Some(a), Some(b)) => (a < 1024 && b >= 1024) || (a < EPHEMERAL && b >= EPHEMERAL),
         _ => false,
     }
+}
+
+/// Whether they are those of a client that asks a server.
+fn looks_like_question(f: &Flow) -> bool {
+    let turned = Flow {
+        src_port: f.dst_port,
+        dst_port: f.src_port,
+        ..*f
+    };
+    f.src_port.is_none() || looks_like_answer(&turned)
 }
 
 /// Whether the event is somebody using a name. Others only repeat it: an alert
@@ -230,35 +279,39 @@ fn uses_name(e: &Event) -> bool {
 impl Rules {
     pub fn new(cfg: Config) -> Rules {
         let l = &cfg.limits;
-        let max = |threshold: usize| Limits {
-            keys: l.max_entities,
-            close: threshold.div_ceil(2).max(2),
-            values: l.max_values,
-            total: l.max_total_values,
-            evidence: cfg.evidence_max,
-            bytes: l.max_evidence_bytes,
-        };
+        fn window<K, V>(cfg: &Config, t: Threshold, factor: usize) -> Window<K, V>
+        where
+            K: Clone + Eq + Hash + Ord,
+            V: Clone + Eq + Hash + Ord,
+        {
+            let l = &cfg.limits;
+            let most = l.max_values.min(l.max_total_values);
+            let threshold = t.threshold.saturating_mul(factor).min(most);
+            let max = Limits {
+                keys: l.max_entities,
+                close: threshold.div_ceil(2).max(2),
+                values: l.max_values,
+                total: l.max_total_values,
+                evidence: cfg.evidence_max,
+                bytes: l.max_evidence_bytes,
+            };
+            Window::new(threshold, t.window_secs * SECOND, max)
+        }
+        let more = cfg.unasked_factor;
         Rules {
-            spraying: Distinct::new(
-                cfg.spraying.window_secs * SECOND,
-                max(cfg.spraying.threshold),
-            ),
-            stuffing: Distinct::new(
-                cfg.stuffing.window_secs * SECOND,
-                max(cfg.stuffing.threshold),
-            ),
-            hosts: Distinct::new(
-                cfg.host_sweep.window_secs * SECOND,
-                max(cfg.host_sweep.threshold),
-            ),
-            ports: Distinct::new(
-                cfg.port_sweep.window_secs * SECOND,
-                max(cfg.port_sweep.threshold),
-            ),
+            spraying: window(&cfg, cfg.spraying, 1),
+            stuffing: window(&cfg, cfg.stuffing, 1),
+            hosts: window(&cfg, cfg.host_sweep, 1),
+            ports: window(&cfg, cfg.port_sweep, 1),
+            unasked_hosts_port: window(&cfg, cfg.host_sweep, 1),
+            unasked_hosts: window(&cfg, cfg.host_sweep, more),
+            unasked_ports: window(&cfg, cfg.port_sweep, more),
             known: Known::new(l.max_connections),
+            waiting: VecDeque::new(),
+            latest: i64::MIN,
             reported: HashMap::new(),
             clock: None,
-            lost: [0; 4],
+            lost: [0; WINDOWS],
             stats: Stats::default(),
             cfg,
         }
@@ -266,17 +319,13 @@ impl Rules {
 
     pub fn stats(&self) -> Stats {
         let mut s = self.stats.clone();
-        for l in [
-            self.spraying.lost,
-            self.stuffing.lost,
-            self.hosts.lost,
-            self.ports.lost,
-        ] {
+        for (_, l, _, late) in self.windows() {
+            // Being late for the live window is no loss.
             let Lost {
-                late,
                 values,
                 keys,
                 evidence,
+                late: _,
             } = l;
             for (k, n) in [
                 ("late", late),
@@ -290,6 +339,26 @@ impl Rules {
             }
         }
         s
+    }
+
+    /// Name, losses, entities and late events of each window.
+    fn windows(&self) -> [(&'static str, Lost, usize, u64); WINDOWS] {
+        fn of<K, V>(name: &'static str, w: &Window<K, V>) -> (&'static str, Lost, usize, u64)
+        where
+            K: Clone + Eq + Hash + Ord,
+            V: Clone + Eq + Hash + Ord,
+        {
+            (name, w.live.lost, w.live.keys(), w.late)
+        }
+        [
+            of("spraying", &self.spraying),
+            of("stuffing", &self.stuffing),
+            of("host_sweep", &self.hosts),
+            of("port_sweep", &self.ports),
+            of("host_sweep", &self.unasked_hosts_port),
+            of("host_sweep", &self.unasked_hosts),
+            of("port_sweep", &self.unasked_ports),
+        ]
     }
 
     /// The time to use for an event dated `ts`, if there is one.
@@ -323,6 +392,21 @@ impl Rules {
             return self.skip("no_time");
         };
         let believed = self.believable(ts, now);
+        // It cannot have ended later than now, whatever it says.
+        let told = believed.max(believed.and(e.end_micros).map(|t| t.min(now)));
+        self.latest = self.latest.max(told.unwrap_or(i64::MIN));
+        let mut out = self.judge_waiting(false);
+        out.extend(self.look(e, believed, now));
+        out
+    }
+
+    /// Judges what still waits for a report of the question. Call it when
+    /// there are no more events.
+    pub fn finish(&mut self) -> Vec<Detection> {
+        self.judge_waiting(true)
+    }
+
+    fn look(&mut self, e: &Event, believed: Option<i64>, now: i64) -> Vec<Detection> {
         if let Some(a) = source_of(e)
             && self.cfg.ignore_sources.iter().any(|n| n.contains(&a))
         {
@@ -421,13 +505,9 @@ impl Rules {
 
     /// Says so when a window has had to forget an entity it was following.
     fn table_full(&mut self, found: &mut Vec<Found>) {
-        let now = [
-            ("spraying", self.spraying.lost.keys, self.spraying.keys()),
-            ("stuffing", self.stuffing.lost.keys, self.stuffing.keys()),
-            ("host_sweep", self.hosts.lost.keys, self.hosts.keys()),
-            ("port_sweep", self.ports.lost.keys, self.ports.keys()),
-        ];
-        for ((rule, lost, keys), before) in now.into_iter().zip(&mut self.lost) {
+        let now = self.windows();
+        for ((rule, lost, keys, _), before) in now.into_iter().zip(&mut self.lost) {
+            let lost = lost.keys;
             if std::mem::replace(before, lost) == lost {
                 continue;
             }
@@ -528,52 +608,25 @@ impl Rules {
             return false;
         };
         let account = short(&account);
-        let max = self.cfg.evidence_max;
         let raw = self.raw(e);
+        let clock = self.latest;
+        let max = self.cfg.evidence_max;
+        let who = EntityId::address(src).to_string();
         let t = self.cfg.spraying;
-        let n = self.spraying.add(&src, ts, account.clone(), raw.clone());
-        if n >= t.threshold {
-            let who = EntityId::address(src).to_string();
-            let summary = format!(
-                "{who} failed to sign in to {n} accounts in {} s",
-                t.window_secs
-            );
-            let (values, evidence) = shown(&self.spraying, &src, max, |a| a.clone());
-            found.push(Found {
-                rule: "spraying",
-                confidence: Confidence::Medium,
-                entity: who,
-                summary,
-                counted: "accounts",
-                threshold: t.threshold,
-                window_secs: t.window_secs,
-                observed: n,
-                values,
-                evidence,
-            });
-        }
+        let hit = (self.spraying).add(&src, ts, clock, account.clone(), raw.clone());
+        found.extend(hit.map(|h| {
+            let what = |n, s| format!("{who} failed to sign in to {n} accounts in {s} s");
+            finding("spraying", &who, "accounts", t, h, max, what, |a| a.clone())
+        }));
+        let who = format!("account:{account}");
         let t = self.cfg.stuffing;
-        let n = self.stuffing.add(&account, ts, src, raw);
-        if n >= t.threshold {
-            let who = format!("account:{account}");
-            let summary = format!(
-                "{who} failed to sign in from {n} sources in {} s",
-                t.window_secs
-            );
-            let (values, evidence) = shown(&self.stuffing, &account, max, |a| a.to_string());
-            found.push(Found {
-                rule: "stuffing",
-                confidence: Confidence::Medium,
-                entity: who,
-                summary,
-                counted: "sources",
-                threshold: t.threshold,
-                window_secs: t.window_secs,
-                observed: n,
-                values,
-                evidence,
-            });
-        }
+        let hit = self.stuffing.add(&account, ts, clock, src, raw);
+        found.extend(hit.map(|h| {
+            let what = |n, s| format!("{who} failed to sign in from {n} sources in {s} s");
+            finding("stuffing", &who, "sources", t, h, max, what, |a| {
+                a.to_string()
+            })
+        }));
         true
     }
 
@@ -599,76 +652,188 @@ impl Rules {
         let Some(f) = e.flow else {
             return Err("not_relevant");
         };
-        let (src, dst) = (folded(f.src_ip), folded(f.dst_ip));
-        let inside = |a: &IpAddr| self.cfg.internal.iter().any(|n| n.contains(a));
-        if !inside(&src) {
-            return Err("source_not_internal");
-        }
-        let group = match dst {
+        let (mut f, began) = sides(e, f);
+        (f.src_ip, f.dst_ip) = (folded(f.src_ip), folded(f.dst_ip));
+        // Not later than the time of day: a forged end would make every later
+        // connection between these ports look like this one.
+        let end = e.end_micros.map_or(ts, |t| t.min(now)).max(ts);
+        let group = match f.dst_ip {
             IpAddr::V4(a) => a.is_multicast() || a.is_broadcast() || a.octets()[3] == 255,
             IpAddr::V6(a) => a.is_multicast(),
         };
         if group {
+            if f.proto == proto::UDP {
+                self.known.note_ask(&f, ts, end);
+            }
             return Err("multicast_or_broadcast");
         }
-        let began = began(e, &f);
-        if is_reply(&f, began) {
+        if no_request(&f) {
             return Err("reply");
         }
-        // Not later than the time of day: a forged end would make every later
-        // connection between these ports look like this one.
-        let end = e.end_micros.map_or(ts, |t| t.min(now));
-        if !self.known.is_news(&f, ts, end, began == Began::First) {
+        let report = Report {
+            flow: f,
+            begin: ts,
+            end,
+            sure: began == Began::First,
+            source: e.source,
+        };
+        // Also from outside, since the inside may only be answering.
+        self.known.note(&report);
+        if !self.cfg.internal.iter().any(|n| n.contains(&f.src_ip)) {
+            return Err("source_not_internal");
+        }
+        if began == Began::UnderWay {
+            return Err("under_way");
+        }
+        // Whoever looks like asking is counted, so there is nothing to wait
+        // for. That can be wrong, but it hides nobody.
+        if report.sure || looks_like_question(&f) {
+            if !report.sure && self.known.verdict(&report) == Verdict::Answered {
+                return Err("reply");
+            }
+            let raw = self.raw(e);
+            return self.reaches(&report, ts, raw, Counted::Yes, found);
+        }
+        self.waiting.push_back(Waiting {
+            until: self.latest + self.cfg.unasked_wait_secs * SECOND,
+            ts,
+            report,
+            raw: self.raw(e),
+        });
+        Ok(())
+    }
+
+    /// Judges what has waited long enough, or everything.
+    fn judge_waiting(&mut self, all: bool) -> Vec<Detection> {
+        let mut out = Vec::new();
+        loop {
+            let full = self.waiting.len() > self.cfg.limits.max_waiting;
+            let due = |w: &Waiting| all || full || w.until <= self.latest;
+            if !self.waiting.front().is_some_and(due) {
+                return out;
+            }
+            let Some(w) = self.waiting.pop_front() else {
+                return out;
+            };
+            let how = match self.known.verdict(&w.report) {
+                Verdict::Answered => None,
+                Verdict::Began => Some(Counted::Yes),
+                Verdict::Unknown if looks_like_answer(&w.report.flow) => Some(Counted::Unasked),
+                Verdict::Unknown => Some(Counted::Yes),
+            };
+            let mut found = Vec::new();
+            let r = match how {
+                None => Err("reply"),
+                Some(how) => self.reaches(&w.report, w.ts, w.raw, how, &mut found),
+            };
+            if let Err(why) = r {
+                self.skip(why);
+            }
+            self.table_full(&mut found);
+            out.extend(found.into_iter().filter_map(|f| self.report(f, w.ts)));
+        }
+    }
+
+    /// Counts that somebody inside reached out to a host and a port.
+    fn reaches(
+        &mut self,
+        r: &Report,
+        ts: i64,
+        raw: Raw,
+        how: Counted,
+        found: &mut Vec<Found>,
+    ) -> Result<(), &'static str> {
+        if !self.known.count(r, how) {
             return Err("same_connection");
         }
-        let max = self.cfg.evidence_max;
-        let raw = self.raw(e);
+        let (src, dst, proto) = (r.flow.src_ip, r.flow.dst_ip, r.flow.proto);
+        let who = EntityId::address(src).to_string();
+        let unasked = how == Counted::Unasked;
+        let from = match r.flow.src_port.filter(|_| unasked) {
+            Some(p) => format!(" from port {p}, unasked,"),
+            None => String::new(),
+        };
+        let (clock, max) = (self.latest, self.cfg.evidence_max);
         // Browsing reaches many outside hosts; only inside hosts are counted
         // unless the configuration says otherwise.
-        if self.cfg.host_sweep_external || inside(&dst) {
-            let t = self.cfg.host_sweep;
-            let n = self.hosts.add(&src, ts, dst, raw.clone());
-            if n >= t.threshold {
-                let who = EntityId::address(src).to_string();
-                let summary = format!("{who} reached {n} hosts in {} s", t.window_secs);
-                let (values, evidence) = shown(&self.hosts, &src, max, |a| a.to_string());
-                found.push(Found {
-                    rule: "host_sweep",
-                    confidence: Confidence::Medium,
-                    entity: who,
-                    summary,
-                    counted: "hosts",
-                    threshold: t.threshold,
-                    window_secs: t.window_secs,
-                    observed: n,
-                    values,
-                    evidence,
-                });
-            }
+        let inside = self.cfg.internal.iter().any(|n| n.contains(&dst));
+        if self.cfg.host_sweep_external || inside {
+            let mut t = self.cfg.host_sweep;
+            let hit = if unasked {
+                let port = (src, proto, r.flow.dst_port.unwrap_or(0));
+                let one = (self.unasked_hosts_port).add(&port, ts, clock, dst, raw.clone());
+                let any = (self.unasked_hosts).add(&src, ts, clock, dst, raw.clone());
+                if one.is_none() {
+                    t.threshold = self.unasked_hosts.threshold();
+                }
+                one.or(any)
+            } else {
+                self.hosts.add(&src, ts, clock, dst, raw.clone())
+            };
+            found.extend(hit.map(|h| {
+                let what = |n, s| format!("{who} reached{from} {n} hosts in {s} s");
+                finding("host_sweep", &who, "hosts", t, h, max, what, |a| {
+                    a.to_string()
+                })
+            }));
         }
-        if let Some(port) = f.dst_port {
-            let t = self.cfg.port_sweep;
-            let key = (src, dst);
-            let n = self.ports.add(&key, ts, (f.proto, port), raw);
-            if n >= t.threshold {
-                let who = EntityId::address(src).to_string();
-                let summary = format!("{who} tried {n} ports of {dst} in {} s", t.window_secs);
-                let (values, evidence) = shown(&self.ports, &key, max, |(p, n)| format!("{p}/{n}"));
-                found.push(Found {
-                    rule: "port_sweep",
-                    confidence: Confidence::Medium,
-                    entity: who,
-                    summary,
-                    counted: "ports",
-                    threshold: t.threshold,
-                    window_secs: t.window_secs,
-                    observed: n,
-                    values,
-                    evidence,
-                });
-            }
+        if let Some(port) = r.flow.dst_port {
+            let mut t = self.cfg.port_sweep;
+            let w = if unasked {
+                t.threshold = self.unasked_ports.threshold();
+                &mut self.unasked_ports
+            } else {
+                &mut self.ports
+            };
+            let hit = w.add(&(src, dst), ts, clock, (proto, port), raw);
+            found.extend(hit.map(|h| {
+                let what = |n, s| format!("{who} tried{from} {n} ports of {dst} in {s} s");
+                let port = |(p, n): &(u8, u16)| format!("{p}/{n}");
+                finding("port_sweep", &who, "ports", t, h, max, what, port)
+            }));
         }
         Ok(())
+    }
+}
+
+/// Makes a finding of a threshold that was reached. `what` says it in words,
+/// given the number and the seconds.
+#[allow(clippy::too_many_arguments)]
+fn finding<V>(
+    rule: &'static str,
+    who: &str,
+    counted: &'static str,
+    t: Threshold,
+    h: Hit<V>,
+    max: usize,
+    what: impl Fn(usize, i64) -> String,
+    name: impl Fn(&V) -> String,
+) -> Found {
+    let mut bytes = 0;
+    let evidence = h.evidence.iter().take(max).take_while(|e| {
+        bytes += e.len();
+        bytes <= MAX_SHOWN
+    });
+    let (rule, summary) = if h.late {
+        let n = h.n;
+        let s = format!(
+            "{who}: {n} {counted} were reported too late to tell whether this is a {rule}; connections may have been held open to hide one"
+        );
+        ("late_events", s)
+    } else {
+        (rule, what(h.n, t.window_secs))
+    };
+    Found {
+        rule,
+        confidence: Confidence::Medium,
+        entity: who.into(),
+        summary,
+        counted,
+        threshold: t.threshold,
+        window_secs: t.window_secs,
+        observed: h.n,
+        values: h.values.iter().take(max).map(name).collect(),
+        evidence: evidence.map(parsed).collect(),
     }
 }
 
@@ -708,29 +873,4 @@ fn short(name: &str) -> String {
     name.hash(&mut h);
     let start = start_of(name, 100);
     format!("{start}...{:016x}", h.finish())
-}
-
-fn shown<K, V>(
-    w: &Window<K, V>,
-    k: &K,
-    max: usize,
-    f: impl Fn(&V) -> String,
-) -> (Vec<String>, Vec<Value>)
-where
-    K: Clone + Eq + Hash + Ord,
-    V: Clone + Eq + Hash + Ord,
-{
-    let all = w.values(k);
-    let values = all.iter().take(max).map(|v| f(v.0)).collect();
-    let mut bytes = 0;
-    let evidence = all
-        .iter()
-        .filter_map(|v| v.2)
-        .take(max)
-        .take_while(|e| {
-            bytes += e.len();
-            bytes <= MAX_SHOWN
-        })
-        .map(parsed);
-    (values, evidence.collect())
 }

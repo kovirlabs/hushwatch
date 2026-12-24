@@ -22,7 +22,11 @@ impl Run {
     fn all(events: impl IntoIterator<Item = (Format, Value)>) -> Run {
         let mut r = Run::new("");
         events.into_iter().for_each(|e| r.see(e));
+        r.finish();
         r
+    }
+    fn finish(&mut self) {
+        self.1.extend(self.0.finish());
     }
     fn fired(&self) -> Vec<(&str, &str)> {
         self.1.iter().map(|d| (d.rule, d.entity.as_str())).collect()
@@ -150,7 +154,9 @@ fn whoever_saw_the_beginning_is_believed() {
     assert_eq!(r.not_used("same_connection"), 0, "the right side counts");
     r.see(suricata(0, 5, client, server, "TCP", "1b"));
     r.see(ipfix(0, client, server, 6, 0x1b));
+    r.finish();
     assert_eq!(r.not_used("same_connection"), 2);
+    assert_eq!(r.not_used("reply"), 1);
 }
 
 #[test]
@@ -197,26 +203,19 @@ fn a_long_connection_that_is_reported_every_minute_is_one() {
 fn a_dns_server_or_gateway_that_answers_is_no_sweeper() {
     let gw = "10.0.0.1";
     let client = |i: i64| format!("10.0.1.{i}");
-    // The beginning was not seen: the sensor had just started, or lost it.
-    let dns = (0..200).map(|i| zeek(i / 10, (gw, 53), (&client(i), 50000 + i as u16), "udp", "D"));
+    // The questions were not seen: the sensor had just started, or lost them.
+    // Up to four times the threshold that is let pass; see `hiding.rs`.
+    let port = |i: i64| 50000 + i as u16;
+    let dns = (0..150).map(|i| zeek(i / 10, (gw, 53), (&client(i), port(i)), "udp", "D"));
     assert_eq!(Run::all(dns).fired(), []);
-    let one = (0..200).map(|i| {
-        suricata(
-            i / 10,
-            30,
-            (gw, 53),
-            ("10.0.1.9", 1100 + i as u16),
-            "UDP",
-            "0",
-        )
-    });
+    let one = (0..150).map(|i| suricata(i / 10, 30, (gw, 53), ("10.0.1.9", port(i)), "UDP", "0"));
     assert_eq!(Run::all(one).fired(), []);
-    let web = (0..200).map(|i| zeek(i / 10, (gw, 443), (&client(i), 50000), "tcp", "HAda"));
+    let web = (0..150).map(|i| zeek(i / 10, (gw, 443), (&client(i), port(i)), "tcp", "HAda"));
     assert_eq!(Run::all(web).fired(), []);
-    // Every device asks for its address again after a power cut.
-    let dhcp = (0..200).map(|i| zeek(i / 10, (gw, 67), (&client(i), 68), "udp", "D"));
-    let r = Run::all(dhcp);
-    assert_eq!((r.fired().len(), r.not_used("reply")), (0, 200));
+    // Connections from before the sensor was started, with data both ways.
+    let hub = (0..200).map(|i| zeek(0, (gw, 40000), (&client(i), 6053), "tcp", "DdAa"));
+    let r = Run::all(hub);
+    assert_eq!((r.fired().len(), r.not_used("under_way")), (0, 200));
 }
 
 #[test]

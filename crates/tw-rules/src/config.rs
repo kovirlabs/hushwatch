@@ -46,10 +46,14 @@ pub struct Limits {
     /// Largest event kept whole as evidence; of a larger one the start.
     pub max_event_bytes: usize,
     /// Evidence each window keeps for all entities together. Without room
-    /// events still count, but are not shown.
+    /// events still count, but are not shown. For events that come late there
+    /// is up to two thirds of this and of `max_total_values` on top.
     pub max_evidence_bytes: usize,
     /// Connections remembered, to tell a second report from a new one.
     pub max_connections: usize,
+    /// Reports that wait for one of the question. Without room the oldest is
+    /// judged at once.
+    pub max_waiting: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -66,6 +70,14 @@ pub struct Config {
     /// Count outside hosts too.
     pub host_sweep_external: bool,
     pub port_sweep: Threshold,
+    /// Traffic from a server's port to a client's looks like an answer. When
+    /// nobody was seen to ask, it is counted by itself: many hosts at one port
+    /// against the threshold of `host_sweep`, and many hosts or ports of any
+    /// kind against this many times the thresholds. Raise it if the sensor or
+    /// the gateway sees only one direction of much of the traffic.
+    pub unasked_factor: usize,
+    /// How long to wait for a report of the question, in seconds.
+    pub unasked_wait_secs: i64,
     /// Wazuh rule groups that mean one failed sign-in. Groups of rules that
     /// already sum several failures would count them twice.
     pub failed_sign_in_groups: Vec<String>,
@@ -89,6 +101,7 @@ impl Default for Limits {
             max_event_bytes: 8 << 10,
             max_evidence_bytes: 24 << 20,
             max_connections: 100_000,
+            max_waiting: 4_000,
         }
     }
 }
@@ -115,6 +128,8 @@ impl Default for Config {
             host_sweep: t(40, 60),
             host_sweep_external: false,
             port_sweep: t(40, 60),
+            unasked_factor: 4,
+            unasked_wait_secs: 60,
             failed_sign_in_groups: [
                 "authentication_failed",
                 "invalid_login",
@@ -161,6 +176,11 @@ impl Config {
         if !(0..=MAX_SECS).contains(&c.max_ahead_secs) || !(0..=MAX_SECS).contains(&c.quiet_secs) {
             return Err(format!(
                 "max_ahead_secs and quiet_secs must be 0 to {MAX_SECS}"
+            ));
+        }
+        if c.unasked_factor < 1 || !(0..=MAX_SECS).contains(&c.unasked_wait_secs) {
+            return Err(format!(
+                "unasked_factor must be 1 or more, unasked_wait_secs 0 to {MAX_SECS}"
             ));
         }
         if c.limits.max_entities < 2 {

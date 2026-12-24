@@ -548,6 +548,7 @@ pub fn once(
     events.sort_by_key(|e| e.ts_micros);
     let mut rules = Rules::new(rules);
     let now = now_micros();
-    let found = events.iter().flat_map(|e| rules.see(e, now)).collect();
+    let mut found: Vec<_> = events.iter().flat_map(|e| rules.see(e, now)).collect();
+    found.extend(rules.finish());
     Ok((found, tally, rules.stats()))
 }

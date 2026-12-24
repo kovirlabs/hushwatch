@@ -53,10 +53,11 @@ fn detect(events: &[Event]) -> (Vec<Detection>, Rules) {
         )
         .unwrap(),
     );
-    let found = events
+    let mut found: Vec<_> = events
         .iter()
         .flat_map(|e| r.see(e, T0 + 60_000_000))
         .collect();
+    found.extend(r.finish());
     (found, r)
 }
 

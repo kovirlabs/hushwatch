@@ -125,16 +125,18 @@ pub fn mirror() -> (Pcap, Vec<GenFlow>) {
 
     // Answers whose beginning nobody saw: the gateway's DNS and a web server.
     let (_, answer) = payload::dns_pair(7, "www.example.com", v4([203, 0, 113], 80));
+    // Each client has ports of its own.
     for h in 100..100 + HOSTS {
+        let port = 50000 + 2 * u16::from(h);
         let t = at(4000 + i64::from(h));
-        let f = packet::udp(v4(a, 1), v4(a, h), 53, 50000, &answer, false, next());
+        let f = packet::udp(v4(a, 1), v4(a, h), 53, port, &answer, false, next());
         p.push(t, &tagged(&f, GATEWAY, mac(h), VLANS[0]));
         let page = payload::http_ok("x");
         let f = packet::tcp(
             v4(a, 2),
             v4(a, h),
             443,
-            50001,
+            port + 1,
             9,
             9,
             PSH | ACK,
