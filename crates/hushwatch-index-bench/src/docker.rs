@@ -3,10 +3,23 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 pub const INDEXER: &str = "wazuh/wazuh-indexer:4.14.10@sha256:1d2aeadb9de88c6d17ce12030606425deca5a210cdf5c87008843da38eb629ea";
 pub const MANAGER: &str = "wazuh/wazuh-manager:4.14.10@sha256:eabfa7ee4e63acb51c2130fa0583e30f843d030b091cf45a4fbd93d78fa21517";
-pub const NAME: &str = "hushwatch-bench";
+static NAME: OnceLock<&'static str> = OnceLock::new();
+
+/// The container and volume this tool makes. Runs that may happen side by
+/// side need names of their own, or one would remove the other's.
+pub fn name() -> &'static str {
+    NAME.get_or_init(|| "hushwatch-bench")
+}
+
+/// To be called before anything else here.
+pub fn use_name(n: &'static str) {
+    let _ = NAME.set(n);
+}
+
 const LABEL: &str = "hushwatch.bench";
 
 pub type Res<T> = Result<T, String>;
@@ -34,6 +47,8 @@ pub fn docker(args: &[&str]) -> Res<String> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum System {
     Hushwatch,
+    /// hushwatch-index without template numbers.
+    NoTemplates,
     /// The stock indexer with this much Java heap, in MB.
     Stock(u32),
 }
@@ -42,6 +57,7 @@ impl System {
     pub fn name(&self) -> String {
         match self {
             System::Hushwatch => "hushwatch-index".into(),
+            System::NoTemplates => "without templates".into(),
             System::Stock(mb) => format!("wazuh-indexer, heap {mb} MB"),
         }
     }
@@ -70,7 +86,7 @@ pub fn remove() -> Res<()> {
             ".Config.Labels"
         };
         let f = format!("{{{{index {f} \"{LABEL}\"}}}}");
-        match docker(&[kind, "inspect", "--format", &f, NAME]) {
+        match docker(&[kind, "inspect", "--format", &f, name()]) {
             Ok(l) => Ok(Some(l == "1")),
             Err(e) if e.to_lowercase().contains("no such") => Ok(None),
             Err(e) => Err(e),
@@ -78,11 +94,12 @@ pub fn remove() -> Res<()> {
     };
     for kind in ["container", "volume"] {
         match is(kind)? {
-            Some(true) if kind == "container" => drop(docker(&["container", "rm", "-f", NAME])?),
-            Some(true) => drop(docker(&["volume", "rm", NAME])?),
+            Some(true) if kind == "container" => drop(docker(&["container", "rm", "-f", name()])?),
+            Some(true) => drop(docker(&["volume", "rm", name()])?),
             Some(false) => {
                 return Err(format!(
-                    "a {kind} named {NAME} exists that this tool did not make; it was left alone"
+                    "a {kind} named {} exists that this tool did not make; it was left alone",
+                    name()
                 ));
             }
             None => {}
@@ -223,13 +240,13 @@ impl Setup {
     pub fn start(&self, s: &System, image: &str, l: &Limits) -> Res<Container> {
         remove()?;
         let label = format!("{LABEL}=1");
-        docker(&["volume", "create", "--label", &label, NAME])?;
+        docker(&["volume", "create", "--label", &label, name()])?;
         let (cpus, mem) = (list(&l.cpus), format!("{}m", l.memory_mb));
         let mut a: Vec<String> = [
             "run",
             "-d",
             "--name",
-            NAME,
+            name(),
             "--label",
             &label,
             "--cpuset-cpus",
@@ -250,11 +267,14 @@ impl Setup {
         let mut mount =
             |from: &str, to: &str| a.extend(["-v".into(), format!("{}:{to}:ro", self.file(from))]);
         match s {
-            System::Hushwatch => {
+            System::Hushwatch | System::NoTemplates => {
                 mount("users", "/run/users");
                 mount("node.pem", "/run/cert.pem");
                 mount("node.key", "/run/key.pem");
-                a.extend(["-v".into(), format!("{NAME}:/data")]);
+                a.extend(["-v".into(), format!("{}:/data", name())]);
+                if *s == System::NoTemplates {
+                    a.extend(["-e".into(), "HUSHWATCH_INDEX_TEMPLATES=0".into()]);
+                }
                 for e in [
                     "DATA=/data",
                     "USERS=/run/users",
@@ -278,7 +298,7 @@ impl Setup {
                 mount("admin.key", &format!("{c}/certs/admin-key.pem"));
                 a.extend([
                     "-v".into(),
-                    format!("{NAME}:/var/lib/wazuh-indexer"),
+                    format!("{}:/var/lib/wazuh-indexer", name()),
                     "-e".into(),
                     format!("OPENSEARCH_JAVA_OPTS=-Xms{heap}m -Xmx{heap}m"),
                     INDEXER.into(),
@@ -292,7 +312,7 @@ impl Setup {
             auth: (
                 "admin",
                 match s {
-                    System::Hushwatch => self.password.clone(),
+                    System::Hushwatch | System::NoTemplates => self.password.clone(),
                     // What the image is delivered with; it only listens on loopback.
                     System::Stock(_) => "admin".into(),
                 },
@@ -307,7 +327,7 @@ impl Setup {
 
 impl Container {
     fn find_port(&mut self) -> Res<()> {
-        let p = docker(&["port", NAME, "9200/tcp"])?;
+        let p = docker(&["port", name(), "9200/tcp"])?;
         let port = p
             .lines()
             .next()
@@ -318,22 +338,21 @@ impl Container {
     }
 
     pub fn stop(&self) -> Res<()> {
-        docker(&["stop", "-t", "120", NAME]).map(drop)
+        docker(&["stop", "-t", "120", name()]).map(drop)
     }
 
     pub fn start(&mut self) -> Res<()> {
-        docker(&["start", NAME])?;
+        docker(&["start", name()])?;
         // The port may be another one now.
         self.find_port()
     }
 
     pub fn disk(&self, s: &System) -> Res<u64> {
-        let dir = if *s == System::Hushwatch {
-            "/data"
-        } else {
-            "/var/lib/wazuh-indexer"
+        let dir = match s {
+            System::Hushwatch | System::NoTemplates => "/data",
+            System::Stock(_) => "/var/lib/wazuh-indexer",
         };
-        let o = docker(&["exec", NAME, "du", "-s", "--block-size=1", dir])?;
+        let o = docker(&["exec", name(), "du", "-s", "--block-size=1", dir])?;
         o.split_whitespace()
             .next()
             .and_then(|n| n.parse().ok())
@@ -343,20 +362,20 @@ impl Container {
     /// Memory the processes hold themselves, and the most the container
     /// used with file cache, in bytes.
     pub fn memory(&self) -> Res<(u64, u64)> {
-        let stat = docker(&["exec", NAME, "cat", "/sys/fs/cgroup/memory.stat"])?;
+        let stat = docker(&["exec", name(), "cat", "/sys/fs/cgroup/memory.stat"])?;
         let anon = stat
             .lines()
             .find_map(|l| l.strip_prefix("anon "))
             .and_then(|n| n.parse().ok())
             .ok_or("no memory figures")?;
-        let peak = docker(&["exec", NAME, "cat", "/sys/fs/cgroup/memory.peak"])?
+        let peak = docker(&["exec", name(), "cat", "/sys/fs/cgroup/memory.peak"])?
             .parse()
             .map_err(|_| "no memory peak")?;
         Ok((anon, peak))
     }
 
     pub fn log(&self) -> String {
-        docker(&["logs", "--tail", "30", NAME]).unwrap_or_default()
+        docker(&["logs", "--tail", "30", name()]).unwrap_or_default()
     }
 }
 
