@@ -1,0 +1,6 @@
+[submodule "third_party/wazuh-unifi-decoder"]
+	path = third_party/wazuh-unifi-decoder
+	url = https://github.com/evangress/wazuh-unifi-decoder
+[submodule "third_party/wazuh-unifi-rules"]
+	path = third_party/wazuh-unifi-rules
+	url = https://github.com/evangress/wazuh-unifi-rules

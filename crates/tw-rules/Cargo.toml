@@ -1,0 +1,23 @@
+[package]
+name = "tw-rules"
+description = "Built-in detections: canary, spraying and stuffing, fast reconnaissance"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tw-event.workspace = true
+tw-key.workspace = true
+tw-window.workspace = true
+ipnet.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tw-ingest.workspace = true

@@ -1,0 +1,493 @@
+//! The stages.
+
+use crate::config::Config;
+use crate::index::{Client, Doc, Stored, now_micros};
+use crate::tail::{Place, Tail, free};
+use serde_json::{Value, json};
+use stagelanes_arch::{Priority, Topology};
+use stagelanes_pipe::{CorePlan, StageCtx, StageSpec, link, spawn_stage};
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{JoinHandle, sleep};
+use std::time::{Duration, Instant};
+use tw_event::Event;
+use tw_ingest::{Counts, Format, Reject, Tally, read_line};
+use tw_rules::{Detection, Rules};
+
+/// Entries between two stages. Few, because each can hold a large event.
+const LINK: usize = 128;
+/// Bytes of detections held in memory while the index does not answer. After
+/// that the stages wait, and the files hold the rest.
+const MAX_WAITING: usize = 32 << 20;
+/// Largest file of detections the index refused. More are only counted.
+const MAX_SET_ASIDE: u64 = 16 << 20;
+const SECOND: Duration = Duration::from_secs(1);
+
+struct Line {
+    input: usize,
+    text: Vec<u8>,
+    place: Place,
+}
+
+struct Parsed {
+    input: usize,
+    event: Option<Box<Event>>,
+    place: Place,
+}
+
+enum Out {
+    Found(Box<Doc>),
+    /// Every line of an input before this place has been looked at.
+    Done(usize, Place),
+}
+
+#[derive(Default)]
+struct Waiting {
+    found: VecDeque<Doc>,
+    bytes: usize,
+    done: BTreeMap<usize, Place>,
+}
+
+#[derive(Default)]
+struct Shared {
+    stop: AtomicBool,
+    tally: Mutex<Tally>,
+    rules: Mutex<tw_rules::Stats>,
+    waiting: Mutex<Waiting>,
+    /// The last stage has ended; nothing more will be added to `waiting`.
+    ended: AtomicBool,
+    behind: Mutex<BTreeMap<String, u64>>,
+    truncated: AtomicU64,
+    lost_places: AtomicU64,
+    read_errors: AtomicU64,
+    stored: AtomicU64,
+    /// Taken from `waiting` and not stored yet.
+    held: AtomicU64,
+    without_evidence: AtomicU64,
+    set_aside: AtomicU64,
+    failed_writes: AtomicU64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Polls hard while there is work, then sleeps between polls.
+struct Idler(u32);
+
+impl Idler {
+    fn worked(&mut self, ctx: &mut StageCtx) {
+        self.0 = 0;
+        ctx.busy();
+    }
+    fn wait(&mut self, ctx: &mut StageCtx) {
+        self.0 = self.0.saturating_add(1);
+        ctx.idle();
+        if self.0 > 200 {
+            sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// The places to go on from, on disk.
+type Places = BTreeMap<String, Place>;
+
+fn places_file(state: &Path) -> PathBuf {
+    state.join("places.json")
+}
+
+fn read_places(state: &Path) -> Result<Places, String> {
+    let p = places_file(state);
+    match std::fs::read(&p) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Places::new()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+fn write_places(state: &Path, places: &Places) -> std::io::Result<()> {
+    let new = state.join("places.new");
+    let f = std::fs::File::create(&new)?;
+    serde_json::to_writer(&f, places)?;
+    f.sync_all()?;
+    std::fs::rename(new, places_file(state))
+}
+
+pub struct Engine {
+    shared: Arc<Shared>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Engine {
+    pub fn start(cfg: Config) -> Result<Engine, String> {
+        let mut rules = Rules::new(cfg.rules.clone());
+        let client = Client::new(&cfg.index)?;
+        std::fs::create_dir_all(&cfg.state).map_err(|e| format!("{}: {e}", cfg.state.display()))?;
+        let places = read_places(&cfg.state)?;
+        let shared = Arc::new(Shared::default());
+
+        let mut inputs = Vec::new();
+        for i in &cfg.inputs {
+            let format = Format::from_name(&i.format).ok_or("unknown format")?;
+            let name = i.path.display().to_string();
+            let t = Tail::new(i.path.clone(), places.get(&name).copied());
+            if t.lost_place {
+                shared.lost_places.fetch_add(1, Relaxed);
+                eprintln!(
+                    "hushwatch-engine: {name} was replaced while the engine was stopped; lines may be missing"
+                );
+            }
+            inputs.push((name, format, t));
+        }
+        let formats: Vec<Format> = inputs.iter().map(|i| i.1).collect();
+
+        let mut cores = Vec::new();
+        if cfg.pin {
+            let t = Topology::detect().map_err(|e| format!("cores: {e}"))?;
+            cores = CorePlan::for_socket(&t, 0)
+                .take(4)
+                .map_err(|e| e.to_string())?;
+        }
+        let spec = |name: &str, n: usize| StageSpec {
+            name: name.into(),
+            cpu: cores.get(n).copied(),
+            priority: Priority::Normal,
+        };
+        let (mut line_tx, mut line_rx) = link::<Line, LINK>();
+        let (mut event_tx, mut event_rx) = link::<Parsed, LINK>();
+        let (mut out_tx, mut out_rx) = link::<Out, LINK>();
+        let mut stages = Vec::new();
+
+        let s = shared.clone();
+        stages.push(spawn_stage(spec("read", 0), move |ctx| {
+            let mut idler = Idler(0);
+            let mut looked = Instant::now() - SECOND;
+            ctx.ready();
+            while !s.stop.load(Relaxed) {
+                let mut n = 0;
+                for (input, (_, _, tail)) in inputs.iter_mut().enumerate() {
+                    let r = tail.read(|text, place| line_tx.send(Line { input, text, place }));
+                    match r {
+                        Ok(k) => n += k,
+                        Err(_) => {
+                            s.read_errors.fetch_add(1, Relaxed);
+                        }
+                    }
+                }
+                if looked.elapsed() >= SECOND {
+                    looked = Instant::now();
+                    let b = inputs
+                        .iter()
+                        .map(|(n, _, t)| (n.clone(), t.behind()))
+                        .collect();
+                    *lock(&s.behind) = b;
+                    s.truncated
+                        .store(inputs.iter().map(|i| i.2.truncated).sum(), Relaxed);
+                }
+                if n > 0 {
+                    idler.worked(ctx)
+                } else {
+                    idler.wait(ctx)
+                }
+            }
+        }));
+
+        let s = shared.clone();
+        stages.push(spawn_stage(spec("parse", 1), move |ctx| {
+            let mut idler = Idler(0);
+            ctx.ready();
+            loop {
+                let mut counts: BTreeMap<usize, Counts> = BTreeMap::new();
+                let got = line_rx.recv_with(256, |l| {
+                    let c = counts.entry(l.input).or_default();
+                    c.lines_in += 1;
+                    let r = std::str::from_utf8(&l.text)
+                        .map_err(|_| Reject::Malformed)
+                        .and_then(|t| read_line(formats[l.input], t));
+                    let event = match r {
+                        Ok(e) => {
+                            c.events_out += 1;
+                            Some(Box::new(e))
+                        }
+                        Err(e) => {
+                            *c.rejects.entry(e.reason()).or_default() += 1;
+                            None
+                        }
+                    };
+                    event_tx.send(Parsed {
+                        input: l.input,
+                        event,
+                        place: l.place,
+                    });
+                });
+                for (i, c) in &counts {
+                    lock(&s.tally).add(formats[*i].source(), c);
+                }
+                match got {
+                    None => break,
+                    Some(0) => idler.wait(ctx),
+                    Some(_) => idler.worked(ctx),
+                }
+            }
+        }));
+
+        let s = shared.clone();
+        stages.push(spawn_stage(spec("detect", 2), move |ctx| {
+            let mut idler = Idler(0);
+            ctx.ready();
+            loop {
+                let mut done = BTreeMap::new();
+                let now = now_micros();
+                let got = event_rx.recv_with(256, |p| {
+                    if let Some(e) = &p.event {
+                        out_tx.send_all(
+                            rules
+                                .see(e, now)
+                                .into_iter()
+                                .map(|d| Out::Found(Box::new(Doc::new(&d)))),
+                        );
+                    }
+                    done.insert(p.input, p.place);
+                });
+                out_tx.send_all(done.into_iter().map(|(i, p)| Out::Done(i, p)));
+                match got {
+                    None => break,
+                    Some(0) => idler.wait(ctx),
+                    Some(_) => {
+                        *lock(&s.rules) = rules.stats();
+                        idler.worked(ctx);
+                    }
+                }
+            }
+        }));
+
+        let s = shared.clone();
+        stages.push(spawn_stage(spec("output", 3), move |ctx| {
+            let mut idler = Idler(0);
+            ctx.ready();
+            loop {
+                if lock(&s.waiting).bytes >= MAX_WAITING && !s.stop.load(Relaxed) {
+                    idler.wait(ctx);
+                    continue;
+                }
+                let got = out_rx.recv_with(256, |o| {
+                    let mut w = lock(&s.waiting);
+                    match o {
+                        Out::Found(d) => {
+                            w.bytes += d.size();
+                            w.found.push_back(*d);
+                        }
+                        Out::Done(i, p) => {
+                            w.done.insert(i, p);
+                        }
+                    }
+                });
+                match got {
+                    None => break,
+                    Some(0) => idler.wait(ctx),
+                    Some(_) => idler.worked(ctx),
+                }
+            }
+            s.ended.store(true, Relaxed);
+        }));
+
+        let mut threads = Vec::new();
+        for h in stages {
+            let h = h.map_err(|e| e.to_string())?;
+            threads.push(std::thread::spawn(move || {
+                if h.join().is_err() {
+                    // A stage that has died cannot be mended here. Ending the
+                    // program lets it start again from the recorded place.
+                    eprintln!("hushwatch-engine: a stage failed");
+                    std::process::exit(1);
+                }
+            }));
+        }
+        let s = shared.clone();
+        threads.push(std::thread::spawn(move || {
+            deliver(&s, &cfg, &client, places)
+        }));
+        Ok(Engine { shared, threads })
+    }
+
+    /// The counters, as also stored in the index.
+    pub fn status(&self) -> Value {
+        self.shared.status()
+    }
+
+    /// Stops reading, finishes what was read and stores it.
+    pub fn stop(self) {
+        self.shared.stop.store(true, Relaxed);
+        for t in self.threads {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Shared {
+    fn status(&self) -> Value {
+        let now = jiff::Timestamp::now();
+        let tally = lock(&self.tally).clone();
+        json!({
+            "@timestamp": now.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+            "balanced": tally.balanced(),
+            "sources": tally.by_source,
+            "rules": *lock(&self.rules),
+            "bytes_not_read_yet": *lock(&self.behind),
+            "detections_stored": self.stored.load(Relaxed),
+            "detections_waiting": lock(&self.waiting).found.len() as u64 + self.held.load(Relaxed),
+            "detections_without_evidence": self.without_evidence.load(Relaxed),
+            "detections_set_aside": self.set_aside.load(Relaxed),
+            "failed_writes": self.failed_writes.load(Relaxed),
+            "read_errors": self.read_errors.load(Relaxed),
+            "inputs_truncated": self.truncated.load(Relaxed),
+            "places_lost": self.lost_places.load(Relaxed),
+        })
+    }
+}
+
+/// Keeps a detection the index will never take, where somebody can find it.
+fn set_aside(state: &Path, d: &Doc, why: &str) {
+    use std::io::Write;
+    let p = state.join("set_aside.jsonl");
+    let kept = (|| {
+        let mut f = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(&p)?;
+        if f.metadata()?.len() >= MAX_SET_ASIDE {
+            return Err(std::io::Error::other("it is full"));
+        }
+        writeln!(f, "{}", d.body)
+    })();
+    match kept {
+        Ok(()) => eprintln!(
+            "hushwatch-engine: the index refused a detection; it is in {}: {why}",
+            p.display()
+        ),
+        Err(e) => eprintln!(
+            "hushwatch-engine: the index refused a detection ({why}), and {} cannot take it: {e}",
+            p.display()
+        ),
+    }
+}
+
+/// Stores detections, then records how far the inputs are done with.
+fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places) {
+    let mut marks: BTreeMap<usize, VecDeque<(Instant, Place)>> = BTreeMap::new();
+    let mut batch = Waiting::default();
+    let mut prepared = false;
+    let mut told = Instant::now() - Duration::from_secs(60);
+    let mut tries_left = 5;
+    loop {
+        // `ended` first: what is taken after it was set is the last.
+        let ended = s.ended.load(Relaxed);
+        let stop = s.stop.load(Relaxed);
+        if batch.found.is_empty() {
+            batch = std::mem::take(&mut *lock(&s.waiting));
+        }
+        let r = (|| {
+            if !prepared {
+                client.prepare()?;
+                prepared = true;
+            }
+            let mut out = Stored::default();
+            let r = client.store(&mut batch.found, &mut out);
+            s.held.store(batch.found.len() as u64, Relaxed);
+            s.stored.fetch_add(out.stored, Relaxed);
+            s.without_evidence.fetch_add(out.without_evidence, Relaxed);
+            for (d, why) in &out.refused {
+                set_aside(&cfg.state, d, why);
+                s.set_aside.fetch_add(1, Relaxed);
+            }
+            r
+        })();
+        if let Err(e) = r {
+            s.failed_writes.fetch_add(1, Relaxed);
+            eprintln!("hushwatch-engine: cannot store detections, will try again: {e}");
+            if stop {
+                tries_left -= 1;
+                if tries_left == 0 {
+                    // The place is not recorded, so they are found again.
+                    return;
+                }
+            }
+            sleep(SECOND * 2);
+            continue;
+        }
+        let now = Instant::now();
+        let mut changed = false;
+        for (i, p) in std::mem::take(&mut batch.done) {
+            let q = marks.entry(i).or_default();
+            if q.back().is_none_or(|(t, _)| now - *t >= SECOND * 10) {
+                q.push_back((now, p));
+            }
+        }
+        let old = Duration::from_secs(cfg.replay_secs);
+        for (i, q) in &mut marks {
+            while q.len() > 1 && now - q[1].0 >= old {
+                q.pop_front();
+            }
+            let Some((t, p)) = q.front() else { continue };
+            let input = &cfg.inputs[*i];
+            let name = input.path.display().to_string();
+            if now - *t >= old && saved.get(&name) != Some(p) {
+                saved.insert(name, *p);
+                changed = true;
+            }
+        }
+        if changed {
+            match write_places(&cfg.state, &saved) {
+                Ok(()) => {
+                    for i in cfg.inputs.iter().filter(|i| i.consume) {
+                        if let Some(p) = saved.get(&i.path.display().to_string())
+                            && let Err(e) = free(&i.path, *p)
+                        {
+                            eprintln!(
+                                "hushwatch-engine: cannot free space of {}: {e}",
+                                i.path.display()
+                            );
+                        }
+                    }
+                }
+                Err(e) => eprintln!("hushwatch-engine: cannot record the places reached: {e}"),
+            }
+        }
+        if told.elapsed() >= Duration::from_secs(30) || ended {
+            told = Instant::now();
+            let v = s.status();
+            // The health check looks at the age of this file.
+            let _ = std::fs::write(cfg.state.join("status.json"), v.to_string());
+            if let Err(e) = client.status(&v) {
+                eprintln!("hushwatch-engine: cannot store the status: {e}");
+            }
+        }
+        if ended && lock(&s.waiting).found.is_empty() {
+            return;
+        }
+        sleep(Duration::from_millis(500));
+    }
+}
+
+/// Reads files once, in order of time, and returns what was found, without
+/// an index.
+pub fn once(
+    rules: tw_rules::Config,
+    files: &[(Format, PathBuf)],
+) -> Result<(Vec<Detection>, Tally, tw_rules::Stats), String> {
+    let mut events = Vec::new();
+    let mut tally = Tally::default();
+    for (f, p) in files {
+        let r = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        let c = tw_ingest::read(*f, std::io::BufReader::new(r), |e| events.push(e))
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+        tally.add(f.source(), &c);
+    }
+    events.sort_by_key(|e| e.ts_micros);
+    let mut rules = Rules::new(rules);
+    let now = now_micros();
+    let found = events.iter().flat_map(|e| rules.see(e, now)).collect();
+    Ok((found, tally, rules.stats()))
+}
