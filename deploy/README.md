@@ -31,6 +31,8 @@ cannot open. The search page takes the user `reader` and the password in
 ssh -L 5680:127.0.0.1:5680 USER@THIS-MACHINE     # then http://127.0.0.1:5680/_ui/
 ```
 
+Its page "Devices" shows the record described under "Devices on the network".
+
 "Grouped by message" next to the choice of index folds alerts whose messages
 differ only in names, addresses and numbers into one row for each log file or
 sender, with a count and the first and last time; a click shows the alerts.
@@ -156,6 +158,33 @@ Detections are deleted after `HW_KEEP_DAYS`, so set it to more than 14 first.
 The engine keeps a record of each device it learns of from the sensor and from
 UniFi's events. It raises no alarm.
 
+The page `http://127.0.0.1:5680/_ui/devices` shows it to the user `reader`: first
+the devices that nobody has confirmed, then the rest, and for each one its names,
+addresses, services and destinations. To name, confirm or delete one there, type
+the password of the user `owner` (`deploy/local/secrets/owner_password`) when it
+asks. The browser stays signed in as `reader`. Who changed what and when is at the
+end of the page.
+
+| Role in `users` | Searches | Sees devices | Changes devices | Writes to indices |
+| --- | --- | --- | --- | --- |
+| `reader` | yes | yes | no | no |
+| `owner` | yes | yes | yes | no |
+| `engine` | yes | hands them over | carries it out | yes |
+| `admin` | yes | no | no | yes |
+
+- **Whoever has the password of `reader` can see the habits of the house**: which
+  device was there when, and what it talked to.
+- The index has the record only in memory, and the engine sends all of it every
+  minute. After a restart of the index the page is empty until the engine calls,
+  which takes seconds. If the engine is stopped, the page says since when, and
+  takes no changes.
+- **Going back to a version before the page**: the older index does not know the
+  roles `owner` and `engine`, and does not start with them. Run the older
+  `start.sh`, which writes the older list of users. For the same reason, do not
+  use `--no-build` for the first start with the page.
+
+The same by command:
+
 ```
 e="docker compose --project-directory deploy exec engine hushwatch-engine devices /etc/hushwatch/engine.toml"
 $e                                        # all, one line each
@@ -165,7 +194,7 @@ $e delete 00:00:5e:00:53:01               # forget it and everything about it
 ```
 
 The last two work while the engine runs, and answer when it is on the disk. The
-lists are up to five minutes behind. What a device calls itself is its own
+lists of the command are up to five minutes behind, the page up to one. What a device calls itself is its own
 choice and proves nothing.
 
 - The key is the hardware address. Behind a router all have the router's, so a
@@ -193,7 +222,10 @@ choice and proves nothing.
 - Set `dhcp_servers` to the addresses of your DHCP servers (`$e ADDRESS` of any
   device shows which one it used). Then leases of others are not believed, and
   counted in `leases_from_other_servers`.
-- `delete` does not reach the logs and alerts that are stored elsewhere.
+- `delete` does not reach the logs and alerts that are stored elsewhere: the
+  index and the manager keep theirs for `HW_KEEP_DAYS`, the sensor for 72 hours.
+  If the engine is stopped, a deletion by command reaches the page when it runs
+  again, or at once if the index is restarted.
 - `devices` in `/data/status.json` has numbers only. `events_without_room` above
   0 means that some devices found no place.
 

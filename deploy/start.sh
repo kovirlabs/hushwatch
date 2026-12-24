@@ -32,6 +32,7 @@ mkdir -p local/secrets local/certs
 new() { [ -s "local/secrets/$1" ] || printf '%s%s' "$(openssl rand -hex 16)" "${2:-}" > "local/secrets/$1"; }
 new admin_password
 new reader_password
+new owner_password
 new wazuh_password
 new engine_password
 new dashboard_password
@@ -41,8 +42,9 @@ s() { cat "local/secrets/$1"; }
 cat > local/secrets/users.new <<X
 admin:admin:$(s admin_password)
 reader:reader:$(s reader_password)
+owner:owner:$(s owner_password)
 wazuh:admin:$(s wazuh_password)
-engine:admin:$(s engine_password)
+engine:engine:$(s engine_password)
 kibanaserver:admin:$(s dashboard_password)
 X
 cmp -s local/secrets/users.new local/secrets/users || cat local/secrets/users.new > local/secrets/users
@@ -105,3 +107,4 @@ docker compose $profile up -d $build --wait --wait-timeout 600
 [ -z "$again" ] || docker compose up -d --force-recreate --no-deps --wait --wait-timeout 600 manager
 ui=$(get HW_UI_PORT)
 echo "Search page: http://127.0.0.1:${ui:-5680}/_ui/  (user reader, password in deploy/local/secrets/reader_password)"
+echo "To name, confirm or delete devices there: user owner, password in deploy/local/secrets/owner_password"
