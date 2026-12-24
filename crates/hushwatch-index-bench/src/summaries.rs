@@ -171,13 +171,13 @@ fn cells(n: u64, varied: bool) -> Value {
 
 /// The same question put to the counts by hour: from the documents alone,
 /// the first time (which makes the tables), and with the tables there.
-fn hours(targets: &[Target]) -> Res<Value> {
+fn hours(targets: &[Target], by: By, one: bool) -> Res<Value> {
     let before = in_memory();
     let ask = |i: i64| Ask {
         from: START + i * 60_000,
         to: START + SPAN,
-        by: By::Hour,
-        agent: None,
+        by,
+        agent: one.then(|| "001".into()),
         location: None,
     };
     let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
@@ -234,10 +234,18 @@ pub fn measure(sizes: &[u64], machine: &str, samples: u64, work: &Path, busy: bo
                 .collect();
             let v = parts(&targets, &b).unwrap_or_else(|e| json!({"refused": e}));
             shapes.insert("baseline_by_hour".into(), v);
-            let hours = hours(&targets).unwrap_or_else(|e| json!({"refused": e}));
+            let mut asked = serde_json::Map::new();
+            for (name, by, one) in [
+                ("all_by_hour", By::Hour, false),
+                ("all_by_day", By::Day, false),
+                ("one_agent_by_hour_of_week", By::WeekHour, true),
+            ] {
+                let v = hours(&targets, by, one).unwrap_or_else(|e| json!({"refused": e}));
+                asked.insert(name.into(), v);
+            }
             results.push(
                 json!({"alerts": n, "varied": varied, "days": DAYS, "segments": segments,
-                "cells": cells(*n, varied), "searches": shapes, "counts_by_hour": hours}),
+                "cells": cells(*n, varied), "searches": shapes, "counts": asked}),
             );
             drop(targets);
             store.close().map_err(|e| e.to_string())?;
