@@ -176,6 +176,8 @@ fn main() -> std::process::ExitCode {
             o.cpus = o.limits.cpus.len();
             bench(&o)
         }),
+        // Started by the next one.
+        Some("counts-memory") if a.len() == 3 => counts::peak(&a[1], &a[2]),
         Some("counts") => options(&a[1..]).and_then(|o| {
             let v = counts::measure(&o.sizes, &o.machine, o.samples, &o.work, o.busy_ok)?;
             let out = o

@@ -64,13 +64,16 @@ pub fn index_of(ms: i64) -> String {
     format!("wazuh-alerts-4.x-{}", time(ms)[..10].replace('-', "."))
 }
 
-pub fn load(dir: &Path, n: u64, varied: bool) -> Res<Arc<Store>> {
-    let s = Store::open(Config {
+fn config(dir: &Path) -> Config {
+    Config {
         min_free: 0,
         keep_days: 0,
         ..Config::new(dir)
-    })
-    .map_err(|e| e.to_string())?;
+    }
+}
+
+pub fn load(dir: &Path, n: u64, varied: bool) -> Res<Arc<Store>> {
+    let s = Store::open(config(dir)).map_err(|e| e.to_string())?;
     for d in 0..DAYS {
         s.create_index(&index_of(START + d * 86_400_000), &mapping())
             .map_err(|e| e.to_string())?;
@@ -169,35 +172,64 @@ fn cells(n: u64, varied: bool) -> Value {
         "minute": of(60_000), "hour": of(3_600_000), "day": of(86_400_000)})
 }
 
-/// Kilobytes of memory this process has, or had at most.
-fn memory(what: &str) -> i64 {
+/// Kilobytes this process has allocated and touched; files it reads are not
+/// in it.
+fn memory() -> i64 {
     std::fs::read_to_string("/proc/self/status")
         .unwrap_or_default()
         .lines()
         .find_map(|l| {
-            l.strip_prefix(what)?
-                .split_whitespace()
-                .next()?
-                .parse()
-                .ok()
+            let n = l.strip_prefix("RssAnon:")?;
+            n.split_whitespace().next()?.parse().ok()
         })
         .unwrap_or(0)
 }
 
-/// Time and memory of the counts, and that each alert is in them once.
-fn asked(targets: &[Target], by: By, one: bool, alerts: u64) -> Res<Value> {
-    let ask = |i: i64| Ask {
+const ASKED: [(&str, By, bool); 3] = [
+    ("all_by_hour", By::Hour, false),
+    ("all_by_day", By::Day, false),
+    ("one_agent_by_hour_of_week", By::WeekHour, true),
+];
+
+fn ask(i: i64, by: By, one: bool) -> Ask {
+    Ask {
         from: START + i * 60_000,
         to: START + SPAN,
         by,
         agent: one.then(|| "001".into()),
         location: None,
-    };
-    // Starts the "at most" anew.
-    std::fs::write("/proc/self/clear_refs", "5").map_err(|e| e.to_string())?;
-    let before = memory("VmRSS:");
-    let first = counts(targets, &ask(0)).map_err(|e| e.to_string())?;
-    let peak = memory("VmHWM:") - before;
+    }
+}
+
+/// How much one question adds at most, looked at every millisecond. For a
+/// process of its own: in one that has done other work, what that left behind
+/// would be used again and nothing would be seen.
+pub fn peak(dir: &str, name: &str) -> Res<()> {
+    let (_, by, one) = ASKED
+        .into_iter()
+        .find(|a| a.0 == name)
+        .ok_or("no such question")?;
+    let store = Store::open(config(Path::new(dir))).map_err(|e| e.to_string())?;
+    let targets = store
+        .targets("wazuh-alerts-*", Lookup::default())
+        .map_err(|e| e.to_string())?;
+    let before = memory();
+    let most = std::thread::scope(|s| {
+        let work = s.spawn(|| counts(&targets, &ask(0, by, one)));
+        let mut most = 0;
+        while !work.is_finished() {
+            most = most.max(memory());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        most
+    });
+    println!("{}", most.max(memory()) - before);
+    Ok(())
+}
+
+/// Time of the counts, and that each alert is in them once.
+fn asked(targets: &[Target], by: By, one: bool, alerts: u64) -> Res<Value> {
+    let first = counts(targets, &ask(0, by, one)).map_err(|e| e.to_string())?;
     let n: usize = first.rows.iter().map(|r| r.1.len()).sum();
     let sum: u64 = first.rows.iter().flat_map(|r| &r.1).map(|c| c.1).sum();
     if !one && sum != alerts {
@@ -206,10 +238,10 @@ fn asked(targets: &[Target], by: By, one: bool, alerts: u64) -> Res<Value> {
     let mut ms = Vec::new();
     for i in 0..15 {
         let t = Instant::now();
-        counts(targets, &ask(i)).map_err(|e| e.to_string())?;
+        counts(targets, &ask(i, by, one)).map_err(|e| e.to_string())?;
         ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
-    Ok(json!({"ms": median(ms), "rows": first.rows.len(), "counts": n, "peak_extra_kb": peak}))
+    Ok(json!({"ms": median(ms), "rows": first.rows.len(), "counts": n}))
 }
 
 pub fn measure(sizes: &[u64], machine: &str, samples: u64, work: &Path, busy: bool) -> Res<Value> {
@@ -244,21 +276,23 @@ pub fn measure(sizes: &[u64], machine: &str, samples: u64, work: &Path, busy: bo
             let v = parts(&targets, &b).unwrap_or_else(|e| json!({"refused": e}));
             shapes.insert("baseline_by_hour".into(), v);
             let mut answers = serde_json::Map::new();
-            for (name, by, one) in [
-                ("all_by_hour", By::Hour, false),
-                ("all_by_day", By::Day, false),
-                ("one_agent_by_hour_of_week", By::WeekHour, true),
-            ] {
+            for (name, by, one) in ASKED {
                 let v = asked(&targets, by, one, *n).unwrap_or_else(|e| json!({"refused": e}));
                 answers.insert(name.into(), v);
+            }
+            drop(targets);
+            store.close().map_err(|e| e.to_string())?;
+            drop(store);
+            let me = std::env::current_exe().map_err(e)?;
+            for (name, ..) in ASKED {
+                let a = ["counts-memory", &dir.to_string_lossy(), name].map(String::from);
+                let kb = run(&me.to_string_lossy(), &a.each_ref().map(String::as_str))?;
+                answers[name]["peak_extra_kb"] = json!(kb.trim().parse::<i64>().unwrap_or(-1));
             }
             results.push(
                 json!({"alerts": n, "varied": varied, "days": DAYS, "segments": segments,
                 "cells": cells(*n, varied), "searches": shapes, "counts": answers}),
             );
-            drop(targets);
-            store.close().map_err(|e| e.to_string())?;
-            drop(store);
             std::fs::remove_dir_all(&dir).map_err(e)?;
             eprintln!("{n} alerts, varied {varied}: done");
         }
