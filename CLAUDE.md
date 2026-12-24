@@ -262,6 +262,7 @@ python3 lab/index/kill.py                             # kill -9 while writing; n
 lab/index/ui.sh                                       # the search page in a real browser, with hostile text
 cargo run --release -p hushwatch-index-bench -- smoke # does the benchmark work; not a measurement
 cargo run --release -p hushwatch-index-bench -- run --machine NAME   # see docs/index-benchmark.md
+cargo run --release -p hushwatch-index-bench -- counts --machine NAME   # T4: baselines by hour; no containers
 ```
 
 D3 (detections and the prototype):
@@ -288,6 +289,13 @@ cargo test -p tw-device                               # generated network, flood
 cargo test -p hushwatch-engine --test delivery the_record   # the real program, killed
 cargo run --release -p tw-device --example limits -- MACHINE   # memory and files when all is full
 hushwatch-engine devices CONFIG [TEXT]                # the list; also confirm and delete
+```
+
+D7a (signature hits as evidence):
+
+```
+cargo test -p tw-rules --test signatures              # every match in every order; floods; forged senders
+cargo run --release -p tw-rules --example signatures -- MACHINE   # cost of a hit
 ```
 
 (Add milestone-specific commands here as they appear.)

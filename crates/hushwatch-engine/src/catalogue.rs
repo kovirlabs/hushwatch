@@ -29,7 +29,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 pub use tw_event::clean;
@@ -220,6 +220,27 @@ impl Kind {
     }
 }
 
+/// Why a message is in a report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Odd {
+    New,
+    Rare,
+}
+
+impl Odd {
+    /// The rule that reports it.
+    pub fn rule(self) -> &'static str {
+        match self {
+            Odd::New => "new_message",
+            Odd::Rare => "rare_message",
+        }
+    }
+}
+
+/// Lines of a source remembered as new or rare.
+const ODD: usize = 200;
+
 /// The latest report of a kind. It is stored at once and again when it has
 /// grown, always under the same id.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -275,6 +296,10 @@ struct Kept {
     rare: u64,
     /// The last line counted of each input.
     lines: BTreeMap<String, u64>,
+    /// The latest lines that were new or rare, and which of the two. When they
+    /// are read again after a restart, the rules have to hear of it again.
+    #[serde(default)]
+    odd: VecDeque<(String, u64, Odd)>,
     reports: BTreeMap<Kind, Report>,
     templates: HashMap<u64, Entry>,
 }
@@ -385,6 +410,14 @@ impl Kept {
                 r.evidence.push(tw_rules::keep(raw, EVIDENCE_BYTES));
             }
         }
+    }
+
+    fn remember(&mut self, input: &str, line: u64, odd: Odd) -> Option<Odd> {
+        self.odd.push_back((input.into(), line, odd));
+        if self.odd.len() > ODD {
+            self.odd.pop_front();
+        }
+        Some(odd)
     }
 
     /// Removes the template that has been away for the longest beyond what is
@@ -766,7 +799,7 @@ impl Catalogue {
 
     /// Takes in one alert: line number `line` of `input`, dated `ts`. `wall` is
     /// the time by this machine's clock, and `now` must not be later than this
-    /// call.
+    /// call. Returns whether the message is new or rare and not only learned.
     #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
@@ -776,7 +809,7 @@ impl Catalogue {
         ts: Option<i64>,
         wall: i64,
         now: Instant,
-    ) {
+    ) -> Option<Odd> {
         let believed = ts.filter(|t| (wall - BACK..=wall + AHEAD).contains(t));
         let t = believed.unwrap_or(wall);
         if !self.slots.contains_key(&f.source) {
@@ -791,7 +824,7 @@ impl Catalogue {
                     let who = label_of(&f.source);
                     o.kept.report(Kind::Full, t, self.set.examples, who, raw);
                 }
-                return;
+                return None;
             }
             let k = Kept {
                 agent: f.source.agent.clone(),
@@ -806,12 +839,11 @@ impl Catalogue {
             self.slots.insert(f.source.clone(), Slot::new(k));
         }
         let (set, watched) = (&self.set, self.watched);
-        let Some(slot) = self.slots.get_mut(&f.source) else {
-            return;
-        };
+        let slot = self.slots.get_mut(&f.source)?;
         if slot.seen(input, line) {
             self.seen_before += 1;
-            return;
+            let mut odd = slot.kept.odd.iter();
+            return odd.find(|o| o.1 == line && o.0 == input).map(|o| o.2);
         }
         self.odd_time += u64::from(believed.is_none());
         slot.touch(now);
@@ -842,8 +874,9 @@ impl Catalogue {
                 k.rare += 1;
                 let example = shown(&format!("({bits:.1} bits) {}", e.text));
                 k.report(Kind::Rare, t, set.examples, example, raw);
+                return k.remember(input, line, Odd::Rare);
             }
-            return;
+            return None;
         }
         let text = clean(&f.text, TEXT);
         if kinds >= set.per_source {
@@ -856,7 +889,7 @@ impl Catalogue {
                 slot.full_until = until;
                 k.no_room += 1;
                 k.report(Kind::Full, t, set.examples, shown(&text), raw);
-                return;
+                return None;
             }
         }
         let mut e = Entry {
@@ -877,6 +910,10 @@ impl Catalogue {
             k.report(Kind::New, t, set.examples, shown(&e.text), raw);
         }
         k.templates.insert(f.id.0, e);
+        if learning {
+            return None;
+        }
+        k.remember(input, line, Odd::New)
     }
 
     /// What is to be stored now. Call it again only after [`Catalogue::write`]:

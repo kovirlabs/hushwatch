@@ -136,3 +136,23 @@ that it works.
 
 The generated alerts have few different templates, as real ones do. The cost
 of an index filled up to its limit of different templates is not part of this.
+
+## The cost of baselines by hour
+
+`GET /_hushwatch/counts` counts alerts by hour, source, rule and template
+(`docs/status/T4.md`). This compares it with the same question put as a search,
+in one process, without containers. **It has only been run on a busy machine,
+so its times are not speeds.**
+
+```
+cargo run --release -p hushwatch-index-bench -- counts --machine NAME
+```
+
+It writes `runs/NAME/<date>-t4-counts.json` with times, the most memory a count
+added, and how far alerts fold by minute, hour and day. It does not check that
+the machine is quiet: look at the load in the file. `--sizes` sets the number
+of alerts, `--work` where the throwaway index goes, and `--busy-ok` notes that
+the machine was busy.
+
+The tables of counts that were not adopted can be compared again on commit
+3533f40, where the command is called `summaries`.

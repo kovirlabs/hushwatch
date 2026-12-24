@@ -27,7 +27,7 @@ impl Rng {
     }
     /// Small numbers much more often than large ones, as names and
     /// addresses are in real logs.
-    fn skewed(&mut self, n: u64) -> u64 {
+    pub fn skewed(&mut self, n: u64) -> u64 {
         let u = self.below(1 << 20) as f64 / (1u64 << 20) as f64;
         ((n as f64).powf(u) - 1.0) as u64
     }

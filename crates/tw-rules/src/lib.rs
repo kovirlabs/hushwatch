@@ -10,6 +10,8 @@
 //! | `host_sweep` | an internal host reaches many hosts | medium |
 //! | `port_sweep` | an internal host tries many ports of one host | medium |
 //! | `late_events` | one of these had many events that came too late to tell whether they belong together | medium |
+//! | `signature` | a signature hit of a kind that counts by itself; see `signatures.rs` | medium, low if the sender can be forged |
+//! | `signature_and_...` | a signature hit and one of the above, or a new or rare message, about the same host within a window | that of the other, see `signatures.rs` |
 //! | `table_full` | more sources, accounts or targets at once than a window can follow, so that another finding may have been missed | medium |
 //!
 //! Time is the events' own, so the same input gives the same detections. An
@@ -35,19 +37,22 @@
 
 mod config;
 mod known;
+mod signatures;
 mod window;
 
 pub use config::Config;
 use config::Threshold;
+pub use signatures::{Settings as SignatureSettings, Stats as SignatureStats};
 
 use known::{Counted, Known, Report, Verdict};
 use serde::Serialize;
 use serde_json::{Value, json};
+use signatures::{Alert, Signatures, Subject, connection};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
-use tw_event::{Event, Flow, Source, proto};
+use tw_event::{Event, Flow, Source, clean, proto};
 use tw_key::EntityId;
 use tw_window::{Limits, Lost};
 use window::{Hit, Window};
@@ -100,6 +105,7 @@ pub struct Stats {
     /// What the windows could not count or keep, by reason. `entities` grows
     /// when somebody floods the rules with sources or targets.
     pub window_losses: BTreeMap<&'static str, u64>,
+    pub signatures: SignatureStats,
 }
 
 /// An event as text: far smaller than as a parsed value.
@@ -117,6 +123,7 @@ pub struct Rules {
     unasked_hosts: Window<IpAddr, IpAddr>,
     unasked_ports: Window<(IpAddr, IpAddr), (u8, u16)>,
     known: Known,
+    signatures: Signatures,
     waiting: VecDeque<Waiting>,
     /// The latest time any event has told of.
     latest: i64,
@@ -154,6 +161,8 @@ struct Found {
     values: Vec<String>,
     evidence: Vec<Value>,
     observed: usize,
+    /// The hosts it is about, for signature hits to match.
+    about: Vec<Subject>,
 }
 
 fn text<'a>(v: &'a Value, path: &str) -> Option<&'a str> {
@@ -214,6 +223,14 @@ fn culprit(e: &Event) -> (Option<String>, String) {
         return (Some(id), String::new());
     }
     (Some(id), format!(" ({})", about.join(", ")))
+}
+
+/// The device behind [`culprit`], by all that can be matched. Not by name.
+fn who_is(e: &Event) -> Vec<Subject> {
+    let c = e.client.clone().unwrap_or_default();
+    let addr = source_of(e).or(c.addr).and_then(Subject::address);
+    let mac = c.mac.and_then(Subject::mac);
+    addr.into_iter().chain(mac).collect()
 }
 
 /// First port of the range clients take their own port from. Linux starts
@@ -376,6 +393,7 @@ impl Rules {
             unasked_hosts: window(&cfg, cfg.host_sweep, more, 4),
             unasked_ports: window(&cfg, cfg.port_sweep, more, 4),
             known: Known::new(l.max_connections),
+            signatures: Signatures::new(cfg.signatures.clone(), cfg.evidence_max, l.max_values),
             waiting: VecDeque::new(),
             latest: i64::MIN,
             reported: HashMap::new(),
@@ -388,6 +406,7 @@ impl Rules {
 
     pub fn stats(&self) -> Stats {
         let mut s = self.stats.clone();
+        s.signatures = self.signatures.stats();
         for (_, l, _, late) in self.windows() {
             // Being late for the live window is no loss.
             let Lost {
@@ -439,9 +458,7 @@ impl Rules {
     /// machine's time when old files are being read, but the latest believable
     /// time of an event, moved on by what has gone by since.
     fn believable(&mut self, ts: i64, now: i64) -> Option<i64> {
-        let ahead = self.cfg.max_ahead_secs * SECOND;
-        if ts > now.saturating_add(ahead) {
-            self.stats.clock_ahead += 1;
+        if self.is_ahead(ts, now) {
             let (at, seen) = self.clock?;
             let gone = now.saturating_sub(seen).max(0);
             return Some(at.saturating_add(gone).min(now));
@@ -451,6 +468,10 @@ impl Rules {
             self.clock = Some((ts, now));
         }
         Some(ts)
+    }
+
+    fn is_ahead(&self, ts: i64, now: i64) -> bool {
+        ts > now.saturating_add(self.cfg.max_ahead_secs * SECOND)
     }
 
     /// Whether somebody touches a canary with this event.
@@ -465,25 +486,100 @@ impl Rules {
         let Some(ts) = e.ts_micros else {
             return self.skip("no_time");
         };
+        self.stats.clock_ahead += u64::from(self.is_ahead(ts, now));
         let believed = self.believable(ts, now);
         // It cannot have ended later than now, whatever it says.
         let told = believed.max(believed.and(e.end_micros).map(|t| t.min(now)));
         self.latest = self.latest.max(told.unwrap_or(i64::MIN));
         let mut out = self.judge_waiting(false);
         out.extend(self.look(e, believed, now));
+        out.extend(self.signatures.grown(self.latest, false));
         out
+    }
+
+    /// Takes in that an event that was seen has a message its source has never
+    /// or hardly sent (`rule`, as it is reported elsewhere), so that signature
+    /// hits on the hosts it names can be matched with it.
+    pub fn message(
+        &mut self,
+        rule: &'static str,
+        message: &str,
+        e: &Event,
+        now: i64,
+    ) -> Vec<Detection> {
+        // A sensor's hit is no second opinion on itself.
+        if source_of(e).is_some_and(|a| self.ignored(a))
+            || Alert::read(e, self.signatures.settings()).is_some()
+        {
+            return vec![];
+        }
+        let Some(ts) = e.ts_micros.and_then(|t| self.believable(t, now)) else {
+            return vec![];
+        };
+        let client = e.client.clone().unwrap_or_default();
+        // The agent's address is known to the manager. That of a syslog sender
+        // is not used: it is the gateway for all it tells of others.
+        let agent = text(&e.raw, "agent.ip").and_then(|a| a.parse().ok());
+        let ends = e.flow.map(|f| [f.src_ip, f.dst_ip]);
+        let about: Vec<Subject> = (source_of(e).into_iter())
+            .chain(client.addr)
+            .chain(ends.into_iter().flatten())
+            .chain(agent)
+            .filter(|a| !self.ignored(*a))
+            .filter_map(Subject::address)
+            .chain(client.mac.and_then(Subject::mac))
+            .collect();
+        let Some(who) = about.first() else {
+            return vec![];
+        };
+        let how = if rule == "rare_message" {
+            "hardly seen lately"
+        } else {
+            "never seen before"
+        };
+        let f = Found {
+            rule,
+            confidence: Confidence::Low,
+            entity: who.to_string(),
+            summary: format!("a message {how} names {who}: {}", clean(message, 160)),
+            counted: "",
+            threshold: 1,
+            window_secs: 0,
+            observed: 1,
+            values: vec![],
+            evidence: vec![parsed(&self.raw(e))],
+            about,
+        };
+        let d = self.signatures.found(&f, ts, self.latest, connection(e));
+        self.counted(d.into_iter().collect())
+    }
+
+    fn ignored(&self, a: IpAddr) -> bool {
+        self.cfg.ignore_sources.iter().any(|n| n.contains(&a))
+    }
+
+    /// Counts detections about signatures by rule.
+    fn counted(&mut self, all: Vec<Detection>) -> Vec<Detection> {
+        for d in &all {
+            *self.stats.detections.entry(d.rule).or_default() += 1;
+        }
+        all
     }
 
     /// Judges what still waits for a report of the question. Call it when
     /// there are no more events.
     pub fn finish(&mut self) -> Vec<Detection> {
-        self.judge_waiting(true)
+        let mut out = self.judge_waiting(true);
+        out.extend(self.signatures.grown(self.latest, true));
+        out
     }
 
     fn look(&mut self, e: &Event, believed: Option<i64>, now: i64) -> Vec<Detection> {
-        if let Some(a) = source_of(e)
-            && self.cfg.ignore_sources.iter().any(|n| n.contains(&a))
-        {
+        let alert = Alert::read(e, self.signatures.settings());
+        // An answer to one of your own scanners is not the doing of who gave it,
+        // and what somebody else did to a scanner is not the scanner's.
+        let by = alert.as_ref().map_or_else(|| source_of(e), |a| a.began);
+        if by.is_some_and(|a| self.ignored(a)) {
             return self.skip("ignored_source");
         }
         let mut found: Vec<Found> = Vec::new();
@@ -499,10 +595,14 @@ impl Rules {
             (None, None) => return self.skip("no_believable_time"),
         };
         let failed = canary.is_none() && self.failed_sign_in(e);
-        let looked = canary.is_some() || failed || self.is_connection(e);
+        // A canary is no evidence for itself.
+        let alert = alert.filter(|_| canary.is_none());
+        let looked = canary.is_some() || failed || alert.is_some() || self.is_connection(e);
         found.extend(canary);
+        let mut out = alert.map_or(vec![], |a| self.signature(&a, e, ts));
         if failed && !self.sign_in(e, ts, &mut found) {
-            return self.skip("sign_in_without_source_or_account");
+            self.skip("sign_in_without_source_or_account");
+            return out;
         }
         if self.is_connection(e)
             && let Err(why) = self.recon(e, ts, now, &mut found)
@@ -513,10 +613,39 @@ impl Rules {
             return self.skip("not_relevant");
         }
         self.table_full(&mut found);
-        found
-            .into_iter()
-            .filter_map(|f| self.report(f, ts))
-            .collect()
+        let of = if found.is_empty() {
+            None
+        } else {
+            connection(e)
+        };
+        out.extend(self.tell(found, ts, of));
+        out
+    }
+
+    fn signature(&mut self, a: &Alert, e: &Event, ts: i64) -> Vec<Detection> {
+        let within = |nets: &[ipnet::IpNet], a: IpAddr| nets.iter().any(|n| n.contains(&a));
+        let (inside, ignored) = (&self.cfg.internal, &self.cfg.ignore_sources);
+        let d = self.signatures.alert(
+            a,
+            ts,
+            self.latest,
+            e,
+            |a| within(inside, a),
+            |a| within(ignored, a),
+        );
+        self.counted(d)
+    }
+
+    /// Reports findings, and what signature hits there are to go with them.
+    fn tell(&mut self, found: Vec<Found>, ts: i64, of: Option<u64>) -> Vec<Detection> {
+        let mut out = Vec::new();
+        for f in found {
+            // Also when it is only a repeat, which may be about more hosts.
+            let more = self.signatures.found(&f, ts, self.latest, of);
+            out.extend(self.report(f, ts));
+            out.extend(self.counted(more.into_iter().collect()));
+        }
+        out
     }
 
     /// The event as kept for evidence.
@@ -588,6 +717,24 @@ impl Rules {
                 observed: keys,
                 values: vec![],
                 evidence: vec![],
+                about: vec![],
+            });
+        }
+        if let Some(n) = self.signatures.full() {
+            found.push(Found {
+                rule: "table_full",
+                confidence: Confidence::Medium,
+                entity: "rule:signature".into(),
+                summary: format!(
+                    "signature hits: {n} hosts and findings are followed, and some that were active had to be forgotten or left out: a flood may be hiding something"
+                ),
+                counted: "hosts and findings",
+                threshold: self.cfg.signatures.max_entities,
+                window_secs: 0,
+                observed: n,
+                values: vec![],
+                evidence: vec![],
+                about: vec![],
             });
         }
     }
@@ -659,6 +806,7 @@ impl Rules {
             observed: 1,
             values: vec![what],
             evidence: vec![parsed(&self.raw(e))],
+            about: who_is(e),
         })
     }
 
@@ -691,16 +839,18 @@ impl Rules {
         let hit = (self.spraying).add(&src, ts, clock, account.clone(), raw.clone());
         found.extend(hit.map(|h| {
             let what = |n, s| format!("{who} failed to sign in to {n} accounts in {s} s");
-            finding("spraying", &who, "accounts", t, h, max, what, |a| a.clone())
+            finding("spraying", &who, "accounts", t, h, max, what, |a| a.clone()).about(&[src])
         }));
         let who = format!("account:{account}");
         let t = self.cfg.stuffing;
         let hit = self.stuffing.add(&account, ts, clock, src, raw);
         found.extend(hit.map(|h| {
             let what = |n, s| format!("{who} failed to sign in from {n} sources in {s} s");
+            let sources = h.values.clone();
             finding("stuffing", &who, "sources", t, h, max, what, |a| {
                 a.to_string()
             })
+            .about(&sources)
         }));
         true
     }
@@ -806,7 +956,7 @@ impl Rules {
                 self.skip(why);
             }
             self.table_full(&mut found);
-            out.extend(found.into_iter().filter_map(|f| self.report(f, w.ts)));
+            out.extend(self.tell(found, w.ts, None));
         }
     }
 
@@ -859,6 +1009,7 @@ impl Rules {
                 finding("host_sweep", &who, "hosts", t, h, max, what, |a| {
                     a.to_string()
                 })
+                .about(&[src])
             }));
         }
         if let Some(port) = r.flow.dst_port {
@@ -873,7 +1024,7 @@ impl Rules {
             found.extend(hit.map(|h| {
                 let what = |n, s| format!("{who} tried{from} {n} ports of {dst} in {s} s");
                 let port = |(p, n): &(u8, u16)| format!("{p}/{n}");
-                finding("port_sweep", &who, "ports", t, h, max, what, port)
+                finding("port_sweep", &who, "ports", t, h, max, what, port).about(&[src])
             }));
         }
         Ok(())
@@ -918,6 +1069,14 @@ fn finding<V>(
         observed: h.n,
         values: h.values.iter().take(max).map(name).collect(),
         evidence: evidence.map(parsed).collect(),
+        about: vec![],
+    }
+}
+
+impl Found {
+    fn about(mut self, hosts: &[IpAddr]) -> Found {
+        self.about = hosts.iter().filter_map(|a| Subject::address(*a)).collect();
+        self
     }
 }
 
