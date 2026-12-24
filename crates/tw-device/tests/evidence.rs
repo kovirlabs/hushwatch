@@ -645,6 +645,35 @@ fn has_address(s: &Sim, m: Mac, a: &str) -> bool {
     s.get(m).unwrap().addresses.iter().any(|x| x.addr == a)
 }
 
+/// A device at home asks a guest's by its address, with a port behind it.
+#[test]
+fn an_address_with_something_around_it_is_no_name() {
+    let mut s = Sim::new(with_guests());
+    ack(&mut s, mac(false, 5), "10.20.0.5", "10.20.0.1", 86400);
+    let t = jiff::Timestamp::from_microsecond(s.wall()).unwrap();
+    let t = t.strftime("%Y-%m-%dT%H:%M:%S%.6f+0000").to_string();
+    for host in [
+        "10.50.0.7",
+        "10.50.0.7.",
+        "10.50.0.7:8080",
+        "[::ffff:10.50.0.7]",
+        "[::ffff:10.50.0.7]:8080",
+        "::ffff:10.50.0.7%3",
+        "fe80::10.50.0.7%3",
+        "home.example:8080",
+    ] {
+        let v = json!({"timestamp": t, "event_type": "http", "src_ip": "10.20.0.5",
+            "src_port": 50000, "dest_ip": OUT, "dest_port": 8080, "proto": "TCP",
+            "http": {"hostname": host}});
+        s.say(Format::SuricataEve, v);
+    }
+    let all = files(&s);
+    assert!(
+        all.contains("home.example") && !all.contains("10.50.0.7"),
+        "{all}"
+    );
+}
+
 /// A guest may bring along an address that a device at home has.
 #[test]
 fn names_from_a_guest_vlan_are_not_the_home_devices() {

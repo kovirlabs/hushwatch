@@ -129,6 +129,15 @@ pub struct Offer {
     pub days: Days,
 }
 
+/// Whether it is an address, also with brackets, a zone or a port around it. As
+/// a name it would get past the rules for guests.
+fn is_address(s: &str) -> bool {
+    let bare = s.trim_start_matches('[');
+    let bare = bare.split([']', '%']).next().unwrap_or(bare);
+    let host = bare.rsplit_once(':').map_or(bare, |(host, _)| host);
+    [bare, host].iter().any(|x| x.parse::<IpAddr>().is_ok())
+}
+
 /// The other end of a contact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -148,7 +157,7 @@ impl To {
             n.and_then(|n| s.get(n..))
                 .is_some_and(|x| x.eq_ignore_ascii_case(end))
         };
-        if !s.contains('.') || local(".arpa") || local(".local") || s.parse::<IpAddr>().is_ok() {
+        if !s.contains('.') || local(".arpa") || local(".local") || is_address(s) {
             return None;
         }
         let start = s.len().saturating_sub(DESTINATION);
