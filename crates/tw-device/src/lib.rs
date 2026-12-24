@@ -16,6 +16,12 @@
 //! apart as "behind it". Nothing is thrown away for that, because anybody on
 //! the same network can forge a packet that makes a device look like a router.
 //!
+//! An address that two devices claim is *disputed*: it counts for neither.
+//!
+//! **Guests** are counted, not described. While there are guest networks, only
+//! an address or a VLAN that is certainly not a guest's makes a record or adds
+//! to one.
+//!
 //! **Once.** Every line of an input has a number that stays the same when it is
 //! read again. Each device remembers the last one it has counted and is saved
 //! in one step with it, in a file of its own.
@@ -83,6 +89,10 @@ pub struct Settings {
     pub guest_networks: Vec<IpNet>,
     /// Their VLANs, in addition to the networks.
     pub guest_vlans: Vec<u16>,
+    /// The DHCP servers of this site. If there are any here, what others give is
+    /// not believed. The first one seen could be the wrong one, so none is
+    /// chosen without this.
+    pub dhcp_servers: Vec<IpAddr>,
 }
 
 impl Default for Settings {
@@ -101,6 +111,7 @@ impl Default for Settings {
             router_prefixes: 4,
             guest_networks: vec![],
             guest_vlans: vec![],
+            dhcp_servers: vec![],
         }
     }
 }

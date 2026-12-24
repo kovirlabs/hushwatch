@@ -1,7 +1,7 @@
 //! The record as text, for somebody to go through.
 
 use crate::book::{folder, read_all};
-use crate::device::{Address, Days, Device, How, NamedBy, To, day_of};
+use crate::device::{Address, Days, Device, Held, How, NamedBy, To, day_of, held};
 use crate::{DAY, Settings};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
@@ -113,7 +113,14 @@ fn one_line(d: &Device, set: &Settings, watched: i64) -> String {
     s
 }
 
-fn details(out: &mut String, d: &Device, routers: &HashSet<Mac>, set: &Settings, today: i32) {
+fn details(
+    out: &mut String,
+    d: &Device,
+    routers: &HashSet<Mac>,
+    set: &Settings,
+    disputed: impl Fn(&Address) -> bool,
+    today: i32,
+) {
     let router = routers.contains(&d.mac);
     for n in &d.names {
         let (a, b) = (time(n.first), time(n.last));
@@ -126,7 +133,12 @@ fn details(out: &mut String, d: &Device, routers: &HashSet<Mac>, set: &Settings,
             How::Seen => "was seen with",
         };
         let (from, to) = (time(a.from), time(a.to));
-        let _ = writeln!(out, "    {how} {}, {from} to {to}", a.addr);
+        let two = if disputed(a) {
+            ", disputed: another device uses it too"
+        } else {
+            ""
+        };
+        let _ = writeln!(out, "    {how} {}, {from} to {to}{two}", a.addr);
     }
     if let Some(p) = &d.passing {
         let (a, b) = (time(p.first), time(p.last));
@@ -210,7 +222,11 @@ pub fn list(state: &Path, set: &Settings, wall: i64, only: &str) -> Result<Strin
         shown.insert(d.mac);
         let _ = writeln!(out, "  {}", one_line(d, set, watched));
         if !only.is_empty() {
-            details(&mut out, d, &routers, set, day_of(wall));
+            let disputed = |a: &Address| {
+                let is_router = |d: &Device| routers.contains(&d.mac);
+                held(all.iter(), a.addr, wall, is_router) == Held::Disputed && a.covers(wall)
+            };
+            details(&mut out, d, &routers, set, disputed, day_of(wall));
         }
     }
     let mut may = suggestions(&all);

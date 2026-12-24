@@ -58,7 +58,17 @@ pub struct Address {
     pub to: i64,
     /// End of the lease, if there is one.
     pub until: Option<i64>,
+    /// When the device said that it gives it back. Only counts if it was not
+    /// seen with it afterwards: anybody can say so in its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) released: Option<i64>,
 }
+
+/// Connections are written down when they end, which can be a little later.
+const LEAVING: i64 = 60 * crate::SECOND;
+/// Whoever used an address this shortly before somebody else gets it has not
+/// given it up.
+const RECENT: i64 = 3600 * crate::SECOND;
 
 impl Address {
     /// Whether the device had it at `t`, as far as can be told.
@@ -66,6 +76,67 @@ impl Address {
         // Clocks of the tools differ a little.
         let end = self.to.saturating_add(DAY).max(self.until.unwrap_or(0));
         t >= self.from.saturating_sub(5 * crate::SECOND) && t <= end
+    }
+
+    fn given_up(&self, t: i64) -> bool {
+        self.released
+            .is_some_and(|r| r <= t && self.to <= r.saturating_add(LEAVING))
+    }
+}
+
+/// Whose an address is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Held {
+    /// It was given to nobody.
+    Nobody,
+    By(Mac),
+    /// Given to one while another one uses it.
+    Disputed,
+}
+
+/// Whose `a` is at `t`, among all that ever had it. `routers` tells who passes
+/// on the traffic of others.
+pub(crate) fn held<'a>(
+    all: impl Iterator<Item = &'a Device> + Clone,
+    a: IpAddr,
+    t: i64,
+    routers: impl Fn(&Device) -> bool,
+) -> Held {
+    let given = all.clone();
+    let given = given.filter_map(|d| Some((d, d.holds(a, How::Given, t)?)));
+    let given: Vec<_> = given.filter(|(_, x)| !x.given_up(t)).collect();
+    let lately = |x: &Address| x.to >= t.saturating_sub(DAY);
+    // Who was silent for a day makes way for one who was not.
+    let any = given.iter().any(|(_, x)| lately(x));
+    let live = given.iter().filter(|(_, x)| !any || lately(x));
+    let Some((owner, got)) = live.max_by_key(|(d, x)| (x.from, d.mac)) else {
+        return Held::Nobody;
+    };
+    let since = got.from;
+    // Seen there after the other one got it, or just before and without a sign
+    // that it left.
+    let claims = |d: &Device, x: &Address| {
+        let moved = |y: &Address| {
+            y.how == How::Given && y.addr != a && y.addr.is_ipv4() == a.is_ipv4() && y.from > x.to
+        };
+        // A lease that is over, but used since, was renewed unseen.
+        let holds = x.until.is_none_or(|u| u > since || x.to > u);
+        let stays = x.to >= since.saturating_sub(RECENT) && holds;
+        lately(x) && (x.to > since || stays && !d.addresses.iter().any(moved))
+    };
+    let leased = given
+        .iter()
+        .any(|(d, x)| d.mac != owner.mac && claims(d, x));
+    // One with a fixed address was there first.
+    let fixed = |d: &Device| {
+        let seen = d.holds(a, How::Seen, t);
+        let seen = seen.filter(|x| x.from < since && !x.given_up(t) && claims(d, x));
+        seen.is_some() && d.holds(a, How::Given, t).is_none() && !routers(d)
+    };
+    if leased || all.clone().any(|d| d.mac != owner.mac && fixed(d)) {
+        Held::Disputed
+    } else {
+        Held::By(owner.mac)
     }
 }
 
@@ -293,6 +364,10 @@ impl Device {
                 x.to = new.to;
                 x.until = new.until.or(x.until);
             }
+            // It has it again.
+            if new.until.is_some() || !x.given_up(new.to) {
+                x.released = None;
+            }
             return vec![];
         }
         let v4 = new.addr.is_ipv4();
@@ -308,6 +383,26 @@ impl Device {
         before.into_iter().filter(gone).collect()
     }
 
+    /// The device gives an address back.
+    pub(crate) fn release(&mut self, a: IpAddr, t: i64) {
+        for x in self.addresses.iter_mut().filter(|x| x.addr == a) {
+            x.released = x.released.max(Some(t));
+        }
+    }
+
+    /// Whether it was seen with this address in the last days.
+    pub(crate) fn knows(&self, a: IpAddr, t: i64) -> bool {
+        let same = |x: &&Address| x.addr == a && x.how == How::Seen;
+        let mut all = self.addresses.iter().filter(same);
+        all.any(|x| x.from <= t && x.to >= t.saturating_sub(PERIOD))
+    }
+
+    /// Whether it was seen with this address before it was taken for a router.
+    pub(crate) fn knew(&self, a: IpAddr, t: i64) -> bool {
+        let before = |x: &Address| self.passing.as_ref().is_some_and(|p| x.from < p.first);
+        self.holds(a, How::Seen, t).is_some_and(before)
+    }
+
     /// Whether it was merely seen with so many addresses within a day of `t`
     /// that they cannot all be its own.
     pub(crate) fn too_many(&self, set: &Settings, t: i64) -> bool {
@@ -316,8 +411,8 @@ impl Device {
         let mut nets: Vec<u128> = Vec::new();
         for x in self.addresses.iter().filter(lately) {
             match x.addr {
-                IpAddr::V4(a) if !v4.contains(&a) => v4.push(a),
-                // Every device has a link-local one, which is never passed on.
+                // Link-local ones are never passed on.
+                IpAddr::V4(a) if !a.is_link_local() && !v4.contains(&a) => v4.push(a),
                 IpAddr::V6(a) if !a.is_unicast_link_local() => {
                     let net = a.to_bits() >> 64;
                     if !nets.contains(&net) {

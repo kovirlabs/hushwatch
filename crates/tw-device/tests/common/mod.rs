@@ -22,7 +22,7 @@ pub fn mac(made_up: bool, n: u32) -> Mac {
 }
 
 pub fn inside() -> Vec<ipnet::IpNet> {
-    ["10.0.0.0/8", "fe80::/10"]
+    ["10.0.0.0/8", "fe80::/10", "fd00::/8"]
         .map(|n| n.parse().unwrap())
         .into()
 }
