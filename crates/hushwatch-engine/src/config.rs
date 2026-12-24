@@ -102,6 +102,9 @@ pub struct Config {
     /// New and rare messages; see [`Settings`].
     #[serde(default)]
     pub templates: Settings,
+    /// Which devices are on the network; see [`tw_device::Settings`].
+    #[serde(default)]
+    pub devices: tw_device::Settings,
 }
 
 fn replay() -> u64 {
@@ -120,6 +123,7 @@ impl Config {
         c.templates
             .check()
             .map_err(|e| format!("[templates] {e}"))?;
+        c.devices.check().map_err(|e| format!("[devices] {e}"))?;
         for i in &c.inputs {
             if Format::from_name(&i.format).is_none() {
                 return Err(format!("unknown input format {:?}", i.format));

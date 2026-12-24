@@ -130,6 +130,36 @@ rm "$auth"
 `doc_count` is the number of reports, `messages` that of the messages in them.
 Detections are deleted after `HW_KEEP_DAYS`, so set it to more than 14 first.
 
+## Devices on the network
+
+The engine keeps a record of each device it learns of from the sensor and from
+UniFi's events. It raises no alarm.
+
+```
+e="docker compose --project-directory deploy exec engine hushwatch-engine devices /etc/hushwatch/engine.toml"
+$e                                        # all, one line each
+$e printer                                # everything about those with this in a name or address
+$e confirm 00:00:5e:00:53:01 "Printer"    # this one is known, and called so
+$e delete 00:00:5e:00:53:01               # forget it and everything about it
+```
+
+The last two work while the engine runs, and answer when it is on the disk. The
+lists are up to five minutes behind. What a device calls itself is its own
+choice and proves nothing.
+
+- The key is the hardware address. Behind a router all have the router's, so a
+  router is marked as `passes on traffic of others`, and what is behind it is
+  not taken for its own.
+- Two devices that talk directly within one network do not pass the mirror
+  port, so that is not in the record.
+- Destinations are kept for 30 days. Addresses that a device made up, as phones
+  do, are dropped after 7 days unseen, unless confirmed.
+- **Guests are described like everybody else until `guest_networks` is set**
+  under `[devices]` in `deploy/engine/engine.toml`. Then they are only counted.
+- `delete` does not reach the logs and alerts that are stored elsewhere.
+- `devices` in `/data/status.json` has numbers only. `events_without_room` above
+  0 means that some devices found no place.
+
 ## Try it
 
 `deploy/demo.sh` sends generated attacks and ordinary events through the

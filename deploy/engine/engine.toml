@@ -116,6 +116,14 @@ consume = true
 # per_source = 500     # different messages kept for each
 # rare_bits = 10.0     # higher: fewer reports of rare messages
 
+# Which devices are on the network. All settings, with their defaults, are in
+# crates/tw-device/src/lib.rs. Without `guest_networks` guests are described
+# like everybody else.
+# [devices]
+# guest_networks = ["192.0.2.0/24"]   # counted there, not described
+# guest_vlans = [50]                  # in addition to the networks
+# routers = []                        # hardware addresses, if not recognised
+
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
 wazuh_rules = ["100102"]

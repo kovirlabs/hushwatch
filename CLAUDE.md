@@ -102,6 +102,7 @@ crates/
                 identity logs, OpenCanary/canary tokens
   tw-key/       Community ID, JA4 fields, entity IDs (join keys)
   tw-window/    sliding-window counters, per-entity baselines        (D3)
+  tw-device/    the record of which devices are on the network      (R2)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax; Sigma (D3+)
   tw-graph/     embedded entity graph, first-seen edges               (D5)
   tw-signal/    CUSUM, spectrogram, Lomb-Scargle, fusion via bytelanes (S1-S5)
@@ -278,6 +279,15 @@ T3 (new and rare messages):
 cargo test -p hushwatch-engine                        # catalogue: simulated weeks; delivery: the real program, killed
 cargo run --release -p hushwatch-engine --example rare -- MACHINE   # settings for rare messages, on generated sources
 hushwatch-engine templates CONFIG [TEXT]              # what was learned
+```
+
+R2 (record of devices):
+
+```
+cargo test -p tw-device                               # generated network, floods, crashes, orders
+cargo test -p hushwatch-engine --test delivery the_record   # the real program, killed
+cargo run --release -p tw-device --example limits -- MACHINE   # memory and files when all is full
+hushwatch-engine devices CONFIG [TEXT]                # the list; also confirm and delete
 ```
 
 (Add milestone-specific commands here as they appear.)

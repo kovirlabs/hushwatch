@@ -516,3 +516,85 @@ fn canaries_are_not_learned_and_unusable_alerts_are() {
     assert!(!list.contains("honeypot"), "{list}");
     assert!(list.contains("hidden behind a bad address"), "{list}");
 }
+
+/// A program that does not outlive the test, also if that fails.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The real program, killed again and again, with the sensor's log as an input
+/// whose space is given back, and with orders in between.
+#[test]
+fn the_record_of_devices_survives_being_killed() {
+    let (url, _) = index(|_, ops| Ok(vec![201; ops.len()]));
+    let d = tempfile::tempdir().unwrap();
+    let config = message_config(d.path(), &url);
+    let toml = std::fs::read_to_string(&config).unwrap();
+    let log = d.path().join("dhcp.log");
+    let toml = toml.replace(
+        "[templates]",
+        &format!(
+            "[[input]]\npath = '{}'\nformat = 'zeek-dhcp'\nconsume = true\n[templates]",
+            log.display()
+        ),
+    );
+    std::fs::write(&config, toml).unwrap();
+    let program = |args: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"));
+        c.args([args[0], config.to_str().unwrap()]).args(&args[1..]);
+        c.stderr(std::process::Stdio::null());
+        c
+    };
+    let ask = |args: &[&str]| {
+        let o = program(args).output().unwrap();
+        (o.status.success(), String::from_utf8(o.stdout).unwrap())
+    };
+    let say = |n: u64| {
+        let mut how = std::fs::File::options();
+        let mut f = how.append(true).create(true).open(&log).unwrap();
+        for i in 0..8 {
+            let ts = jiff::Timestamp::now().as_microsecond() as f64 / 1e6;
+            let line = json!({"ts": ts, "uids": ["C"], "mac": format!("00:00:5e:00:53:{i:02x}"),
+                "host_name": format!("host-{i}"), "assigned_addr": format!("10.0.0.{}", i + 1),
+                "msg_types": ["REQUEST", "ACK"], "filler": "x".repeat(1000), "n": n});
+            writeln!(f, "{line}").unwrap();
+        }
+    };
+    const ROUNDS: u64 = 10;
+    let key = "00:00:5e:00:53:03";
+    for round in 0..ROUNDS {
+        let e = Running(program(&["run"]).spawn().unwrap());
+        say(round);
+        // Long enough now and then for the place to move on.
+        std::thread::sleep(Duration::from_millis(300 + 900 * (round * 5 % 4)));
+        if round == 4 {
+            let (ok, text) = ask(&["devices", "confirm", key, "Printer"]);
+            assert!(ok && text.contains("Printer"), "{text}");
+        }
+        drop(e);
+    }
+    let e = Running(program(&["run"]).spawn().unwrap());
+    std::thread::sleep(Duration::from_secs(3));
+    // An order makes it write everything.
+    assert!(ask(&["devices", "confirm", key]).0);
+    let (_, text) = ask(&["devices", "host-"]);
+    let n = format!("DHCP: {ROUNDS} exchanges");
+    assert_eq!(text.matches(&n).count(), 8, "{text}");
+    assert_eq!(text.matches("Printer  confirmed").count(), 1, "{text}");
+    assert!(ask(&["devices", "delete", key]).0);
+    assert!(!ask(&["devices", "delete", key]).0);
+    drop(e);
+    // It reads old lines again and does not bring it back.
+    let e = Running(program(&["run"]).spawn().unwrap());
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(ask(&["devices", "confirm", "00:00:5e:00:53:04"]).0);
+    let (_, text) = ask(&["devices"]);
+    assert!(!text.contains(key) && !text.contains("Printer"), "{text}");
+    assert_eq!(text.matches("calls itself").count(), 7, "{text}");
+    drop(e);
+}
