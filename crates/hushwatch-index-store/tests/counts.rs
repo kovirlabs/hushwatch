@@ -1,11 +1,11 @@
 //! Counts by hour, source, template and rule against a plain count of the
 //! same documents. All data is made up here.
 
+use hushwatch_index_store::counts::{Ask, By, Counts, Row, counts};
 use hushwatch_index_store::index::Condition;
 use hushwatch_index_store::mapping::glob;
 use hushwatch_index_store::search::{self, Cursor};
 use hushwatch_index_store::store::{Action, Config, Lookup, Op, Store};
-use hushwatch_index_store::summaries::{Ask, By, Counts, Row, counts};
 use hushwatch_index_store::templates::{self, Tag};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,8 +70,6 @@ fn alert(r: &mut Rng, day: i64, several_times: bool) -> Value {
         // Right on an hour, or one off.
         t = t.div_euclid(HOUR) * HOUR + r.below(3) - 1;
     }
-    // The rule goes with the message, as a rule: otherwise nothing folds and
-    // no table is made.
     let kind = r.below(3);
     let word = ["accepted", "failed", "closed"][kind as usize];
     let kind = if r.one_in(50) { r.below(3) } else { kind };
@@ -208,10 +206,8 @@ fn refresh(s: &Store) {
     s.all().iter().for_each(|i| i.refresh().unwrap());
 }
 
-/// Compares some random questions. Returns how many segments were answered
-/// from tables and from documents.
-fn compare(s: &Store, m: &Model, r: &mut Rng, what: &str) -> (usize, usize) {
-    let mut used = (0, 0);
+/// Compares some random questions.
+fn compare(s: &Store, m: &Model, r: &mut Rng, what: &str) {
     for _ in 0..6 {
         let expr = if r.one_in(3) {
             index(r.below(3))
@@ -226,10 +222,7 @@ fn compare(s: &Store, m: &Model, r: &mut Rng, what: &str) -> (usize, usize) {
         let got = counts(&s.targets(&expr, how).unwrap(), &q).unwrap();
         let docs = m.iter().filter(|(k, _)| glob(&expr, &k.0)).map(|x| x.1);
         assert_eq!(flat(&got), plain(docs, &q), "{what}: {expr} {q:?}");
-        used.0 += got.from_tables;
-        used.1 += got.from_documents;
     }
-    used
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -247,7 +240,6 @@ fn copy_dir(from: &Path, to: &Path) {
 
 #[test]
 fn the_same_as_a_plain_count_whatever_happens() {
-    let (mut tables, mut documents) = (0, 0);
     for seed in 1..=3u64 {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let mut dir = tempfile::tempdir().unwrap();
@@ -305,14 +297,12 @@ fn the_same_as_a_plain_count_whatever_happens() {
                 }
             }
             refresh(&s);
-            let used = compare(
+            compare(
                 &s,
                 &m,
                 &mut r,
                 &format!("seed {seed} step {step} did {what}"),
             );
-            tables += used.0;
-            documents += used.1;
         }
         // The oldest day is removed.
         s.delete_index(&index(0)).unwrap();
@@ -320,7 +310,6 @@ fn the_same_as_a_plain_count_whatever_happens() {
         compare(&s, &m, &mut r, "after a day was removed");
         s.close().unwrap();
     }
-    assert!(tables > 50 && documents > 50, "{tables} {documents}");
 }
 
 #[test]
@@ -350,7 +339,6 @@ fn the_same_as_a_search_says() {
         location: None,
     };
     let c = counts(&t, &q).unwrap();
-    assert_eq!((c.from_tables, c.from_documents), (1, 0));
     let mut by: BTreeMap<(String, i64), u64> = BTreeMap::new();
     for ((row, at), n) in flat(&c) {
         if let (Some(t), Some(l)) = (row.template, row.location) {
@@ -382,6 +370,41 @@ fn the_same_as_a_search_says() {
     }
     // A template a location has twice in one alert is one row there too.
     assert_eq!(by, want);
+    s.close().unwrap();
+}
+
+/// An alert with several times is found by one of them; the others count only
+/// if they are asked for too.
+#[test]
+fn an_alert_at_several_times() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = open(dir.path());
+    create(&s, 1);
+    let a =
+        json!({"timestamp": [START, START + 1, START + HOUR, START + DAY], "agent": {"id": "000"}});
+    assert!(
+        s.bulk(vec![op(Action::Index, &index(0), "a", &a)])[0]
+            .result
+            .is_ok()
+    );
+    refresh(&s);
+    let t = s.targets(ALL, Lookup::default()).unwrap();
+    let ask = |to, by| {
+        let q = Ask {
+            from: START,
+            to,
+            by,
+            agent: None,
+            location: None,
+        };
+        counts(&t, &q).unwrap().rows[0].1.clone()
+    };
+    assert_eq!(ask(START + HOUR, By::Hour), [(START, 1)]);
+    assert_eq!(
+        ask(START + HOUR + 1, By::Hour),
+        [(START, 1), (START + HOUR, 1)]
+    );
+    assert_eq!(ask(START + DAY, By::Day), [(START, 1)]);
     s.close().unwrap();
 }
 
@@ -462,7 +485,6 @@ fn child_that_writes() {
 fn killed_in_the_middle_of_writes() {
     let dir = tempfile::tempdir().unwrap();
     let mut r = Rng(31);
-    let mut tables = 0;
     for round in 0..4 {
         let done = dir.path().join("acknowledged");
         let _ = std::fs::remove_file(&done);
@@ -508,9 +530,7 @@ fn killed_in_the_middle_of_writes() {
             let q = ask(&mut r);
             let got = counts(&s.targets(ALL, Lookup::default()).unwrap(), &q).unwrap();
             assert_eq!(flat(&got), plain(docs.iter(), &q), "round {round} {q:?}");
-            tables += got.from_tables;
         }
         s.close().unwrap();
     }
-    assert!(tables > 0);
 }

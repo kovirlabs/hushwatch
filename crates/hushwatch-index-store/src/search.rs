@@ -335,7 +335,7 @@ impl<'a> Scope<'a> {
         }
     }
 
-    pub(crate) fn seg(&self, i: usize) -> Seg<'a> {
+    fn seg(&self, i: usize) -> Seg<'a> {
         let (t, s) = self.segs[i];
         let t = &self.targets[t];
         Seg {

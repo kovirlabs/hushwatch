@@ -1,4 +1,4 @@
-//! What time summaries can save on top of what the store does already
+//! What baselines by hour cost: counted from the columns, and as a search
 //! (step T4). In this process, without a server or a container, so that the
 //! parts of a search can be timed by themselves.
 
@@ -6,10 +6,10 @@ use crate::corpus::{DAYS, Rng, SPAN, START, alert, time};
 use crate::docker::{Res, run};
 use crate::queries::SHAPES;
 use hushwatch_index_store::bits::Bits;
+use hushwatch_index_store::counts::{Ask, By, counts};
 use hushwatch_index_store::index::Condition;
 use hushwatch_index_store::search::{Scope, Target};
 use hushwatch_index_store::store::{Action, Config, Lookup, Op, Store};
-use hushwatch_index_store::summaries::{Ask, By, counts, counts_from_documents, in_memory};
 use hushwatch_index_store::templates::{self, Tag};
 use hushwatch_index_store::{aggs, query, search};
 use rayon::prelude::*;
@@ -169,10 +169,23 @@ fn cells(n: u64, varied: bool) -> Value {
         "minute": of(60_000), "hour": of(3_600_000), "day": of(86_400_000)})
 }
 
-/// The same question put to the counts by hour: from the documents alone,
-/// the first time (which makes the tables), and with the tables there.
-fn hours(targets: &[Target], by: By, one: bool) -> Res<Value> {
-    let before = in_memory();
+/// Kilobytes of memory this process has, or had at most.
+fn memory(what: &str) -> i64 {
+    std::fs::read_to_string("/proc/self/status")
+        .unwrap_or_default()
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix(what)?
+                .split_whitespace()
+                .next()?
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0)
+}
+
+/// Time and memory of the counts, and that each alert is in them once.
+fn asked(targets: &[Target], by: By, one: bool, alerts: u64) -> Res<Value> {
     let ask = |i: i64| Ask {
         from: START + i * 60_000,
         to: START + SPAN,
@@ -180,35 +193,31 @@ fn hours(targets: &[Target], by: By, one: bool) -> Res<Value> {
         agent: one.then(|| "001".into()),
         location: None,
     };
-    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
-    let (mut plain, mut kept, mut first, mut used) = (vec![], vec![], 0.0, (0, 0));
+    // Starts the "at most" anew.
+    std::fs::write("/proc/self/clear_refs", "5").map_err(|e| e.to_string())?;
+    let before = memory("VmRSS:");
+    let first = counts(targets, &ask(0)).map_err(|e| e.to_string())?;
+    let peak = memory("VmHWM:") - before;
+    let n: usize = first.rows.iter().map(|r| r.1.len()).sum();
+    let sum: u64 = first.rows.iter().flat_map(|r| &r.1).map(|c| c.1).sum();
+    if !one && sum != alerts {
+        return Err(format!("{sum} of {alerts} alerts were counted"));
+    }
+    let mut ms = Vec::new();
     for i in 0..15 {
         let t = Instant::now();
-        let a = counts(targets, &ask(i)).map_err(|e| e.to_string())?;
-        if i == 0 {
-            first = (ms(t) * 1000.0).round() / 1000.0;
-            used = (a.from_tables, a.from_documents);
-        } else {
-            kept.push(ms(t));
-        }
-        let t = Instant::now();
-        let b = counts_from_documents(targets, &ask(i)).map_err(|e| e.to_string())?;
-        plain.push(ms(t));
-        if a.rows != b.rows {
-            return Err("tables and documents gave different counts".into());
-        }
+        counts(targets, &ask(i)).map_err(|e| e.to_string())?;
+        ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
-    let now = in_memory();
-    Ok(
-        json!({"documents_only_ms": median(plain), "first_ms": first, "with_tables_ms": median(kept),
-        "segments_from_tables": used.0, "segments_from_documents": used.1,
-        "table_bytes": now.0 as i64 - before.0 as i64, "same_counts": true}),
-    )
+    Ok(json!({"ms": median(ms), "rows": first.rows.len(), "counts": n, "peak_extra_kb": peak}))
 }
 
 pub fn measure(sizes: &[u64], machine: &str, samples: u64, work: &Path, busy: bool) -> Res<Value> {
     let e = |e: std::io::Error| e.to_string();
     let load_before = std::fs::read_to_string("/proc/loadavg").map_err(e)?;
+    let line = |c: &str, a: &[&str]| run(c, a).unwrap_or_default().trim().to_string();
+    // Before the work, in case the files change meanwhile.
+    let commit = line("git", &["describe", "--always", "--dirty"]);
     let mut results = Vec::new();
     for n in sizes {
         for varied in [false, true] {
@@ -234,18 +243,18 @@ pub fn measure(sizes: &[u64], machine: &str, samples: u64, work: &Path, busy: bo
                 .collect();
             let v = parts(&targets, &b).unwrap_or_else(|e| json!({"refused": e}));
             shapes.insert("baseline_by_hour".into(), v);
-            let mut asked = serde_json::Map::new();
+            let mut answers = serde_json::Map::new();
             for (name, by, one) in [
                 ("all_by_hour", By::Hour, false),
                 ("all_by_day", By::Day, false),
                 ("one_agent_by_hour_of_week", By::WeekHour, true),
             ] {
-                let v = hours(&targets, by, one).unwrap_or_else(|e| json!({"refused": e}));
-                asked.insert(name.into(), v);
+                let v = asked(&targets, by, one, *n).unwrap_or_else(|e| json!({"refused": e}));
+                answers.insert(name.into(), v);
             }
             results.push(
                 json!({"alerts": n, "varied": varied, "days": DAYS, "segments": segments,
-                "cells": cells(*n, varied), "searches": shapes, "counts": asked}),
+                "cells": cells(*n, varied), "searches": shapes, "counts": answers}),
             );
             drop(targets);
             store.close().map_err(|e| e.to_string())?;
@@ -263,14 +272,13 @@ pub fn measure(sizes: &[u64], machine: &str, samples: u64, work: &Path, busy: bo
                 .map(|v| json!({"alerts": n, "varied": v, "days": DAYS, "cells": cells(*n, v)}))
         })
         .collect();
-    let line = |c: &str, a: &[&str]| run(c, a).unwrap_or_default().trim().to_string();
     Ok(json!({
         "what": "parts of a search, in process, and how far alerts fold into cells by time, source, template and rule",
         "machine": machine,
         "os": line("uname", &["-srm"]),
         "rust": line("rustc", &["--version"]),
-        "commit": line("git", &["describe", "--always", "--dirty"]),
-        "command": format!("cargo run --release -p hushwatch-index-bench -- summaries --machine {machine} --sizes {}{} --work DIR",
+        "commit": commit,
+        "command": format!("cargo run --release -p hushwatch-index-bench -- counts --machine {machine} --sizes {}{} --work DIR",
             sizes.iter().map(u64::to_string).collect::<Vec<_>>().join(","), if busy { " --busy-ok" } else { "" }),
         "samples": samples,
         "load_before": load_before.trim(),

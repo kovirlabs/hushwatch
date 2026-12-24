@@ -8,11 +8,12 @@
 use crate::App;
 use crate::http::{Call, Payload, Reply};
 use crate::search::lookup;
+use hushwatch_index_store::counts::{Ask, By, Counts, counts};
 use hushwatch_index_store::store::now_ms;
-use hushwatch_index_store::summaries::{Ask, By, Counts, counts};
 use hushwatch_index_store::{Error, Result, dates, templates};
 use jiff::tz::TimeZone;
-use serde_json::{Value, json};
+use serde_json::Value;
+use std::sync::{Mutex, TryLockError};
 
 const ALERTS: &str = "wazuh-alerts-*";
 
@@ -43,8 +44,22 @@ fn ask(c: &Call) -> Result<Ask> {
     })
 }
 
+/// A large count takes much memory, so there is one at a time.
+static ONE: Mutex<()> = Mutex::new(());
+
 pub fn reply(app: &App, c: &Call) -> Result<Reply> {
     let a = ask(c)?;
+    let _one = match ONE.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            return Err(Error::new(
+                429,
+                "rejected_execution_exception",
+                "another count is being made; ask again",
+            ));
+        }
+    };
     let n = counts(&app.store.targets(ALERTS, lookup(c))?, &a)?;
     Ok(Reply {
         status: 200,
@@ -58,10 +73,8 @@ fn text(a: &Ask, n: &Counts) -> String {
     use std::fmt::Write;
     let alerts: u64 = n.rows.iter().flat_map(|r| &r.1).map(|c| c.1).sum();
     let mut out = format!(
-        "{{\"from\":{},\"to\":{},\"exact\":true,\"counted\":{alerts},\"segments\":{},\"rows\":[",
-        a.from,
-        a.to,
-        json!({"from_tables": n.from_tables, "from_documents": n.from_documents})
+        "{{\"from\":{},\"to\":{},\"exact\":true,\"counted\":{alerts},\"rows\":[",
+        a.from, a.to,
     );
     for (i, (r, counts)) in n.rows.iter().enumerate() {
         let or_null = |s: &Option<std::sync::Arc<str>>| {

@@ -1089,7 +1089,5 @@ fn counts_by_hour_source_and_template() {
     }
     let path = "/_hushwatch/counts?from=2026-12-01";
     assert_eq!(s.send("", "GET", path, "", None).0, 401);
-    let t = &s.ok("GET", "/_hushwatch/stats", Value::Null)["summaries"];
-    assert!(t["bytes"].as_u64() <= t["max_bytes"].as_u64());
     s.stop();
 }

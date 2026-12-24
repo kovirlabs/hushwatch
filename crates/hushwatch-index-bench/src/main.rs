@@ -4,9 +4,9 @@
 
 mod client;
 mod corpus;
+mod counts;
 mod docker;
 mod queries;
-mod summaries;
 
 use client::Client;
 use docker::{
@@ -29,7 +29,7 @@ const HELP: &str = "hushwatch-index-bench: hushwatch-index against the stock Waz
   prepare              fetch and build the images and write the corpora
   preflight            say whether this machine is quiet and large enough
   run --machine NAME   the benchmark (needs a quiet machine)
-  summaries --machine NAME   what counts by hour save; in this process, without containers
+  counts --machine NAME      what baselines by hour cost; in this process, without containers
   smoke                a very small run that proves the tool works; its times mean nothing
 
 Options:
@@ -176,15 +176,15 @@ fn main() -> std::process::ExitCode {
             o.cpus = o.limits.cpus.len();
             bench(&o)
         }),
-        Some("summaries") => options(&a[1..]).and_then(|o| {
-            let v = summaries::measure(&o.sizes, &o.machine, o.samples, &o.work, o.busy_ok)?;
+        Some("counts") => options(&a[1..]).and_then(|o| {
+            let v = counts::measure(&o.sizes, &o.machine, o.samples, &o.work, o.busy_ok)?;
             let out = o
                 .out
                 .clone()
                 .unwrap_or_else(|| PathBuf::from("runs").join(&o.machine));
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             let day = jiff::Timestamp::now().strftime("%Y-%m-%d");
-            let file = out.join(format!("{day}-t4-summaries.json"));
+            let file = out.join(format!("{day}-t4-counts.json"));
             if file.exists() {
                 return Err(format!("{} is there already", file.display()));
             }
