@@ -302,6 +302,11 @@ fn a_guests_address_in_any_field_counts_when_no_other_tells() {
         json!({"text": "IP:10.50.0.7"}),
         json!({"src_ip": "::ffff:a32:7"}),
         json!({"src_ip": "2001:db8:50:0:0:0:0:7:5000"}),
+        json!({"text": "ip:2001:db8:50::7"}),
+        json!({"text": "ip:2001:db8:50:0:0:0:0:7:5000"}),
+        json!({"text": "face:2001:db8:50:0:0:0:0:7:5000"}),
+        json!({"text": "from:[2001:db8:50::7]:5000"}),
+        json!({"text": "10.50.0.7.5000 > 10.0.0.2.22"}),
         json!({"srcip": "-", "src_ip": "10.50.0.7"}),
         json!({"win": {"eventdata": {"ipAddress": "::1", "clientAddress": "10.50.0.7"}}}),
     ] {
@@ -316,6 +321,27 @@ fn a_guests_address_in_any_field_counts_when_no_other_tells() {
     ] {
         assert!(named(&data), "{data}");
     }
+}
+
+/// A decoder that does not know a message leaves it in the original line only.
+#[test]
+fn a_guests_address_in_the_original_line_counts_when_no_field_tells() {
+    let guests = site(&["10.50.0.0/24"], &[]);
+    let named = |srcip: Value, line: &str| {
+        let mut s = Store::new(Settings::default(), guests.clone());
+        let (source, mut e) = alert(START, "guestname", json!({ "srcip": srcip }));
+        e.raw["full_log"] = line.into();
+        s.see(("a", 1), source, &e, START, Instant::now());
+        s.dump().to_string().contains("guestname")
+    };
+    let guest = "sshd[1]: Failed password for guestname from 10.50.0.7 port 22";
+    assert!(!named(Value::Null, guest));
+    assert!(!named(json!("-"), guest));
+    assert!(named(json!("10.0.0.2"), guest));
+    assert!(named(
+        Value::Null,
+        "sudo: guestname : TTY=pts/0 ; PWD=/ ; 10:50:07"
+    ));
 }
 
 /// However a guest's address is written and wherever it stands.

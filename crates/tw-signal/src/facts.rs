@@ -102,15 +102,29 @@ fn address(v: &Value) -> Result<Option<IpAddr>, Unreadable> {
     a.map(|a| Some(a.to_canonical())).map_err(|_| Unreadable)
 }
 
+/// Bytes of the longest way to write an address.
+const LONGEST: usize = 45;
+
 /// Whether an address for which `is` holds stands anywhere in this, also in the
 /// middle of a text or with a port behind it.
 fn mentions(v: &Value, is: &dyn Fn(IpAddr) -> bool) -> bool {
     let read = |t: &str| t.parse().is_ok_and(|a: IpAddr| is(a.to_canonical()));
-    // A colon can be part of the address, or stand before or behind it.
+    // A colon can be part of the address, or stand before it, behind it, or both.
     let word = |t: &str| {
         let t = t.trim_end_matches('.');
-        let mut starts = t.match_indices(':').map(|(i, _)| &t[..i]);
-        read(t) || starts.any(read) || t.split(':').any(read)
+        let colons = || t.match_indices(':').map(|(i, _)| i);
+        std::iter::once(0)
+            .chain(colons().map(|i| i + 1))
+            .any(|from| {
+                let rest = &t[from..];
+                let ends = rest.match_indices(':').map(|(i, _)| i);
+                let ends = ends.chain([rest.len()]);
+                // Some write the port behind a dot.
+                let four = rest.match_indices('.').nth(3).map(|(i, _)| i);
+                ends.take_while(|to| *to <= LONGEST)
+                    .chain(four.filter(|to| *to <= LONGEST))
+                    .any(|to| read(&rest[..to]))
+            })
     };
     match v {
         Value::String(t) => t
@@ -157,9 +171,13 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
         }
         // Who cannot be placed is treated like a guest.
         let guest = match from(e) {
-            // If no field that is known tells from where, any other may.
+            // If no field that is known tells from where, any other may, or the
+            // original line.
             Ok(all) if follow.any() && !all.iter().any(|a| single(*a)) => {
-                mentions(&e.raw["data"], &|a| !follow.other(a, vlan))
+                let not_home = |a| !follow.other(a, vlan);
+                [&e.raw["data"], &e.raw["full_log"]]
+                    .iter()
+                    .any(|v| mentions(v, &not_home))
             }
             Ok(all) => all.iter().any(|a| !follow.other(*a, vlan)),
             Err(Unreadable) => follow.any(),
