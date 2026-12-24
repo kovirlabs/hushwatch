@@ -158,6 +158,36 @@ fn a_new_service_is_told_once() {
     assert!(d.summary.contains("tcp/8080"), "{}", d.summary);
 }
 
+/// However a tool writes it, a name is the same one, and what is no host name
+/// is not reported as one.
+#[test]
+fn a_name_that_is_written_in_another_way_is_not_new() {
+    let mut s = plain();
+    let now = s.now();
+    s.tls(CAMERA.1, "before.example");
+    let r = s.b().register().single(dev(CAMERA).0, true, now);
+    r.unwrap();
+    for n in ["Before.Example", "before.example.", "before.example:8443"] {
+        s.tls(CAMERA.1, n);
+    }
+    for n in [
+        "203.0.113.9:443",
+        "[2001:db8::1]:443",
+        "printer",
+        "a b.example",
+    ] {
+        s.tls(CAMERA.1, n);
+    }
+    s.pass(2 * HOUR);
+    quiet(&s);
+    s.tls(CAMERA.1, "NEW.example:443");
+    s.tls(CAMERA.1, "new.example");
+    s.pass(2 * HOUR);
+    let d = only(&s, "new_destination");
+    assert_eq!((d.observed, d.values.len()), (1, 1), "{d:#?}");
+    assert!(d.summary.contains("new.example") && !d.summary.contains("443"));
+}
+
 #[test]
 fn one_new_name_of_a_device_with_a_single_purpose() {
     let mut s = plain();

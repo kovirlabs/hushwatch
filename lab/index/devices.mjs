@@ -130,7 +130,7 @@ await page.keyboard.press('Enter');
 await ready(page, 'Talks to');
 check(await page.evaluate(() => document.activeElement.id) === 'title', 'a device opens by keyboard, and reading goes on at its name');
 const lamp = await text();
-check(lamp.includes('updates.example') && lamp.includes('<img src=x onerror=window.hit=1>.example') && await clean(page), 'hostile destinations are text');
+check(lamp.includes('updates.example') && !lamp.includes('onerror') && await clean(page), 'a destination that is no host name is not kept');
 check(lamp.includes('tcp 80') && lamp.includes('Hardware address'), 'services and facts are there');
 check(await page.locator('#view tbody').last().locator('tr').count() === 50, 'long lists are cut, with a button');
 // Changing something as reader.
