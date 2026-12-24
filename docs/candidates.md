@@ -90,3 +90,25 @@ need Evan's agreement.
    views come from the same events, so the combined score is too confident.
    Calibrate it on real traffic, or use e-values, whose average stays valid
    under any dependence.
+
+## To review: Wazuh 5.0
+
+Wazuh 5.0.0 was released on 2026-12-15; `landscape.md` still lists it as a
+release candidate. It changes what hushwatch builds on:
+
+- The manager only normalises events. Rules run in the Java indexer, in
+  Wazuh's fork of the OpenSearch Security Analytics plugin.
+- 4.x XML rules and decoders are not loaded, which includes the UniFi ones.
+- Rules judge each event on its own. `frequency`, `timeframe` and
+  `if_matched_sid` are not supported; Wazuh suggests counting findings with
+  an alerting monitor.
+- Filebeat is gone; the manager writes to the indexer itself.
+
+So `hushwatch-index` replaces the 4.14 indexer, but with 5.0 it would store
+events and detect nothing. Options: stay on 4.14 for as long as it is
+supported (end date not found yet); evaluate Sigma rules in
+`hushwatch-engine` (already planned for `tw-rules`); or replace the manager's
+part as well. Decide before D4.
+
+Source: Wazuh's 5.0.0 announcement and `docs/guide/migration/rules-4x-to-5x.md`
+in `wazuh/wazuh`, read on 2026-12-24.
