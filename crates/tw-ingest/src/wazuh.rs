@@ -4,12 +4,13 @@
 //! (`data.win.eventdata.sourceIp` ... as in Sysmon event 3) or from the
 //! generic decoder fields (`data.srcip`, `data.dstip`, `data.srcport`,
 //! `data.dstport`, `data.protocol`). Alerts without them (file integrity,
-//! rootcheck, ...) become events without a flow.
+//! rootcheck, ...) become events without a flow, and so do those whose network
+//! fields cannot be read.
 
 use crate::Reject;
 use crate::util::{flow, id_string, opt_addr, path, port, s};
 use serde_json::Value;
-use tw_event::{Client, Event, Mac, Source, parse_timestamp, proto};
+use tw_event::{Client, Event, Flow, Mac, Source, parse_timestamp, proto};
 
 /// The client that a UniFi event is about. `unifi_device_*` is the gateway or
 /// access point that reports it, never the client. What cannot be read is left
@@ -29,13 +30,9 @@ fn client(v: &Value) -> Option<Client> {
     .known()
 }
 
-pub fn read(v: Value) -> Result<Event, Reject> {
-    let rule = v.get("rule").ok_or(Reject::MissingField("rule"))?;
-    let summary = s(rule.get("description")).map(str::to_string);
-    let ts = parse_timestamp(s(v.get("timestamp")).ok_or(Reject::MissingField("timestamp"))?)
-        .ok_or(Reject::BadValue("timestamp"))?;
-
-    let ed = path(&v, "data.win.eventdata");
+/// The connection an alert is about, if it names one.
+fn network(v: &Value) -> Result<Option<Flow>, Reject> {
+    let ed = path(v, "data.win.eventdata");
     let (src, dst, sp, dp, pname) = if let Some(ed) = ed.filter(|ed| ed.get("sourceIp").is_some()) {
         (
             opt_addr(ed.get("sourceIp"), "data.win.eventdata.sourceIp")?,
@@ -49,20 +46,32 @@ pub fn read(v: Value) -> Result<Event, Reject> {
         )
     } else {
         (
-            opt_addr(path(&v, "data.srcip"), "data.srcip")?,
-            opt_addr(path(&v, "data.dstip"), "data.dstip")?,
-            port(path(&v, "data.srcport"), "data.srcport")?,
-            port(path(&v, "data.dstport"), "data.dstport")?,
-            s(path(&v, "data.protocol")),
+            opt_addr(path(v, "data.srcip"), "data.srcip")?,
+            opt_addr(path(v, "data.dstip"), "data.dstip")?,
+            port(path(v, "data.srcport"), "data.srcport")?,
+            port(path(v, "data.dstport"), "data.dstport")?,
+            s(path(v, "data.protocol")),
         )
     };
-    let flow = match (src, dst, pname) {
+    Ok(match (src, dst, pname) {
         (Some(a), Some(b), Some(p)) => {
             let p = proto::from_name(p).ok_or(Reject::BadValue("protocol"))?;
             Some(flow(a, b, p, sp, dp)?)
         }
         _ => None,
-    };
+    })
+}
+
+pub fn read(v: Value) -> Result<Event, Reject> {
+    let rule = v.get("rule").ok_or(Reject::MissingField("rule"))?;
+    let summary = s(rule.get("description")).map(str::to_string);
+    let ts = parse_timestamp(s(v.get("timestamp")).ok_or(Reject::MissingField("timestamp"))?)
+        .ok_or(Reject::BadValue("timestamp"))?;
+
+    // Decoders take these from the message, so whoever writes that can make
+    // them odd. The alert counts all the same, only not as a connection.
+    let flow = network(&v).unwrap_or(None);
+    let ed = path(&v, "data.win.eventdata");
 
     let host = s(path(&v, "agent.name")).map(str::to_string);
     let account = ed
@@ -129,6 +138,28 @@ mod tests {
         // Unreadable values do not cost the event.
         let odd = r#""unifi_client_mac":"ff:ff:ff:ff:ff:ff","unifi_client_ip":"none","unifi_client_alias":"""#;
         assert_eq!(read(odd).client, None);
+    }
+
+    /// Whoever writes the message can choose what a decoder takes for an address
+    /// or a port, and must not be able to hide the alert with it.
+    #[test]
+    fn odd_network_fields_do_not_cost_the_alert() {
+        for data in [
+            r#""srcip":"none""#,
+            r#""srcip":"192.0.2.10","dstip":"192.0.2.300""#,
+            r#""srcip":"192.0.2.10","dstip":"192.0.2.1","srcport":"99999","protocol":"TCP""#,
+            r#""srcip":"192.0.2.10","dstip":"192.0.2.1","protocol":"no-such""#,
+            r#""srcip":"192.0.2.10","dstip":"2001:db8::1","protocol":"TCP""#,
+            r#""win":{"eventdata":{"sourceIp":"x","user":"bob"}}"#,
+        ] {
+            let line = format!(
+                r#"{{"timestamp":"2026-12-01T10:00:00.000+0000","rule":{{"id":"100102"}},"data":{{{data},"srcuser":"bob"}}}}"#
+            );
+            let e = read_line(Format::WazuhAlerts, &line).unwrap();
+            assert!(e.flow.is_none(), "{data}");
+            assert_eq!(e.account.as_deref(), Some("bob"));
+            assert_eq!(e.raw["rule"]["id"], "100102");
+        }
     }
 
     #[test]

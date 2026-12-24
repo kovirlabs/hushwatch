@@ -228,13 +228,52 @@ impl Tally {
     }
 }
 
+/// Reads one line. Bytes that are no UTF-8 are replaced by U+FFFD: a name in
+/// an event can hold anything, and must not hide the event.
+pub fn read_bytes(format: Format, line: &[u8]) -> Result<Event, Reject> {
+    read_line(format, &String::from_utf8_lossy(line))
+}
+
+/// The line with every half of a surrogate pair (`\ud800`) replaced by U+FFFD,
+/// if there is one. JSON allows them, but they stand for no character and the
+/// parser refuses the whole line.
+fn mend(line: &str) -> Option<String> {
+    let half = |s: &str| {
+        let hex = s.strip_prefix("\\u")?.get(..4)?;
+        let n = u16::from_str_radix(hex, 16).ok()?;
+        (0xd800..0xe000).contains(&n).then_some(n)
+    };
+    let (mut out, mut from, mut at, mut mended) = (String::new(), 0, 0, false);
+    while let Some(i) = line[at..].find('\\') {
+        let i = at + i;
+        let rest = &line[i..];
+        at = match (half(rest), rest.get(6..).and_then(half)) {
+            (Some(..0xdc00), Some(0xdc00..)) => i + 12,
+            (Some(_), _) => {
+                out.push_str(&line[from..i]);
+                out.push('\u{fffd}');
+                mended = true;
+                from = i + 6;
+                from
+            }
+            // An escaped backslash begins no other escape.
+            _ if rest.starts_with("\\\\") => i + 2,
+            _ => i + 1,
+        };
+    }
+    out.push_str(&line[from..]);
+    mended.then_some(out)
+}
+
 /// Reads one line.
 pub fn read_line(format: Format, line: &str) -> Result<Event, Reject> {
     let line = line.trim_end_matches(['\r', '\n']);
     if line.trim().is_empty() {
         return Err(Reject::Empty);
     }
-    let v: Value = serde_json::from_str(line).map_err(|_| Reject::Malformed)?;
+    let v: Value = serde_json::from_str(line)
+        .or_else(|e| mend(line).map_or(Err(e), |l| serde_json::from_str(&l)))
+        .map_err(|_| Reject::Malformed)?;
     if !v.is_object() {
         return Err(Reject::NotObject);
     }
@@ -270,7 +309,7 @@ pub fn read_str(format: Format, text: &str) -> (Vec<Event>, Counts) {
 }
 
 /// Reads every line from `reader`, handing each event to `sink`. Lines
-/// that are not UTF-8 are counted as `malformed_json`.
+/// that are no JSON are counted as `malformed_json`.
 pub fn read<R: BufRead>(
     format: Format,
     mut reader: R,
@@ -283,10 +322,7 @@ pub fn read<R: BufRead>(
         if reader.read_until(b'\n', &mut buf)? == 0 {
             break;
         }
-        let r = match std::str::from_utf8(&buf) {
-            Ok(line) => read_line(format, line),
-            Err(_) => Err(Reject::Malformed),
-        };
+        let r = read_bytes(format, &buf);
         counts.record(&r);
         if let Ok(e) = r {
             sink(e);
@@ -331,6 +367,32 @@ mod tests {
         assert_eq!(c.rejects["not_object"], 1);
         assert_eq!(c.rejects["skipped:stats"], 1);
         assert_eq!(c.rejects["missing:event_type"], 1);
+    }
+
+    /// Names in an event come from outside, so nobody may hide one by putting
+    /// something odd into a name.
+    #[test]
+    fn odd_text_does_not_cost_the_event() {
+        let line = |user: &[u8]| {
+            let mut l = br#"{"timestamp":"2026-12-01T10:00:00.000+0000","rule":{"id":"1"},"data":{"srcuser":""#.to_vec();
+            l.extend(user);
+            l.extend(b"\"}}\n");
+            l
+        };
+        for (user, read_as) in [
+            (&b"a\xffb"[..], "a\u{fffd}b"),
+            (br"a\ud800b", "a\u{fffd}b"),
+            (br"a\udc00\ud83d\ude00", "a\u{fffd}\u{1f600}"),
+            (br"a\ud800\ud83d\ude00", "a\u{fffd}\u{1f600}"),
+            (br"\ud800\\ud800", "\u{fffd}\\ud800"),
+            (br"\ud800", "\u{fffd}"),
+        ] {
+            let mut events = vec![];
+            let c = read(Format::WazuhAlerts, &line(user)[..], |e| events.push(e)).unwrap();
+            assert!(c.balanced());
+            assert_eq!(c.events_out, 1, "{read_as}");
+            assert_eq!(events[0].account.as_deref(), Some(read_as));
+        }
     }
 
     #[test]
