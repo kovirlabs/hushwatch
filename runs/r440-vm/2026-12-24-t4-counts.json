@@ -1,0 +1,424 @@
+{
+  "what": "parts of a search, in process, and how far alerts fold into cells by time, source, template and rule",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "commit": "30fe107",
+  "command": "cargo run --release -p hushwatch-index-bench -- counts --machine r440-vm --sizes 200000,1000000 --busy-ok --work DIR",
+  "samples": 100,
+  "load_before": "17.99 12.47 12.08 4/2747 2064446",
+  "load_after": "17.99 15.40 13.32 2/2733 2068514",
+  "note": "busy machine, other work was running: times only show proportions and no speed may be claimed from them",
+  "threads": 6,
+  "store_on": "tmpfs",
+  "results": [
+    {
+      "alerts": 200000,
+      "varied": false,
+      "days": 10,
+      "segments": 26,
+      "cells": {
+        "templates": 8,
+        "sources_with_template_and_rule": 350,
+        "minute": 182764,
+        "hour": 46068,
+        "day": 3274
+      },
+      "searches": {
+        "event_list": {
+          "whole_ms": 3.51,
+          "matching_ms": 0.146,
+          "counting_ms": 0.47
+        },
+        "histogram": {
+          "whole_ms": 0.938,
+          "matching_ms": 0.127,
+          "counting_ms": 0.809
+        },
+        "top_agents": {
+          "whole_ms": 0.823,
+          "matching_ms": 0.128,
+          "counting_ms": 0.628
+        },
+        "top_techniques": {
+          "whole_ms": 0.652,
+          "matching_ms": 0.117,
+          "counting_ms": 0.522
+        },
+        "levels_over_time": {
+          "whole_ms": 2.104,
+          "matching_ms": 0.132,
+          "counting_ms": 2.024
+        },
+        "top_sources": {
+          "whole_ms": 1.99,
+          "matching_ms": 0.137,
+          "counting_ms": 1.743
+        },
+        "distinct_sources": {
+          "whole_ms": 1.782,
+          "matching_ms": 0.146,
+          "counting_ms": 1.679
+        },
+        "typed_search": {
+          "whole_ms": 1.889,
+          "matching_ms": 0.365,
+          "counting_ms": 0.0
+        },
+        "filtered_list": {
+          "whole_ms": 1.47,
+          "matching_ms": 0.184,
+          "counting_ms": 0.0
+        },
+        "baseline_by_hour": {
+          "whole_ms": 174.289,
+          "matching_ms": 0.159,
+          "counting_ms": 186.427
+        }
+      },
+      "counts": {
+        "all_by_hour": {
+          "ms": 40.851,
+          "rows": 350,
+          "counts": 46068,
+          "peak_extra_kb": 3788
+        },
+        "all_by_day": {
+          "ms": 15.837,
+          "rows": 350,
+          "counts": 3274,
+          "peak_extra_kb": 632
+        },
+        "one_agent_by_hour_of_week": {
+          "ms": 10.075,
+          "rows": 9,
+          "counts": 1380,
+          "peak_extra_kb": 284
+        }
+      }
+    },
+    {
+      "alerts": 200000,
+      "varied": true,
+      "days": 10,
+      "segments": 26,
+      "cells": {
+        "templates": 1500,
+        "sources_with_template_and_rule": 75087,
+        "minute": 199860,
+        "hour": 192791,
+        "day": 141931
+      },
+      "searches": {
+        "event_list": {
+          "whole_ms": 3.195,
+          "matching_ms": 0.136,
+          "counting_ms": 0.394
+        },
+        "histogram": {
+          "whole_ms": 0.874,
+          "matching_ms": 0.116,
+          "counting_ms": 0.778
+        },
+        "top_agents": {
+          "whole_ms": 0.676,
+          "matching_ms": 0.113,
+          "counting_ms": 0.526
+        },
+        "top_techniques": {
+          "whole_ms": 0.618,
+          "matching_ms": 0.111,
+          "counting_ms": 0.485
+        },
+        "levels_over_time": {
+          "whole_ms": 1.999,
+          "matching_ms": 0.132,
+          "counting_ms": 2.072
+        },
+        "top_sources": {
+          "whole_ms": 2.037,
+          "matching_ms": 0.148,
+          "counting_ms": 1.813
+        },
+        "distinct_sources": {
+          "whole_ms": 2.203,
+          "matching_ms": 0.162,
+          "counting_ms": 2.044
+        },
+        "typed_search": {
+          "whole_ms": 1.855,
+          "matching_ms": 0.412,
+          "counting_ms": 0.0
+        },
+        "filtered_list": {
+          "whole_ms": 1.507,
+          "matching_ms": 0.19,
+          "counting_ms": 0.0
+        },
+        "baseline_by_hour": {
+          "refused": "too_many_buckets_exception (400): Trying to create too many buckets. Must be less than or equal to: [65535] but was [65983]"
+        }
+      },
+      "counts": {
+        "all_by_hour": {
+          "ms": 336.77,
+          "rows": 75087,
+          "counts": 192791,
+          "peak_extra_kb": 41072
+        },
+        "all_by_day": {
+          "ms": 303.621,
+          "rows": 75087,
+          "counts": 141931,
+          "peak_extra_kb": 39300
+        },
+        "one_agent_by_hour_of_week": {
+          "ms": 42.421,
+          "rows": 6312,
+          "counts": 32962,
+          "peak_extra_kb": 4580
+        }
+      }
+    },
+    {
+      "alerts": 1000000,
+      "varied": false,
+      "days": 10,
+      "segments": 57,
+      "cells": {
+        "templates": 8,
+        "sources_with_template_and_rule": 351,
+        "minute": 699141,
+        "hour": 66715,
+        "day": 3473
+      },
+      "searches": {
+        "event_list": {
+          "whole_ms": 4.503,
+          "matching_ms": 0.231,
+          "counting_ms": 0.582
+        },
+        "histogram": {
+          "whole_ms": 1.261,
+          "matching_ms": 0.213,
+          "counting_ms": 0.996
+        },
+        "top_agents": {
+          "whole_ms": 1.21,
+          "matching_ms": 0.186,
+          "counting_ms": 0.978
+        },
+        "top_techniques": {
+          "whole_ms": 1.238,
+          "matching_ms": 0.209,
+          "counting_ms": 0.955
+        },
+        "levels_over_time": {
+          "whole_ms": 4.012,
+          "matching_ms": 0.249,
+          "counting_ms": 3.8
+        },
+        "top_sources": {
+          "whole_ms": 5.221,
+          "matching_ms": 0.304,
+          "counting_ms": 4.502
+        },
+        "distinct_sources": {
+          "whole_ms": 4.285,
+          "matching_ms": 0.284,
+          "counting_ms": 3.932
+        },
+        "typed_search": {
+          "whole_ms": 3.185,
+          "matching_ms": 1.043,
+          "counting_ms": 0.0
+        },
+        "filtered_list": {
+          "whole_ms": 2.144,
+          "matching_ms": 0.416,
+          "counting_ms": 0.0
+        },
+        "baseline_by_hour": {
+          "whole_ms": 371.346,
+          "matching_ms": 0.336,
+          "counting_ms": 366.539
+        }
+      },
+      "counts": {
+        "all_by_hour": {
+          "ms": 95.291,
+          "rows": 351,
+          "counts": 66715,
+          "peak_extra_kb": 6944
+        },
+        "all_by_day": {
+          "ms": 56.49,
+          "rows": 351,
+          "counts": 3473,
+          "peak_extra_kb": 832
+        },
+        "one_agent_by_hour_of_week": {
+          "ms": 40.145,
+          "rows": 9,
+          "counts": 1486,
+          "peak_extra_kb": 528
+        }
+      }
+    },
+    {
+      "alerts": 1000000,
+      "varied": true,
+      "days": 10,
+      "segments": 59,
+      "cells": {
+        "templates": 1582,
+        "sources_with_template_and_rule": 177036,
+        "minute": 996404,
+        "hour": 877220,
+        "day": 478005
+      },
+      "searches": {
+        "event_list": {
+          "whole_ms": 5.038,
+          "matching_ms": 0.274,
+          "counting_ms": 0.648
+        },
+        "histogram": {
+          "whole_ms": 1.378,
+          "matching_ms": 0.247,
+          "counting_ms": 1.214
+        },
+        "top_agents": {
+          "whole_ms": 1.339,
+          "matching_ms": 0.205,
+          "counting_ms": 1.04
+        },
+        "top_techniques": {
+          "whole_ms": 1.163,
+          "matching_ms": 0.191,
+          "counting_ms": 0.885
+        },
+        "levels_over_time": {
+          "whole_ms": 4.183,
+          "matching_ms": 0.313,
+          "counting_ms": 4.017
+        },
+        "top_sources": {
+          "whole_ms": 4.726,
+          "matching_ms": 0.286,
+          "counting_ms": 4.383
+        },
+        "distinct_sources": {
+          "whole_ms": 4.639,
+          "matching_ms": 0.319,
+          "counting_ms": 4.286
+        },
+        "typed_search": {
+          "whole_ms": 3.108,
+          "matching_ms": 0.959,
+          "counting_ms": 0.0
+        },
+        "filtered_list": {
+          "whole_ms": 2.053,
+          "matching_ms": 0.392,
+          "counting_ms": 0.0
+        },
+        "baseline_by_hour": {
+          "refused": "too_many_buckets_exception (400): Trying to create too many buckets. Must be less than or equal to: [65535] but was [65536]"
+        }
+      },
+      "counts": {
+        "all_by_hour": {
+          "refused": "too_many_buckets_exception (400): this has more than 500000 counts or 33554432 bytes of names; ask for one agent or location, a shorter time, or by day",
+          "peak_extra_kb": 80252
+        },
+        "all_by_day": {
+          "ms": 1038.071,
+          "rows": 177036,
+          "counts": 478005,
+          "peak_extra_kb": 89164
+        },
+        "one_agent_by_hour_of_week": {
+          "ms": 103.417,
+          "rows": 9481,
+          "counts": 127225,
+          "peak_extra_kb": 11628
+        }
+      }
+    }
+  ],
+  "folding": [
+    {
+      "alerts": 20000,
+      "varied": false,
+      "days": 10,
+      "cells": {
+        "templates": 8,
+        "sources_with_template_and_rule": 329,
+        "minute": 19920,
+        "hour": 13409,
+        "day": 2397
+      }
+    },
+    {
+      "alerts": 20000,
+      "varied": true,
+      "days": 10,
+      "cells": {
+        "templates": 1173,
+        "sources_with_template_and_rule": 14187,
+        "minute": 19999,
+        "hour": 19923,
+        "day": 18585
+      }
+    },
+    {
+      "alerts": 200000,
+      "varied": false,
+      "days": 10,
+      "cells": {
+        "templates": 8,
+        "sources_with_template_and_rule": 350,
+        "minute": 182764,
+        "hour": 46068,
+        "day": 3274
+      }
+    },
+    {
+      "alerts": 200000,
+      "varied": true,
+      "days": 10,
+      "cells": {
+        "templates": 1500,
+        "sources_with_template_and_rule": 75087,
+        "minute": 199860,
+        "hour": 192791,
+        "day": 141931
+      }
+    },
+    {
+      "alerts": 1000000,
+      "varied": false,
+      "days": 10,
+      "cells": {
+        "templates": 8,
+        "sources_with_template_and_rule": 351,
+        "minute": 699141,
+        "hour": 66715,
+        "day": 3473
+      }
+    },
+    {
+      "alerts": 1000000,
+      "varied": true,
+      "days": 10,
+      "cells": {
+        "templates": 1582,
+        "sources_with_template_and_rule": 177036,
+        "minute": 996404,
+        "hour": 877220,
+        "day": 478005
+      }
+    }
+  ]
+}
