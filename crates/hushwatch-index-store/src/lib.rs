@@ -19,7 +19,9 @@ pub mod query;
 pub mod search;
 mod source;
 pub mod store;
+mod tally;
 pub mod text;
 pub mod wal;
+pub mod zones;
 
 pub use error::{Error, Result};

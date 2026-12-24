@@ -5,7 +5,7 @@ use crate::bits::Bits;
 use crate::column::{Col, usable};
 use crate::dates;
 use crate::error::{Error, Result};
-use crate::eval::{Ctx, Seg, cmp_f64, marker};
+use crate::eval::{Ctx, Seg, cmp_f64, marker, scoring_adds_nothing};
 use crate::highlight;
 use crate::index::{Fields, Idx, id_of, source_of};
 use crate::mapping::{FieldDef, Kind, Mapping, Parsed, Val, bool_of, glob, int_of};
@@ -14,6 +14,7 @@ use crate::source;
 use jiff::tz::TimeZone;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
@@ -1442,18 +1443,32 @@ fn run<T>(
     }
 
     let scope = Scope::new(targets, now);
-    let docs: Docs = scope.matches(&q)?.par_iter().map(Bits::to_vec).collect();
+    let sets = scope.matches(&q)?;
+    let lists = OnceCell::new();
+    let lists = || lists.get_or_init(|| sets.par_iter().map(Bits::to_vec).collect::<Docs>());
     let agg = if aggs.is_empty() || targets.is_empty() {
         None
     } else {
-        Some(aggs::run(&scope, &aggs, &docs)?)
+        Some(aggs::run(&scope, &aggs, &sets, lists)?)
     };
+    let none: Docs;
+    let left: Docs;
     let docs = match &post {
-        Some(p) => scope.narrow(p, &docs)?,
-        None => docs,
+        Some(p) => {
+            left = scope.narrow(p, lists())?;
+            &left
+        }
+        None if size == 0 => {
+            none = vec![vec![]; sets.len()];
+            &none
+        }
+        None => lists(),
     };
-    let total: u64 = docs.iter().map(|d| d.len() as u64).sum();
-    let top = if size == 0 && sort.is_empty() {
+    let total: u64 = match &post {
+        Some(_) => docs.iter().map(|d| d.len() as u64).sum(),
+        None => sets.iter().map(Bits::count).sum(),
+    };
+    let top = if size == 0 && sort.is_empty() && scoring_adds_nothing(&q) {
         // Nothing would be shown of the scores.
         Top {
             hits: vec![],
@@ -1461,7 +1476,7 @@ fn run<T>(
         }
     } else {
         let want = if size == 0 { 0 } else { from + size };
-        scope.top(&docs, Some(&q), &sort, after, want)?
+        scope.top(docs, Some(&q), &sort, after, want)?
     };
     let wanted = top.hits.get(from..).unwrap_or(&[]);
     let (hits, more) = get(&scope, wanted, &fetch, !sort.is_empty())?;
@@ -1496,8 +1511,10 @@ fn run<T>(
         "took": start.elapsed().as_millis() as u64,
         "timed_out": false,
         "_shards": {"total": n, "successful": n, "skipped": 0, "failed": 0},
-        "hits": h,
+        "hits": null,
     });
+    // Moved in: `json!` would copy every hit.
+    out["hits"] = Value::Object(h);
     if let Some(a) = agg {
         out["aggregations"] = Value::Object(a);
     }
