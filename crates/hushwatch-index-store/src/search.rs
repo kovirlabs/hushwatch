@@ -711,7 +711,7 @@ impl<'a> Scope<'a> {
                 (Some(o), Some(q)) => Some((marker(&self.ctx(t), q)?, o)),
                 _ => None,
             },
-            partly: f.highlight.is_none() && t.mapping.takes_all(),
+            partly: !f.docvalues.is_empty() && f.highlight.is_none() && t.mapping.takes_all(),
         })
     }
 }
