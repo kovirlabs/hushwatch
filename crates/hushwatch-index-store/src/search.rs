@@ -26,30 +26,19 @@ pub struct Target {
     pub mapping: Arc<Mapping>,
     pub searcher: Searcher,
     pub fields: Fields,
-    pub default_fields: Vec<String>,
+    pub default_fields: Arc<Vec<String>>,
     /// Added by the alias the index was reached through.
     pub filter: Option<Q>,
 }
 
 impl Target {
     pub fn new(idx: &Idx, filter: Option<Q>) -> Target {
-        let (name, default_fields) = idx.with_meta(|m| {
-            let fields = match m.settings.get("index.query.default_field") {
-                Some(Value::Array(a)) => a
-                    .iter()
-                    .filter_map(|v| Some(v.as_str()?.to_string()))
-                    .collect(),
-                Some(Value::String(s)) => vec![s.clone()],
-                _ => vec![],
-            };
-            (m.name.clone(), fields)
-        });
         Target {
-            name,
+            name: idx.name(),
             mapping: idx.mapping(),
             searcher: idx.searcher(),
             fields: idx.fields,
-            default_fields,
+            default_fields: idx.default_fields(),
             filter,
         }
     }

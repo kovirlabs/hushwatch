@@ -133,6 +133,19 @@ impl Meta {
     }
 }
 
+/// `index.query.default_field`: where a query string looks if it names no
+/// field.
+fn default_fields(m: &Meta) -> Arc<Vec<String>> {
+    Arc::new(match m.settings.get("index.query.default_field") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| Some(v.as_str()?.to_string()))
+            .collect(),
+        Some(Value::String(s)) => vec![s.clone()],
+        _ => vec![],
+    })
+}
+
 /// `500ms`, `5s`, `1m`, `2h`, `3d`; a bare number is milliseconds.
 pub fn parse_duration(s: &str) -> Option<Duration> {
     let at = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
@@ -179,6 +192,9 @@ struct Pending {
 pub struct Writes {
     pub meta: Meta,
     pub mapping: Arc<Mapping>,
+    /// From the settings. Every search needs them, and Wazuh's template
+    /// names hundreds.
+    default_fields: Arc<Vec<String>>,
     next_seq: u64,
     last_lsn: u64,
     pending: Vec<Pending>,
@@ -300,6 +316,7 @@ impl Idx {
             searcher: RwLock::new(reader.searcher()),
             writes: Mutex::new(Writes {
                 mapping: Arc::new(mapping),
+                default_fields: default_fields(&meta),
                 meta,
                 next_seq,
                 last_lsn: lsn,
@@ -344,6 +361,10 @@ impl Idx {
         lock(&self.writes).mapping.clone()
     }
 
+    pub fn default_fields(&self) -> Arc<Vec<String>> {
+        lock(&self.writes).default_fields.clone()
+    }
+
     pub fn searcher(&self) -> Searcher {
         self.searcher
             .read()
@@ -359,6 +380,7 @@ impl Idx {
         let r = f(&mut meta, &mut mapping)?;
         meta.mapping = mapping.json.clone();
         self.save(&meta)?;
+        w.default_fields = default_fields(&meta);
         w.meta = meta;
         w.mapping = Arc::new(mapping);
         w.meta_dirty = false;
