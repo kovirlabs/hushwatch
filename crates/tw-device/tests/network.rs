@@ -147,6 +147,42 @@ fn every_device_is_found_and_none_is_merged() {
     }
 }
 
+/// Servers in the other network that never speak first: only Suricata's record
+/// of the second side of the router has their addresses.
+#[test]
+fn a_real_tool_shows_those_who_only_answer() {
+    let f = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../testdata/r2/suricata/eve.json"
+    );
+    let nets = ["192.0.2.0/24", "198.51.100.0/24", "2001:db8::/32"];
+    let t = std::time::Instant::now();
+    let nets = nets.map(|n| n.parse().unwrap()).to_vec();
+    let mut r = tw_device::Register::new(Settings::default(), nets, t);
+    let text = std::fs::read_to_string(f).unwrap();
+    for (i, e) in tw_ingest::read_str(Format::SuricataEve, &text)
+        .0
+        .iter()
+        .enumerate()
+    {
+        r.see(("eve", i as u64 + 1), e, 1_796_119_300_000_000, t);
+    }
+    let sweeper = r.get(Mac([0x02, 0, 0, 0, 1, 66])).unwrap();
+    assert_eq!(sweeper.addresses[0].addr.to_string(), "192.0.2.66");
+    // They refused the connection, so nobody offers anything.
+    assert!(sweeper.talks.is_empty());
+    for h in 1..=tw_testgen::mirror::HOSTS {
+        let d = r.get(Mac([0x02, 0, 0, 0, 1, h])).unwrap();
+        // The web server in the first network has the hardware address of the
+        // second host; both are generated.
+        let ips: Vec<_> = d.addresses.iter().map(|a| a.addr.to_string()).collect();
+        assert!(ips.contains(&format!("198.51.100.{h}")), "{h}: {ips:?}");
+        assert!(!r.passes_on(d.mac));
+        assert!(d.services.is_empty() || h == 2);
+    }
+    assert!(r.passes_on(Mac(tw_testgen::packet::GATEWAY_MAC)));
+}
+
 /// What the pinned Zeek and Suricata wrote about the generated mirror port.
 #[test]
 fn a_real_tools_view_of_a_mirror_port() {
