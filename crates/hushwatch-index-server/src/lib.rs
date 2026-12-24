@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod counts;
 pub mod docs;
 pub mod http;
 pub mod platform;

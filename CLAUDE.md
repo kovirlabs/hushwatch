@@ -261,6 +261,7 @@ python3 lab/index/kill.py                             # kill -9 while writing; n
 lab/index/ui.sh                                       # the search page in a real browser, with hostile text
 cargo run --release -p hushwatch-index-bench -- smoke # does the benchmark work; not a measurement
 cargo run --release -p hushwatch-index-bench -- run --machine NAME   # see docs/index-benchmark.md
+cargo run --release -p hushwatch-index-bench -- counts --machine NAME   # T4: baselines by hour; no containers
 ```
 
 D3 (detections and the prototype):

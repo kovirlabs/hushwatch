@@ -16,7 +16,7 @@ number of false alarms. Nothing below has been tested here unless it says so.
 | # | Method | Why | Where |
 | --- | --- | --- | --- |
 | 1 | Message templates | Folds repeats; makes "new" and "rare" possible | [Proposal](templates-proposal.md), T1 to T3 |
-| 2 | Summaries that add up (minute, hour, day) | One computation serves search and baselines | Proposal, T4 |
+| 2 | Summaries that add up (minute, hour, day) | One computation serves search and baselines | Built for each segment, measured, **not adopted**: saved 30 ms at best. Exact counts are made from the columns instead (`docs/status/T4.md`) |
 | 3 | Surprise score on templates | Cheap and easy to explain | Proposal, T3 |
 | 4 | Sequential testing for scans and password guessing | Weighs each attempt as evidence and decides as early as the chosen error rates allow; could improve D3's fixed counts | `tw-rules`, needs a design |
 | 5 | E-values and false discovery control | Combine detectors that share data, and limit the share of false alerts | Before S3's fusion, needs a design |
@@ -34,9 +34,9 @@ alerts are false.
 | Method | Possible gain | Review when |
 | --- | --- | --- |
 | Segments sorted by time | A time range becomes one unbroken stretch of memory | Now: an experiment is running with the search-speed work |
-| Reuse of finished counts for unchanging segments | "Last 24 hours" recomputes only its edges | Now: same work |
-| Running totals | Any time range by one subtraction | With T4 |
-| Sketches: HyperLogLog, Count-Min | Distinct counts and top lists in little memory, with a known error | With T4. The error must be shown |
+| Reuse of finished counts for unchanging segments | "Last 24 hours" recomputes only its edges | Not built. Counting took under 4 ms in each dashboard search at a million alerts (T4); review with far more |
+| Running totals | Any time range by one subtraction | Not adopted in T4: they need the same tables, which did not pay |
+| Sketches: HyperLogLog, Count-Min | Distinct counts and top lists in little memory, with a known error | Not needed in T4, all counts are exact. When exact ones no longer fit in memory; the error must be shown |
 | Bloom-type filters for each segment | Skip segments that cannot hold an address | When stored data passes about 10 million alerts |
 | Learned index (a formula predicts the position) | Fewer steps to find a time | Low priority: that lookup is already a small part |
 | Totals chosen in advance | Fastest dashboards | Only if the above is not enough; costs disk and writing speed |

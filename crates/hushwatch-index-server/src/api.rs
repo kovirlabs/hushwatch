@@ -58,6 +58,7 @@ fn read(app: &App, c: &Call, p: &[&str]) -> Result<Option<Reply>> {
         ),
         ("GET", ["_cat", rest @ ..]) => cat(app, c, rest)?,
         ("GET", ["_hushwatch", "stats"]) => Reply::ok(stats(app)),
+        ("GET", ["_hushwatch", "counts"]) => crate::counts::reply(app, c)?,
 
         (
             "GET",
