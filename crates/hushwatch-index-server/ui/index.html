@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hushwatch search</title>
+<link rel="icon" href="/_ui/icon.svg">
+<link rel="stylesheet" href="/_ui/style.css">
+</head>
+<body>
+<header>
+  <h1>hushwatch</h1>
+  <form id="form">
+    <select id="index" aria-label="Which events"></select>
+    <input id="query" type="search" aria-label="Search" spellcheck="false" autocomplete="off"
+      placeholder='words, field:value, "a phrase", rule.level:>=10 AND NOT agent.name:x'>
+    <select id="range" aria-label="Time range">
+      <option value="15m">Last 15 minutes</option>
+      <option value="1h">Last hour</option>
+      <option value="24h" selected>Last 24 hours</option>
+      <option value="7d">Last 7 days</option>
+      <option value="30d">Last 30 days</option>
+      <option value="all">All time</option>
+      <option value="set">From and to</option>
+    </select>
+    <span id="set" hidden>
+      <input id="from" type="datetime-local" step="1" aria-label="From">
+      <input id="to" type="datetime-local" step="1" aria-label="To">
+    </span>
+    <button type="submit">Search</button>
+    <label><input id="live" type="checkbox"> every 10 s</label>
+  </form>
+</header>
+<p id="error" role="alert" hidden></p>
+<div id="filters" aria-label="Filters"></div>
+<main>
+  <aside>
+    <form id="add">
+      <input id="field" list="fields" placeholder="add a field" aria-label="Add a field to count by" autocomplete="off">
+      <datalist id="fields"></datalist>
+    </form>
+    <div id="facets"></div>
+  </aside>
+  <section>
+    <p id="status" role="status"></p>
+    <svg id="chart" role="img" aria-label="Events over time" preserveAspectRatio="none"></svg>
+    <p id="axis"><span></span><span></span></p>
+    <table id="events"><thead></thead><tbody></tbody></table>
+    <button id="more" type="button" hidden>Load more</button>
+  </section>
+</main>
+<noscript>This page needs JavaScript.</noscript>
+<script src="/_ui/app.js"></script>
+</body>
+</html>

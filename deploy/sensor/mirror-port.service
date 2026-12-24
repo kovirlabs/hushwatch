@@ -1,0 +1,14 @@
+[Unit]
+Description=Mirror port ens19: listen only, no merged packets
+BindsTo=sys-subsystem-net-devices-ens19.device
+After=sys-subsystem-net-devices-ens19.device systemd-networkd.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/sysctl -qw net.ipv6.conf.ens19.disable_ipv6=1
+ExecStart=/usr/sbin/ip link set ens19 up arp off promisc on
+ExecStart=/usr/sbin/ethtool -K ens19 gro off gso off tso off
+
+[Install]
+WantedBy=multi-user.target

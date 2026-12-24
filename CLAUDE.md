@@ -196,6 +196,12 @@ publication is an open question.
   before each commit. Commit messages end with:
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 
+## Candidate methods
+
+`docs/candidates.md` lists methods that are neither decided nor scheduled, and
+proposed changes to the specs. Read it at the start of each milestone and
+update it when one is adopted or rejected.
+
 ## Status files
 
 Each milestone writes `docs/status/D<n>.md` (or `S<n>.md`):
@@ -234,6 +240,26 @@ cargo check --workspace --all-targets --target x86_64-unknown-linux-gnu
 
 The Zeek and Suricata commands that made `testdata/d2/zeek` and
 `testdata/d2/suricata` are in `testdata/d2/README.md`.
+
+D9 (hushwatch-index; the lab checks need Docker and `hushwatch/index:local`):
+
+```
+cargo test -p hushwatch-index-store -p hushwatch-index-server
+cargo run -p hushwatch-index-server -- --help         # settings, all by environment variable
+python3 lab/index/kill.py                             # kill -9 while writing; nothing acknowledged is lost
+lab/index/ui.sh                                       # the search page in a real browser, with hostile text
+cargo run --release -p hushwatch-index-bench -- smoke # does the benchmark work; not a measurement
+cargo run --release -p hushwatch-index-bench -- run --machine NAME   # see docs/index-benchmark.md
+```
+
+D3 (detections and the prototype):
+
+```
+cargo test -p tw-window -p tw-rules -p hushwatch-engine
+git submodule update --init     # the UniFi decoder and rules
+deploy/start.sh                 # the prototype; see deploy/README.md
+deploy/demo.sh                  # generated attacks through the running engine
+```
 
 (Add milestone-specific commands here as they appear.)
 

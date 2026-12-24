@@ -1,0 +1,93 @@
+<!-- Wazuh manager settings for the hushwatch prototype. start.sh fills in
+     the senders. It takes syslog and agents; it checks nothing on its own
+     container. No active response is set up. -->
+<ossec_config>
+  <global>
+    <jsonout_output>yes</jsonout_output>
+    <alerts_log>no</alerts_log>
+    <logall>no</logall>
+    <logall_json>no</logall_json>
+    <email_notification>no</email_notification>
+  </global>
+  <alerts>
+    <log_alert_level>@ALERT_LEVEL@</log_alert_level>
+  </alerts>
+  <logging>
+    <log_format>plain</log_format>
+  </logging>
+
+  <remote>
+    <connection>secure</connection>
+    <port>1514</port>
+    <protocol>tcp</protocol>
+  </remote>
+  <remote>
+    <connection>syslog</connection>
+    <port>514</port>
+    <protocol>udp</protocol>
+@SENDERS@
+  </remote>
+
+  <rootcheck><disabled>yes</disabled></rootcheck>
+  <syscheck><disabled>yes</disabled></syscheck>
+  <sca><enabled>no</enabled></sca>
+  <wodle name="syscollector"><disabled>yes</disabled></wodle>
+  <vulnerability-detection><enabled>no</enabled></vulnerability-detection>
+
+  <!-- The manager keeps its alert files for ever. The index has them, so
+       they go after @KEEP_DAYS@ days here too. -->
+  <wodle name="command">
+    <disabled>no</disabled>
+    <tag>old-alert-files</tag>
+    <command>find /var/ossec/logs/alerts /var/ossec/logs/archives /var/ossec/logs/firewall -type f -mtime +@KEEP_DAYS@ -delete</command>
+    <interval>1d</interval>
+    <run_on_start>yes</run_on_start>
+    <ignore_output>yes</ignore_output>
+    <timeout>600</timeout>
+  </wodle>
+
+  <indexer>
+    <enabled>yes</enabled>
+    <hosts><host>https://hushwatch-index:9200</host></hosts>
+    <ssl>
+      <certificate_authorities><ca>/etc/ssl/root-ca.pem</ca></certificate_authorities>
+      <certificate>/etc/ssl/filebeat.pem</certificate>
+      <key>/etc/ssl/filebeat.key</key>
+    </ssl>
+  </indexer>
+
+  <ruleset>
+    <decoder_dir>ruleset/decoders</decoder_dir>
+    <rule_dir>ruleset/rules</rule_dir>
+    <rule_exclude>0215-policy_rules.xml</rule_exclude>
+    <list>etc/lists/audit-keys</list>
+    <list>etc/lists/amazon/aws-eventnames</list>
+    <list>etc/lists/security-eventchannel</list>
+    <list>etc/lists/malicious-ioc/malicious-ip</list>
+    <list>etc/lists/malicious-ioc/malicious-domains</list>
+    <list>etc/lists/malicious-ioc/malware-hashes</list>
+    <decoder_dir>etc/decoders</decoder_dir>
+    <rule_dir>etc/rules</rule_dir>
+  </ruleset>
+
+  <auth>
+    <disabled>no</disabled>
+    <port>1515</port>
+    <use_password>no</use_password>
+    <ssl_verify_host>no</ssl_verify_host>
+    <ssl_manager_cert>etc/sslmanager.cert</ssl_manager_cert>
+    <ssl_manager_key>etc/sslmanager.key</ssl_manager_key>
+  </auth>
+
+  <cluster>
+    <name>wazuh</name>
+    <node_name>node01</node_name>
+    <node_type>master</node_type>
+    <key></key>
+    <port>1516</port>
+    <bind_addr>127.0.0.1</bind_addr>
+    <nodes><node>wazuh.manager</node></nodes>
+    <hidden>no</hidden>
+    <disabled>yes</disabled>
+  </cluster>
+</ossec_config>

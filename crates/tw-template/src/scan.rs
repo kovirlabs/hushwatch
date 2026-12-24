@@ -171,11 +171,9 @@ impl<'a> Scan<'a> {
             return run(self.b, i, is_space);
         }
         let in_word = self.before(i).is_some_and(is_alnum);
-        if !in_word {
-            if let Some(e) = masks::time(self.b, i) {
-                self.mark(b"<time>");
-                return e;
-            }
+        if !in_word && let Some(e) = masks::time(self.b, i) {
+            self.mark(b"<time>");
+            return e;
         }
         if let Some((e, role)) = self.name_at(i) {
             self.mark(role.mark());
@@ -463,11 +461,11 @@ impl<'a> Scan<'a> {
             self.mark(b"\":");
             return self.json_value(class(&self.b[i + 1..key_end]), v);
         }
-        if self.after_request {
-            if let Some(end) = self.closing_quote(i + 1, b'"') {
-                self.mark(b"\"<v>\"");
-                return end + 1;
-            }
+        if self.after_request
+            && let Some(end) = self.closing_quote(i + 1, b'"')
+        {
+            self.mark(b"\"<v>\"");
+            return end + 1;
         }
         self.literal(i, i + 1);
         i + 1

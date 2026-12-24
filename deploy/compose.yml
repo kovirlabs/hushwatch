@@ -1,0 +1,163 @@
+# The hushwatch prototype: Wazuh manager, hushwatch-index, flowlanes and
+# hushwatch-engine. Start it with ./start.sh, which makes the secrets and
+# certificates first. See README.md.
+#
+# Open to the network: UDP 514 (syslog) and UDP 2055 (IPFIX). Everything
+# else is on 127.0.0.1.
+name: hushwatch
+
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+  networks: [hushwatch]
+  # Empty: all processors. See env.example.
+  cpuset: "${HW_CPUSET:-}"
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-build: &build
+  context: ..
+  dockerfile: deploy/Dockerfile
+  additional_contexts:
+    stagelanes-src: https://github.com/kovirlabs/stagelanes.git#3f276311f6c006c92288f0f3b0812f56d533f1d6
+    flowlanes-src: https://github.com/kovirlabs/flowlanes.git#02837809876139d633e8248b52a893169b52ecd3
+
+services:
+  index:
+    <<: [*common, *hardened]
+    build: { <<: *build, target: index }
+    image: hushwatch/index:local
+    hostname: hushwatch-index
+    mem_limit: 2g
+    stop_grace_period: 60s
+    environment:
+      HUSHWATCH_INDEX_DATA: /data
+      HUSHWATCH_INDEX_USERS: /run/secrets/users
+      HUSHWATCH_INDEX_LISTEN: 0.0.0.0:9200
+      HUSHWATCH_INDEX_TLS_CERT: /run/secrets/index_cert
+      HUSHWATCH_INDEX_TLS_KEY: /run/secrets/index_key
+      HUSHWATCH_INDEX_UI_LISTEN: 0.0.0.0:5601
+      HUSHWATCH_INDEX_KEEP_DAYS: ${HW_KEEP_DAYS:-14}
+      HUSHWATCH_INDEX_MAX_GB: ${HW_MAX_GB:-20}
+    volumes: [index-data:/data]
+    secrets: [users, index_cert, index_key]
+    ports:
+      - "127.0.0.1:${HW_UI_PORT:-5680}:5601"
+      - "127.0.0.1:${HW_API_PORT:-9280}:9200"
+    healthcheck:
+      test: [CMD, hushwatch-index, health]
+      interval: 15s
+      timeout: 5s
+      start_period: 60s
+
+  manager:
+    <<: *common
+    image: wazuh/wazuh-manager:4.14.10@sha256:eabfa7ee4e63acb51c2130fa0583e30f843d030b091cf45a4fbd93d78fa21517
+    hostname: wazuh.manager
+    mem_limit: 2500m
+    stop_grace_period: 60s
+    env_file: ./local/secrets/manager.env
+    environment:
+      INDEXER_URL: https://hushwatch-index:9200
+      INDEXER_USERNAME: wazuh
+      FILEBEAT_SSL_VERIFICATION_MODE: full
+      SSL_CERTIFICATE_AUTHORITIES: /etc/ssl/root-ca.pem
+      SSL_CERTIFICATE: /etc/ssl/filebeat.pem
+      SSL_KEY: /etc/ssl/filebeat.key
+      API_USERNAME: wazuh-wui
+    volumes:
+      - ./local/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
+      - ../third_party/wazuh-unifi-decoder/ubiquiti_decoders.xml:/wazuh-config-mount/etc/decoders/ubiquiti_decoders.xml:ro
+      - ../third_party/wazuh-unifi-rules/ubiquiti_rules.xml:/wazuh-config-mount/etc/rules/ubiquiti_rules.xml:ro
+      - ./local/certs/ca.pem:/etc/ssl/root-ca.pem:ro
+      - ./local/certs/manager.pem:/etc/ssl/filebeat.pem:ro
+      - ./local/certs/manager.key:/etc/ssl/filebeat.key:ro
+      - manager-etc:/var/ossec/etc
+      - manager-logs:/var/ossec/logs
+      - manager-queue:/var/ossec/queue
+      - manager-api:/var/ossec/api/configuration
+      - filebeat-data:/var/lib/filebeat
+    ports: ["${HW_LISTEN_IP:?set in .env}:514:514/udp"]
+    depends_on: { index: { condition: service_healthy } }
+    healthcheck:
+      test: [CMD-SHELL, "/var/ossec/bin/wazuh-control status | grep -q 'wazuh-analysisd is running' && /var/ossec/bin/wazuh-control status | grep -q 'wazuh-remoted is running' && pgrep filebeat > /dev/null"]
+      interval: 30s
+      timeout: 20s
+      start_period: 180s
+
+  flowlanes:
+    <<: [*common, *hardened]
+    build: { <<: *build, target: flowlanes }
+    image: hushwatch/flowlanes:local
+    mem_limit: 256m
+    volumes: [flows:/flows]
+    ports: ["${HW_LISTEN_IP:?set in .env}:2055:2055/udp"]
+
+  engine:
+    <<: [*common, *hardened]
+    build: { <<: *build, target: engine }
+    image: hushwatch/engine:local
+    mem_limit: 512m
+    # The manager's alert files belong to its group.
+    group_add: ["999"]
+    volumes:
+      - ./engine/engine.toml:/etc/hushwatch/engine.toml:ro
+      - engine-data:/data
+      - flows:/flows
+      - demo:/demo
+      - manager-logs:/wazuh-logs:ro
+    secrets: [engine_password, ca]
+    depends_on: { index: { condition: service_healthy } }
+    healthcheck:
+      test: [CMD, hushwatch-engine, health, /etc/hushwatch/engine.toml]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+
+  # The stock Wazuh dashboard (Node), for comparison: ./start.sh --dashboard
+  dashboard:
+    <<: *common
+    profiles: [dashboard]
+    image: wazuh/wazuh-dashboard:4.14.10@sha256:4d48be7210a291c00a2bd148cbd8bd61a25876e947b81790fd03f7d2aabda95a
+    hostname: wazuh.dashboard
+    mem_limit: 1g
+    env_file: ./local/secrets/dashboard.env
+    environment:
+      DASHBOARD_USERNAME: kibanaserver
+      WAZUH_API_URL: https://wazuh.manager
+      API_USERNAME: wazuh-wui
+    volumes:
+      - ./dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+      - ./local/certs/ca.pem:/usr/share/wazuh-dashboard/certs/root-ca.pem:ro
+      - ./local/certs/dashboard.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard.pem:ro
+      - ./local/certs/dashboard.key:/usr/share/wazuh-dashboard/certs/wazuh-dashboard-key.pem:ro
+      - dashboard-config:/usr/share/wazuh-dashboard/data/wazuh/config
+    ports: ["127.0.0.1:${HW_DASHBOARD_PORT:-5681}:5601"]
+    depends_on: { index: { condition: service_healthy }, manager: { condition: service_healthy } }
+
+secrets:
+  users: { file: ./local/secrets/users }
+  engine_password: { file: ./local/secrets/engine_password }
+  index_cert: { file: ./local/certs/index.pem }
+  index_key: { file: ./local/certs/index.key }
+  ca: { file: ./local/certs/ca.pem }
+
+networks:
+  hushwatch: {}
+
+volumes:
+  index-data: {}
+  manager-etc: {}
+  manager-logs: {}
+  manager-queue: {}
+  manager-api: {}
+  filebeat-data: {}
+  dashboard-config: {}
+  flows: {}
+  demo: {}
+  engine-data: {}

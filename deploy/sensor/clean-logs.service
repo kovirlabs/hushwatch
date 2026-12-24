@@ -1,0 +1,6 @@
+[Unit]
+Description=Delete old sensor logs
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/sbin/hushwatch-clean-logs /home/sensor/hushwatch/logs

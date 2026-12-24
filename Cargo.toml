@@ -5,6 +5,12 @@ members = [
     "crates/tw-key",
     "crates/tw-ingest",
     "crates/tw-testgen",
+    "crates/tw-window",
+    "crates/tw-rules",
+    "crates/hushwatch-engine",
+    "crates/hushwatch-index-store",
+    "crates/hushwatch-index-server",
+    "crates/hushwatch-index-bench",
     "crates/tw-template",
 ]
 
@@ -13,11 +19,14 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
-rust-version = "1.85"
+rust-version = "1.88"
 
 [workspace.dependencies]
 tw-event = { path = "crates/tw-event" }
 tw-key = { path = "crates/tw-key" }
+tw-window = { path = "crates/tw-window" }
+tw-rules = { path = "crates/tw-rules" }
+hushwatch-index-store = { path = "crates/hushwatch-index-store" }
 tw-ingest = { path = "crates/tw-ingest" }
 tw-template = { path = "crates/tw-template" }
 tw-testgen = { path = "crates/tw-testgen" }
@@ -30,6 +39,38 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha1 = "0.11.0"
 # MIT OR Apache-2.0.
 base64 = "0.23.1"
+
+# MIT. The search library under hushwatch-index.
+tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "lz4-compression", "zstd-compression", "columnar-zstd-compression"] }
+# Unlicense OR MIT. Time zones and calendar arithmetic.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# MIT OR Apache-2.0.
+regex = "1.13.2"
+# MIT OR Apache-2.0.
+crc32fast = "1.5.6"
+unicode-segmentation = "1.14"
+fs4 = "1.1.1"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# The `ring` provider: rustls's default one brings in code under the old OpenSSL licence.
+axum-server = { version = "0.9.2", default-features = false, features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2.2.0"
+tokio = { version = "1.55", features = ["rt-multi-thread", "net", "signal", "sync", "time", "macros"] }
+subtle = "2.6.1"
+ipnet = { version = "2.12.3", features = ["serde"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde", "std"] }
+# Apache-2.0. The sibling repo, pinned to a commit so that every checkout and
+# image build uses the same one.
+stagelanes-arch = { git = "https://github.com/kovirlabs/stagelanes", rev = "3f276311f6c006c92288f0f3b0812f56d533f1d6" }
+stagelanes-pipe = { git = "https://github.com/kovirlabs/stagelanes", rev = "3f276311f6c006c92288f0f3b0812f56d533f1d6" }
+# MIT OR Apache-2.0. HTTPS client; no provider, so that `ring` is used here too.
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
+# Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
+rustix = { version = "1.1.7", features = ["fs"] }
+# MIT OR Apache-2.0.
+rayon = "1.11"
+# MIT OR Apache-2.0.
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

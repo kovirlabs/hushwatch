@@ -1,0 +1,39 @@
+# hushwatch-engine in the prototype. The thresholds and lists that can be set
+# under [rules], with their defaults, are in crates/tw-rules/src/config.rs.
+state = "/data"
+replay_secs = 900
+
+[index]
+url = "https://hushwatch-index:9200"
+user = "engine"
+password_file = "/run/secrets/engine_password"
+ca_file = "/run/secrets/ca"
+
+[[input]]
+path = "/wazuh-logs/alerts/alerts.json"
+format = "wazuh-alerts"
+
+# Nobody else reads the flows, so their disk space is given back once they
+# have been looked at.
+[[input]]
+path = "/flows/flowlanes.json"
+format = "flowlanes"
+consume = true
+
+# Generated events of demo.sh.
+[[input]]
+path = "/demo/opencanary.json"
+format = "opencanary"
+consume = true
+[[input]]
+path = "/demo/wazuh-alerts.json"
+format = "wazuh-alerts"
+consume = true
+[[input]]
+path = "/demo/conn.log"
+format = "zeek-conn"
+consume = true
+
+[rules.canary]
+# The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
+wazuh_rules = ["100102"]
