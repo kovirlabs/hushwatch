@@ -1,6 +1,6 @@
 //! What is kept of one device.
 
-use crate::news::{Fact, Known, News};
+use crate::news::{Basis, Fact, Known, News};
 use crate::{DAY, Settings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -20,6 +20,8 @@ const DESTINATION: usize = 100;
 const PERIOD: i64 = 7 * DAY;
 /// How long a device counts as passing on traffic after it last did.
 const PASSING: i64 = 7 * DAY;
+/// For how long an address is remembered to be that of a device.
+pub(crate) const HELD: i64 = 30 * DAY;
 /// From this on a device is well known.
 pub(crate) const LONG: i64 = 14 * DAY;
 
@@ -236,10 +238,16 @@ fn trim<T, K: Ord>(v: &mut Vec<T>, max: usize, key: impl Fn(&T) -> K) {
 /// Which of the entries can make way for one of `today`: none that was used
 /// today, or a burst could push out what it wants to hide. Those seen on one
 /// day only go first.
-fn weakest<'a>(all: impl Iterator<Item = (usize, &'a Days)>, today: i32) -> Option<usize> {
-    all.filter(|(_, d)| d.last < today)
-        .min_by_key(|(_, d)| (d.last != d.first, d.last))
-        .map(|(i, _)| i)
+/// If all were, one that rests on less than the new one does, if that is known.
+fn weakest<'a>(
+    all: impl Iterator<Item = (usize, &'a Days, Basis)> + Clone,
+    today: i32,
+    basis: Option<Basis>,
+) -> Option<usize> {
+    let old = all.clone().filter(|(_, d, _)| d.last < today);
+    let old = old.min_by_key(|(_, d, _)| (d.last != d.first, d.last));
+    let less = all.filter(|(_, d, b)| Some(*b) < basis && d.first == today);
+    old.or_else(|| less.min_by_key(|x| x.2)).map(|(i, _, _)| i)
 }
 
 impl Days {
@@ -368,6 +376,13 @@ impl Device {
             // last of those that were merely seen, if they have over half.
             let old = || self.addresses.iter().enumerate().filter(|(_, x)| same(x));
             let over = old().filter(|(_, x)| !x.live(new.to));
+            // One that it had for longer is kept, or somebody could make the
+            // record forget it to use it himself. Unless there are many.
+            let long = |x: &Address| {
+                x.to - x.from >= DAY && x.to.max(x.until.unwrap_or(0)) >= new.to - HELD
+            };
+            let few = old().filter(|(_, x)| long(x)).count() <= ADDRESSES / 2;
+            let over = over.filter(|(_, x)| !(few && long(x)));
             let over = over.min_by_key(|(_, x)| (x.how == How::Given, x.to));
             let seen = || old().filter(|(_, x)| x.how == How::Seen);
             let may = new.how == How::Given && seen().count() > ADDRESSES / 2;
@@ -443,12 +458,14 @@ impl Device {
         port: u16,
         day: i32,
         given: bool,
+        basis: Option<Basis>,
     ) -> Option<Fact<'_>> {
         let same = |o: &Offer| (o.proto, o.port) == (proto, port);
         let old = self.services.iter().position(same);
         if old.is_none() && self.services.len() >= SERVICES {
-            let all = self.services.iter().map(|o| &o.days).enumerate();
-            let Some(i) = weakest(all, day) else {
+            let all = self.services.iter().enumerate();
+            let all = all.map(|(i, o)| (i, &o.days, o.known.basis));
+            let Some(i) = weakest(all, day, basis) else {
                 self.not_kept += 1;
                 return None;
             };
@@ -479,12 +496,14 @@ impl Device {
         day: i32,
         given: bool,
         max: usize,
+        basis: Option<Basis>,
     ) -> Option<Fact<'_>> {
         let old = self.talks.iter().position(|x| x.to == to);
         let same = |x: &(usize, &Talk)| x.1.to.kind() == to.kind();
         if old.is_none() && self.talks.iter().enumerate().filter(same).count() >= max {
             let all = self.talks.iter().enumerate().filter(same);
-            let Some(i) = weakest(all.map(|(i, x)| (i, &x.days)), day) else {
+            let all = all.map(|(i, x)| (i, &x.days, x.known.basis));
+            let Some(i) = weakest(all, day, basis) else {
                 self.not_kept += 1;
                 return None;
             };

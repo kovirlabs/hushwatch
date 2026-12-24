@@ -219,6 +219,8 @@ fn a_lease_that_is_read_late_explains_an_address() {
     s.conn((phone().0, PC.1), (router(), "203.0.113.8"), 443, 20);
     s.pass(60);
     s.dhcp(phone().0, PC.1, "phone");
+    // The one that had it got another one, or it would still be in use.
+    s.dhcp(dev(PC).0, "10.20.0.60", "pc");
     s.pass(20 * HOUR);
     quiet(&s);
     // But not that the one before goes on using it.

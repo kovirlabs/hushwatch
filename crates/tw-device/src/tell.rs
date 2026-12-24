@@ -11,11 +11,11 @@
 //! | `devices_learned` | whose learning is over | all of a week |
 //! | `devices_full` | there was no place for a device | a day |
 
-use crate::device::{Days, Device, How, LONG, NamedBy, To, Whose, day_of};
+use crate::device::{Days, Device, HELD, How, LONG, NamedBy, To, Whose, day_of};
 use crate::guests::link_local;
 use crate::news::{
-    self, Basis, COVERS, Case, Fact, Gate, Group, Item, Known, Routes, Take, What, Where, between,
-    covers,
+    self, Basis, COVERS, Case, Fact, Gate, Group, Item, Known, Routes, Take, Unclear, What, Where,
+    between, covers,
 };
 use crate::register::{Contact, End, Pass, Register};
 use crate::{DAY, SECOND};
@@ -33,8 +33,9 @@ const SETTLE: i64 = 600 * SECOND;
 const FAINT: i64 = 3600 * SECOND;
 /// New devices told one by one in a day.
 const FEW: usize = 5;
-/// For how long an address is remembered to be that of another device.
-const HELD: i64 = 30 * DAY;
+/// Days of its learning on which a device has to pass on traffic to be taken for
+/// a router.
+const ROUTER_DAYS: u8 = 3;
 /// If an input is silent for longer, what is usual there is learned anew.
 const AWAY: i64 = 15 * DAY;
 /// From here on ports are drawn at random.
@@ -160,11 +161,13 @@ impl Register {
             }
         }
         if p.basis > n.basis {
-            (n.basis, n.at) = (p.basis, p.t);
-            if n.faint && n.basis >= Basis::Answered {
+            // Until now anybody can have made it up. If that was while nothing
+            // was told, it must not count as known.
+            if n.basis < Basis::Answered && p.basis >= Basis::Answered && p.open {
                 n.faint = false;
-                n.waits = Some(watched);
+                n.waits = n.waits.or(Some(watched));
             }
+            (n.basis, n.at) = (p.basis, p.t);
         }
     }
 
@@ -180,10 +183,30 @@ impl Register {
         n.waits = p.open.then_some(self.watched);
     }
 
-    /// Whether what is seen with this device can be of others behind it, and
-    /// that is normal.
-    fn stands_before(&self, d: &Device, given: bool) -> bool {
-        !given && d.news.routes == Routes::Normal && d.passes_on(&self.set, self.watched)
+    /// Whether a device is a router for certain enough to leave out what is seen
+    /// with it. That it looks like one is not enough: a single forged packet
+    /// does that. If the settings name the routers, nobody else is one.
+    fn router(&self, d: &Device) -> bool {
+        let normal = d.news.routes == Routes::Normal && self.set.routers.is_empty();
+        self.set.routers.contains(&d.mac) || normal && d.passes_on(&self.set, self.watched)
+    }
+
+    /// Whether what is seen with this device at `a` is of others behind it.
+    /// What it had before it was seen to pass on traffic is its own.
+    fn stands_before(&self, d: &Device, given: bool, a: IpAddr, t: i64) -> bool {
+        let own = given || !self.set.routers.contains(&d.mac) && d.had(a, t);
+        !own && self.router(d)
+    }
+
+    /// The same for the record itself, which without reports knows only that a
+    /// device looks like a router.
+    pub(crate) fn behind(&self, m: Mac, given: bool, a: IpAddr, t: i64) -> bool {
+        if self.set.reports {
+            self.get(m)
+                .is_some_and(|d| self.stands_before(d, given, a, t))
+        } else {
+            !given && self.passes_on(m)
+        }
     }
 
     /// Whether it is unclear that this address is that of the device.
@@ -198,6 +221,19 @@ impl Register {
         all.iter().filter(uses).copied().collect()
     }
 
+    /// The one that has had an address for longest, of those that had a
+    /// connection from there: any other may be there because of a forged packet.
+    fn holder(&self, a: IpAddr, t: i64) -> Option<Mac> {
+        let since = |m: &Mac| {
+            let own = self.get(*m).into_iter().flat_map(|d| &d.addresses);
+            let from = own.filter(|x| x.addr == a).map(|x| x.from);
+            (from.min().unwrap_or(i64::MAX), *m)
+        };
+        let connected = |m: &Mac| self.get(*m).is_some_and(|d| d.news.connected(a));
+        let all = self.users(a, t).into_iter();
+        all.filter(connected).min_by_key(since)
+    }
+
     /// How a destination is known that is now written down in another way: an
     /// address of which it has become known whose it is, or the other way round.
     fn same_place(&self, m: Mac, to: &To, a: IpAddr, t: i64) -> Option<Known> {
@@ -209,23 +245,14 @@ impl Register {
         match to {
             To::Device(s) => {
                 let k = known(&To::Address(a))?;
-                let s = self.get(*s)?;
+                // Not somebody who came to an address that was another's.
+                let s = self.get(*s).filter(|_| self.holder(a, t) == Some(*s))?;
                 let then = |x: &&crate::Address| {
                     x.addr == a && day_of(x.from) <= k.days.last && day_of(x.to) >= k.days.first
                 };
                 s.addresses.iter().find(then).map(|_| k.known)
             }
-            To::Address(_) => {
-                // In dispute, the one that has had it for longest. Any other
-                // may be there because of a forged packet, to hide this.
-                let since = |m: &Mac| {
-                    let own = self.get(*m).into_iter().flat_map(|d| &d.addresses);
-                    let from = own.filter(|x| x.addr == a).map(|x| x.from);
-                    from.min().unwrap_or(i64::MAX)
-                };
-                let first = self.users(a, t).into_iter().min_by_key(since)?;
-                known(&To::Device(first)).map(|k| k.known)
-            }
+            To::Address(_) => known(&To::Device(self.holder(a, t)?)).map(|k| k.known),
             To::Name(_) => None,
         }
     }
@@ -241,7 +268,8 @@ impl Register {
     ) {
         let (from, at) = (c.ends[0].addr, c.ends[1].addr);
         let (day, max) = (day_of(p.end), self.set.destinations);
-        let tell = self.set.reports && (matches!(to, To::Device(_)) || self.inside(at));
+        let reports = self.set.reports;
+        let tell = reports && (matches!(to, To::Device(_)) || self.inside(at));
         let before = self.same_place(m, &to, at, p.t).filter(|_| tell);
         let doubt = self.doubt(m, given, from, p.t);
         let who = match &to {
@@ -260,13 +288,15 @@ impl Register {
             _ => vec![],
         };
         let gate = self.get(m).map(|d| {
-            let tell = tell && !self.stands_before(d, given);
+            let tell = tell && !self.stands_before(d, given, from, p.t);
             tell.then(|| self.gate(d, p.open, true))
         });
         let Some(d) = self.visit(p, new_line, m, false) else {
             return;
         };
-        let fact = d.talks_to(to, day, given, max);
+        // What an address outside rests on is not noted.
+        let rests = Some(p.basis).filter(|_| matches!(to, To::Device(_)) && reports);
+        let fact = d.talks_to(to, day, given, max, rests);
         let Some(gate) = gate.flatten() else { return };
         let item = || Item {
             key,
@@ -294,9 +324,10 @@ impl Register {
         let at = c.ends[1].addr;
         let doubt = self.doubt(m, given, at, p.t);
         let gate = self.get(m).map(|d| {
-            let tell = self.set.reports && !self.stands_before(d, given);
+            let tell = self.set.reports && !self.stands_before(d, given, at, p.t);
             tell.then(|| self.gate(d, p.open, false))
         });
+        let rests = self.set.reports.then_some(p.basis);
         let Some(d) = self.visit(p, new_line, m, false) else {
             return;
         };
@@ -304,9 +335,9 @@ impl Register {
         // is told, and stands for all.
         let random = |o: &&crate::Offer| o.port >= RANDOM && o.proto == c.proto;
         let before = d.services.iter().filter(random).map(|o| o.known);
-        let before = before.max_by_key(|k| (k.sure, !k.deaf));
+        let before = before.max_by_key(|k| (k.basis, !k.deaf));
         let before = before.filter(|_| port >= RANDOM);
-        let fact = d.offers(c.proto, port, day, given);
+        let fact = d.offers(c.proto, port, day, given, rests);
         let Some(gate) = gate.flatten() else { return };
         let text = port_text(c.proto, port);
         let item = || Item {
@@ -329,7 +360,7 @@ impl Register {
         let (day, max) = (day_of(p.end), self.set.destinations);
         let doubt = self.doubt(m, given, from, p.t);
         let gate = self.get(m).map(|d| {
-            let tell = self.set.reports && !self.stands_before(d, given);
+            let tell = self.set.reports && !self.stands_before(d, given, from, p.t);
             // What others ask for is learned and never told, so that it is
             // known when they are marked later.
             let g = if d.single {
@@ -340,12 +371,13 @@ impl Register {
             tell.then_some(g)
         });
         let e = p.event;
+        let rests = self.set.reports.then_some(p.basis);
         let Some(d) = self.visit(p, false, m, false) else {
             return;
         };
         for to in e.domains.iter().filter_map(|n| To::name(n)) {
             let To::Name(name) = to.clone() else { continue };
-            let fact = d.talks_to(to, day, given, max);
+            let fact = d.talks_to(to, day, given, max, rests);
             let Some(gate) = gate.flatten() else { continue };
             let item = || Item {
                 key: name.clone(),
@@ -378,7 +410,13 @@ impl Register {
             if !d.single || d.news.learning(watched, true) || !names.any(new) {
                 continue;
             }
-            if d.news.tell_unclear(from, p.t) {
+            let x = Unclear {
+                what: What::Name,
+                addr: from,
+                to: None,
+                at: p.t,
+            };
+            if d.news.tell_unclear(x) {
                 let item = Item {
                     key: from.to_string(),
                     text: format!(
@@ -396,25 +434,107 @@ impl Register {
         }
     }
 
+    /// The tool did not note who was at an end, and more than one device uses
+    /// the address. The record writes nothing down then, but what is new is
+    /// told, of the one that has had it for longest and with a doubt: otherwise
+    /// one forged packet would hide it.
+    pub(crate) fn disputed_ends(&mut self, p: &Pass, c: &Contact, known: [bool; 2]) {
+        if !self.set.reports || !p.open {
+            return;
+        }
+        let [from, to] = [&c.ends[0], &c.ends[1]].map(|e| e.addr);
+        let port = c.port.unwrap_or(0);
+        for (i, what) in [What::Contact, What::Service].into_iter().enumerate() {
+            let e = &c.ends[i];
+            let dark = !(known[i] || e.mac.is_some() && e.spoke);
+            let new = i == 0 && self.inside(to) || i == 1 && c.service;
+            if !dark || !new || self.whose(e.addr, p.t) != Whose::Disputed {
+                continue;
+            }
+            let Some(m) = self.holder(e.addr, p.t) else {
+                continue;
+            };
+            let other = match self.whose(to, p.t) {
+                Whose::Given(s) | Whose::Seen(s) => Some(s),
+                _ => self.holder(to, p.t),
+            };
+            let Some(d) = self.get(m) else { continue };
+            let there =
+                |x: &To| *x == To::Address(to) || other.is_some_and(|s| *x == To::Device(s));
+            let has = match what {
+                What::Contact => {
+                    let mut same = d.talks.iter().filter(|x| there(&x.to));
+                    other == Some(m) || same.any(|x| x.known.basis >= p.basis)
+                }
+                _ => d.services.iter().any(|o| {
+                    let same = o.port == port || o.port >= RANDOM && port >= RANDOM;
+                    o.proto == c.proto && same && o.known.basis >= p.basis
+                }),
+            };
+            if has || self.gate(d, true, i == 0) != Gate::Open {
+                continue;
+            }
+            let service = port_text(c.proto, port);
+            let text = match (what, other) {
+                (What::Contact, Some(s)) => format!("{} at {to}, {service}", self.called(s)),
+                (What::Contact, None) => format!("{to}, {service}"),
+                _ => format!("{service} at {to}"),
+            };
+            let macs = other.into_iter().filter(|_| i == 0).collect();
+            let item = Item {
+                key: match (what, other) {
+                    (What::Contact, Some(s)) => s.to_string(),
+                    (What::Contact, None) => to.to_string(),
+                    _ => service,
+                },
+                text,
+                basis: p.basis,
+                doubt: true,
+                macs,
+                addrs: if i == 0 { vec![from, to] } else { vec![to] },
+                seen: seen(p, Some(from).filter(|_| i == 0), Some(to), c.port),
+            };
+            let x = Unclear {
+                what,
+                addr: e.addr,
+                // A contact is the same one on any port.
+                to: Some((to, if i == 0 { 0 } else { port })),
+                at: p.t,
+            };
+            let Some(k) = self.devices.get_mut(&m) else {
+                continue;
+            };
+            if k.it.news.tell_unclear(x) {
+                news::add(&mut k.it.news.cases, what, p.t, COVERS, Some(item));
+                k.touch(p.now);
+            }
+        }
+    }
+
     /// `m` begins to pass on traffic from outside.
     pub(crate) fn routes(&mut self, p: &Pass, m: Mac, a: IpAddr) {
-        let listed = self.set.routers.contains(&m);
-        let Some(k) = self.devices.get_mut(&m).filter(|_| self.set.reports) else {
+        if !self.set.reports || self.set.routers.contains(&m) {
+            return;
+        }
+        let (watched, alone) = (self.watched, self.set.routers.is_empty());
+        let Some(k) = self.devices.get_mut(&m) else {
             return;
         };
         let n = &mut k.it.news;
-        if n.routes != Routes::No {
-            return;
-        }
-        // One that is about to be told as new is told with that.
-        if listed || !p.open || n.waits.is_some() {
-            // A lone packet does not make it normal.
-            if listed || p.basis >= Basis::Answered {
+        // It is normal only if it goes on for days while it is learned, and in
+        // connections. Packets that prove less can be sent by anybody.
+        let day = day_of(p.t);
+        if p.basis.sure() && n.learning(watched, false) && day > n.routed.1 {
+            n.routed = (n.routed.0.saturating_add(1), day);
+            if n.routed.0 >= ROUTER_DAYS {
                 n.routes = Routes::Normal;
             }
+        }
+        let told = n.routes == Routes::Told && n.routes_basis >= p.basis;
+        if n.routes == Routes::Normal && alone || told || !p.open || n.waits.is_some() {
             return;
         }
-        n.routes = Routes::Told;
+        (n.routes, n.routes_basis) = (Routes::Told, p.basis);
         let item = Item {
             key: "routes".into(),
             text: "was seen with addresses that cannot be its own, as a router is, or somebody who gets between others and their router".into(),
@@ -435,10 +555,16 @@ impl Register {
         if !self.set.reports || !fresh || listed || link_local(e.addr) {
             return;
         }
-        if self.passes_on(m) && self.get(m).is_some_and(|d| d.news.routes != Routes::No) {
+        if self.behind(m, false, e.addr, p.t) {
             return;
         }
         self.clash(p, m, e.addr);
+        // It is in all networks that it connects.
+        if self.get(m).is_some_and(|d| self.router(d)) {
+            return;
+        }
+        // That it looks like a router explains nothing, but it is said.
+        let doubt = self.passes_on(m);
         // Lone packets of somebody else would look the same, and whoever has
         // copied the address of a device wants more than to send some.
         if p.basis < Basis::Answered {
@@ -451,14 +577,14 @@ impl Register {
         let n = &mut k.it.news;
         let v4 = e.addr.is_ipv4().then_some(Where::Address(e.addr));
         for at in [vlan.map(Where::Vlan), v4].into_iter().flatten() {
-            let Some(other) = n.spot(at, p.t, tell, p.basis.sure()) else {
+            let Some((other, basis)) = n.spot(at, p.t, tell, p.basis) else {
                 continue;
             };
             let item = Item {
                 key: format!("{at} {other}"),
                 text: format!("was at {at} and at {other} at the same time"),
-                basis: p.basis,
-                doubt: false,
+                basis,
+                doubt,
                 macs: vec![],
                 addrs: match other {
                     Where::Address(a) => vec![e.addr, a],
@@ -471,13 +597,13 @@ impl Register {
     }
 
     fn clash(&mut self, p: &Pass, m: Mac, a: IpAddr) {
-        // First and last use, and whether it was given the address.
+        // First and last use.
         let use_of = |x: Mac| {
             let d = self.get(x)?;
             let own = d.addresses.iter().filter(|h| h.addr == a);
             let given = own.clone().any(|h| h.how == How::Given);
             // What is seen beside a router is of others.
-            if !given && d.passes_on(&self.set, self.watched) {
+            if self.stands_before(d, given, a, p.t) {
                 return None;
             }
             let first = own.clone().map(|h| h.from).min()?;
@@ -486,49 +612,86 @@ impl Register {
         let mine = use_of(m);
         let others = self.by_addr.get(&a).cloned().unwrap_or_default();
         let others = others.into_iter().filter(|o| *o != m);
-        let others = others.filter(|o| !self.set.routers.contains(o));
         let uses = others.filter_map(|o| use_of(o).map(|u| (u.0, o, u.1)));
+        let uses: Vec<_> = uses.filter(|u| u.2 >= p.t - HELD).collect();
+        let at_once = |u: &&(i64, Mac, i64)| mine.is_some_and(|x| between(x.1, u.2, p.t));
+        let both = uses.iter().filter(at_once).min();
+        // An address that it had once, or that only a lease speaks of, is not
+        // its own when somebody else has used it since. Whoever forges one
+        // packet beforehand would have it otherwise.
+        let last = uses.iter().max_by_key(|u| (u.2, Reverse(u.0)));
+        let used = self.get(m).and_then(|d| {
+            let seen = |h: &&crate::Address| h.addr == a && h.how == How::Seen;
+            let seen = d.addresses.iter().filter(seen).map(|h| h.to);
+            let spots = d.news.spots.iter();
+            let spots = spots.filter(|s| s.at == Where::Address(a));
+            seen.chain(spots.map(|s| s.last)).max()
+        });
+        let since = last.filter(|u| used.is_none_or(|x| x + 5 * SECOND < u.2));
+        let of = |x: Mac| {
+            let n = self.get(x).map(|d| &d.news).into_iter();
+            let told = n.clone().flat_map(|n| &n.taken).map(|t| (t.addr, t.of));
+            let waits = n.flat_map(|n| &n.takes).map(|t| (t.addr, t.of));
+            let mut all = told.chain(waits).filter(|t| t.0 == a);
+            all.next().map(|t| t.1)
+        };
+        // The other one came to the address of this one, and that is told. This
+        // one is back.
+        let back = |u: &&(i64, Mac, i64)| {
+            of(u.1) == Some(m) && self.get(m).is_some_and(|d| d.news.connected(a))
+        };
+        let since = since.filter(|u| !back(u));
+        let first = uses.iter().min();
+        let again = of(m).is_some();
         // Whoever has had it for longest is the one it belongs to, as far as
         // anybody can tell.
-        let Some((first, o, last)) = uses.filter(|u| u.2 >= p.t - HELD).min() else {
-            return;
+        let (who, of) = match (both, since, first) {
+            // Told once for the two of them.
+            (Some(u), ..) if of(m) == Some(u.1) => (m, u.1),
+            (Some(u), ..) if of(u.1) == Some(m) => (u.1, m),
+            (Some(u), ..) if mine.is_some_and(|x| x.0 < u.0) => (u.1, m),
+            (Some(u), ..) => (m, u.1),
+            (_, Some(_), Some(u)) if mine.is_none() => (m, u.1),
+            (_, Some(u), _) => (m, u.1),
+            (_, _, Some(u)) if again => (m, u.1),
+            _ => return,
         };
-        let both = mine.is_some_and(|u| between(u.1, last, p.t));
-        let (who, of) = match mine {
-            Some(u) if u.0 < first => (o, m),
-            _ => (m, o),
-        };
-        let Some(n) = self.get(who).map(|d| &d.news) else {
-            return;
-        };
+        let Some(d) = self.get(who) else { return };
         // A connection proves something only about who made it.
-        let sure = if who == m {
-            p.basis.sure()
-        } else {
-            n.connected(a)
+        let basis = match who == m {
+            true => p.basis,
+            false if d.news.connected(a) => Basis::Connection,
+            false => Basis::Packet,
         };
-        let again = sure && n.taken.iter().any(|t| t.0 == a);
-        if !(mine.is_none() || both || again) || !n.untold(a, sure) {
+        if !d.news.untold(a, basis) {
             return;
         }
-        let watched = self.watched;
+        let leased = d.leased(a, p.t);
+        let (watched, both) = (self.watched, both.is_some());
         let Some(k) = self.devices.get_mut(&who) else {
             return;
         };
         let n = &mut k.it.news;
+        let take = Take {
+            addr: a,
+            of,
+            at: p.t,
+            since: watched,
+            both: both || n.taken.iter().any(|t| t.addr == a),
+            basis,
+        };
         if !p.open {
-            n.tell_taken(a, sure);
+            if both || !leased {
+                n.tell_taken(a, of, basis);
+            }
         } else if let Some(t) = n.takes.iter_mut().find(|t| t.addr == a) {
-            (t.both, t.sure) = (t.both || both, t.sure || sure);
+            (t.both, t.basis) = (t.both || both, t.basis.max(basis));
         } else if n.takes.len() < VALUES {
-            n.takes.push(Take {
-                addr: a,
-                of,
-                at: p.t,
-                since: watched,
-                both: both || again,
-                sure,
-            });
+            n.takes.push(take);
+        } else if let Some(t) = n.takes.iter_mut().min_by_key(|t| t.basis)
+            && t.basis < basis
+        {
+            *t = take;
         }
         k.touch(p.now);
     }
@@ -562,9 +725,6 @@ impl Register {
                 let wall = self.wall;
                 self.change(m, now, |d| {
                     d.news.learned = true;
-                    if d.news.routes == Routes::Told {
-                        d.news.routes = Routes::Normal;
-                    }
                     let sure = d.news.basis >= Basis::Answered;
                     d.news.part(Group::Learned, start, wall, sure, None);
                 });
@@ -654,18 +814,34 @@ impl Register {
         for t in ripe {
             // A server passes addresses on. That both go on using it is
             // another matter.
-            let leased = self.get(m).is_some_and(|d| d.leased(t.addr, t.at));
-            let tell = t.both || heard && !leased;
+            let tell = t.both || heard && !self.explained(m, &t);
             let start = self.start_of(Group::Takes, t.at);
             self.change(m, now, |d| {
                 d.news.takes.retain(|x| x.addr != t.addr);
                 if tell {
                     let of = Some((t.addr, t.of));
-                    d.news.tell_taken(t.addr, t.sure);
-                    d.news.part(Group::Takes, start, t.at, t.sure, of);
+                    d.news.tell_taken(t.addr, t.of, t.basis);
+                    d.news.part(Group::Takes, start, t.at, t.basis.sure(), of);
                 }
             });
         }
+    }
+
+    /// Whether a lease explains that `m` has the address of another one. Anybody
+    /// can send such an answer, and a server gives away nothing that is in use:
+    /// the other one must have got something else, or its time must be over.
+    fn explained(&self, m: Mac, t: &Take) -> bool {
+        if !self.get(m).is_some_and(|d| d.leased(t.addr, t.at)) {
+            return false;
+        }
+        let Some(o) = self.get(t.of) else { return true };
+        let given = |a: &&crate::Address| a.how == How::Given;
+        let of = |a: &&crate::Address| a.addr == t.addr;
+        let lease = o.addresses.iter().filter(given);
+        let last = lease.clone().filter(of).map(|a| a.to).max();
+        let other = |a: &crate::Address| a.addr != t.addr && Some(a.to) >= last;
+        let moved = last.is_some() && lease.clone().any(other);
+        moved || o.uses(t.addr, t.at).is_none()
     }
 
     /// One line about a device for somebody who does not know it.
@@ -675,7 +851,7 @@ impl Register {
             s += ", confirmed";
         }
         let router = d.passes_on(&self.set, self.watched);
-        let own = |a: &&crate::Address| a.how == How::Given || !router;
+        let own = |a: &&crate::Address| !self.stands_before(d, a.how == How::Given, a.addr, a.to);
         if let Some(a) = d.addresses.iter().filter(own).max_by_key(|a| a.to) {
             s += &format!(", at {}", a.addr);
             if self.whose(a.addr, a.to) == Whose::Disputed {
@@ -835,7 +1011,11 @@ impl Register {
             let best = items.first().map_or(Basis::Packet, |i| i.basis);
             summary += &format!(". Rests on {}", best.text());
             if items.first().is_some_and(|i| i.doubt) {
-                summary += "; another device may be using the same address, so it may be that one";
+                summary += if c.what == What::Conflict {
+                    "; it also looks like a router, so this may be traffic of others"
+                } else {
+                    "; another device may be using the same address, so it may be that one"
+                };
             }
         }
         if c.more {
@@ -876,7 +1056,13 @@ impl Register {
         start: i64,
         mut parts: Vec<(&Device, &news::Part)>,
     ) -> Detection {
-        parts.sort_by_key(|(d, p)| (!p.sure, d.confirmed.is_none(), p.at, d.mac));
+        // What others pretend does not push out what is real; and what counts
+        // as a router from now on is what to look at first.
+        parts.sort_by_key(|(d, p)| {
+            let router = g == Group::Learned && self.router(d);
+            let rests = Reverse((router, p.sure, d.news.basis));
+            (rests, d.confirmed.is_none(), p.at, d.mac)
+        });
         let n = parts.len() as u64;
         let sure = parts.iter().filter(|p| p.1.sure).count() as u64;
         let line = |(d, p): &(&Device, &news::Part)| match p.of {
@@ -989,7 +1175,7 @@ fn learn(fact: Option<Fact>, before: Option<Known>, gate: Gate, basis: Basis, da
         (*f.known, f.new) = (k, false);
     }
     let young = |d: Days| d.first >= day - 1;
-    if f.known.see(f.new, young(f.days), basis.sure(), gate) {
+    if f.known.see(f.new, young(f.days), basis, gate) {
         Told::New
     } else {
         Told::Nothing

@@ -152,9 +152,9 @@ pub(crate) struct Pass<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct End {
     pub(crate) addr: IpAddr,
-    mac: Option<Mac>,
+    pub(crate) mac: Option<Mac>,
     /// It has sent something, so it exists.
-    spoke: bool,
+    pub(crate) spoke: bool,
 }
 
 /// A connection with the side first that asked, and what is known of it.
@@ -166,7 +166,7 @@ pub(crate) struct Contact {
     /// The first side asked and the other one answered.
     answered: bool,
     /// The other side offers a service there.
-    service: bool,
+    pub(crate) service: bool,
     basis: Basis,
 }
 
@@ -835,7 +835,7 @@ impl Register {
         }
         if let Some((m, given)) = client {
             // What is behind a router is not the router.
-            let sure = server.filter(|s| s.1 || !self.passes_on(s.0));
+            let sure = server.filter(|s| !self.behind(s.0, s.1, to, p.t));
             let to = match sure.or_else(|| self.user(to, p.t)) {
                 Some((s, _)) => To::Device(s),
                 None => To::Address(to),
@@ -848,6 +848,9 @@ impl Register {
             && client.is_none_or(|x| x.0 != m)
         {
             self.serves(p, new_line, c, (m, given), port);
+        }
+        if new_line {
+            self.disputed_ends(p, c, [client.is_some(), server.is_some()]);
         }
     }
 

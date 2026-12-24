@@ -49,7 +49,9 @@ impl Basis {
                 "a DHCP answer or a word of the gateway, single packets that can be forged"
             }
             Basis::Answered => "packets both ways without a connection, which can be forged",
-            Basis::Connection => "a completed TCP connection, but a hardware address can be copied",
+            Basis::Connection => {
+                "a completed TCP connection, but a hardware address can be copied, and one machine can send both sides"
+            }
         }
     }
 }
@@ -68,8 +70,8 @@ pub(crate) enum Gate {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Known {
-    /// A completed connection has shown it.
-    pub(crate) sure: bool,
+    /// The best that has shown it.
+    pub(crate) basis: Basis,
     /// Only seen by a source that was still being learned. For a day it is
     /// still new to the others.
     pub(crate) deaf: bool,
@@ -82,25 +84,23 @@ impl Known {
 
     /// Takes note of a sighting, and says whether it has to be told. What rests
     /// on little does not use up the chance of what rests on more.
-    pub(crate) fn see(&mut self, new: bool, young: bool, sure: bool, gate: Gate) -> bool {
+    pub(crate) fn see(&mut self, new: bool, young: bool, basis: Basis, gate: Gate) -> bool {
         let first = new || self.deaf && young;
-        let better = sure && !self.sure;
+        let better = basis > self.basis;
         match gate {
             Gate::Learning => {
-                *self = Known {
-                    sure: self.sure || sure,
-                    deaf: false,
-                };
+                self.basis = self.basis.max(basis);
+                self.deaf = false;
                 false
             }
             Gate::Deaf => {
                 if new {
-                    *self = Known { sure, deaf: true };
+                    *self = Known { basis, deaf: true };
                 }
                 false
             }
             Gate::Open => {
-                self.sure |= sure;
+                self.basis = self.basis.max(basis);
                 self.deaf = false;
                 first || better
             }
@@ -163,8 +163,10 @@ pub(crate) struct Item {
 }
 
 impl Item {
-    fn strength(&self) -> (bool, Basis) {
-        (!self.doubt, self.basis)
+    /// A doubt can be caused by a forged packet, so it does not make a
+    /// connection weaker than what is no connection.
+    fn strength(&self) -> (bool, bool, Basis) {
+        (self.basis.sure(), !self.doubt, self.basis)
     }
 
     pub(crate) fn sure(&self) -> bool {
@@ -375,7 +377,8 @@ pub(crate) struct Part {
     pub(crate) state: State,
 }
 
-/// Whether it is known that a device passes on traffic of others.
+/// Whether it is known that a device passes on traffic of others. Never look at
+/// this alone to leave something out: see `Register::router`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Routes {
@@ -384,7 +387,8 @@ pub(crate) enum Routes {
     /// It was reported. What it does is still told, with a doubt: a forged
     /// packet must not hide it.
     Told,
-    /// It has always done so. What is behind it is not told as its own.
+    /// It did so on several days while it was learned, in completed
+    /// connections. What is behind it is not told as its own.
     Normal,
 }
 
@@ -411,10 +415,11 @@ pub(crate) struct Spot {
     pub(crate) last: i64,
     /// When it last came back here after it had been somewhere else.
     pub(crate) back: Option<i64>,
-    /// That it is here and elsewhere at once is normal, or was told.
-    pub(crate) known: bool,
-    /// Shown by a completed connection.
-    pub(crate) sure: bool,
+    /// That it is here and elsewhere at once is normal, or was told, and what
+    /// that rested on.
+    pub(crate) known: Option<Basis>,
+    /// The best that has shown it here.
+    pub(crate) basis: Basis,
 }
 
 /// It uses an address that another device has. Waits for a lease that would
@@ -428,7 +433,25 @@ pub(crate) struct Take {
     pub(crate) since: i64,
     /// Both use it at once.
     pub(crate) both: bool,
-    pub(crate) sure: bool,
+    pub(crate) basis: Basis,
+}
+
+/// It was reported to use the address of another one, or that was normal.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Taken {
+    pub(crate) addr: IpAddr,
+    pub(crate) of: Mac,
+    pub(crate) basis: Basis,
+}
+
+/// Something was told of an address without saying whose it is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Unclear {
+    pub(crate) what: What,
+    pub(crate) addr: IpAddr,
+    /// Where to, and the port.
+    pub(crate) to: Option<(IpAddr, u16)>,
+    pub(crate) at: i64,
 }
 
 /// All of it for one device. Empty while the reports are switched off.
@@ -454,14 +477,15 @@ pub(crate) struct News {
     /// That its learning is over was noted.
     pub(crate) learned: bool,
     pub(crate) routes: Routes,
+    /// The best that has shown that, when it was told.
+    pub(crate) routes_basis: Basis,
+    /// Days while it was learned on which completed connections showed it, and
+    /// the last of them.
+    pub(crate) routed: (u8, i32),
     pub(crate) spots: Vec<Spot>,
     pub(crate) takes: Vec<Take>,
-    /// Addresses of others that it was reported to use, and whether that was
-    /// certain.
-    pub(crate) taken: Vec<(IpAddr, bool)>,
-    /// Addresses from which names were asked for while it was unclear whose
-    /// they are, and when that was told.
-    pub(crate) unclear: Vec<(IpAddr, i64)>,
+    pub(crate) taken: Vec<Taken>,
+    pub(crate) unclear: Vec<Unclear>,
     pub(crate) cases: Vec<Case>,
     pub(crate) parts: Vec<Part>,
 }
@@ -537,8 +561,9 @@ impl News {
         self.parts
             .retain(|p| !p.of.is_some_and(|(a, m)| addr(a) || mac(m)));
         self.takes.retain(|t| !addr(t.addr) && !mac(t.of));
-        self.taken.retain(|t| !addr(t.0));
-        self.unclear.retain(|u| !addr(u.0));
+        self.taken.retain(|t| !addr(t.addr) && !mac(t.of));
+        self.unclear
+            .retain(|u| !addr(u.addr) && !u.to.is_some_and(|t| addr(t.0)));
         self.spots
             .retain(|s| !matches!(s.at, Where::Address(a) if addr(a)));
         before != *self
@@ -574,49 +599,66 @@ impl News {
 
     /// Whether it had a completed connection from this address.
     pub(crate) fn connected(&self, a: IpAddr) -> bool {
-        (self.spots.iter()).any(|s| s.sure && s.at == Where::Address(a))
+        (self.spots.iter()).any(|s| s.basis.sure() && s.at == Where::Address(a))
     }
 
     /// Whether it still has to be told that it uses this address.
-    pub(crate) fn untold(&self, a: IpAddr, sure: bool) -> bool {
-        !self.taken.iter().any(|t| t.0 == a && (t.1 || !sure))
+    pub(crate) fn untold(&self, a: IpAddr, basis: Basis) -> bool {
+        !self.taken.iter().any(|t| t.addr == a && t.basis >= basis)
     }
 
-    pub(crate) fn tell_taken(&mut self, a: IpAddr, sure: bool) {
-        self.taken.retain(|t| t.0 != a);
-        note(&mut self.taken, (a, sure));
+    pub(crate) fn tell_taken(&mut self, addr: IpAddr, of: Mac, basis: Basis) {
+        let known = self.taken.iter().filter(|t| t.addr == addr);
+        let basis = known.map(|t| t.basis).max().unwrap_or(basis).max(basis);
+        self.taken.retain(|t| t.addr != addr);
+        note(&mut self.taken, Taken { addr, of, basis });
     }
 
-    /// Whether to tell that names from `a` cannot be told apart. Not each day
-    /// again, as long as that lasts.
-    pub(crate) fn tell_unclear(&mut self, a: IpAddr, t: i64) -> bool {
-        if (self.unclear.iter()).any(|u| u.0 == a && (t - u.1).abs() < 7 * DAY) {
+    /// Whether to tell something that cannot be told apart. Not each time
+    /// again, as long as that lasts; but names are not listed, so another one
+    /// is not noticed, and that they are new is told again the next day.
+    pub(crate) fn tell_unclear(&mut self, x: Unclear) -> bool {
+        let same = |u: &Unclear| (u.what, u.addr, u.to) == (x.what, x.addr, x.to);
+        let quiet = if x.to.is_some() { 7 * DAY } else { DAY };
+        let lately = |u: &Unclear| (x.at - u.at).abs() < quiet;
+        if self.unclear.iter().any(|u| same(u) && lately(u)) {
             return false;
         }
-        self.unclear.retain(|u| u.0 != a);
-        note(&mut self.unclear, (a, t));
+        self.unclear.retain(|u| !same(u));
+        note(&mut self.unclear, x);
         true
     }
 
     /// Notes a connection from somewhere. Returns another place where it is as
     /// well, if that is not known. To come back once can be a new lease or
     /// another radio network; to do it twice within the hour is not.
-    pub(crate) fn spot(&mut self, at: Where, t: i64, tell: bool, sure: bool) -> Option<Where> {
+    ///
+    /// What was normal or told with little to show for it is told again when
+    /// more shows it.
+    pub(crate) fn spot(
+        &mut self,
+        at: Where,
+        t: i64,
+        tell: bool,
+        basis: Basis,
+    ) -> Option<(Where, Basis)> {
         let Some(i) = self.spots.iter().position(|s| s.at == at) else {
             if self.spots.len() >= NOTED {
-                let old = (0..self.spots.len()).min_by_key(|i| self.spots[*i].last);
+                // Many invented ones do not push out a real one.
+                let key = |s: &Spot| (s.basis.sure(), s.known, s.last);
+                let old = (0..self.spots.len()).min_by_key(|i| key(&self.spots[*i]));
                 self.spots.remove(old.unwrap_or(0));
             }
             self.spots.push(Spot {
                 at,
                 last: t,
                 back: None,
-                known: false,
-                sure,
+                known: None,
+                basis,
             });
             return None;
         };
-        self.spots[i].sure |= sure;
+        self.spots[i].basis = self.spots[i].basis.max(basis);
         let before = self.spots[i].last;
         self.spots[i].last = before.max(t);
         let kind = std::mem::discriminant(&at);
@@ -624,18 +666,26 @@ impl News {
         if t - before > HOUR {
             return None;
         }
-        let j = (self.spots.iter()).position(|s| same(s) && between(before, s.last, t))?;
-        if self.spots[i].known && self.spots[j].known {
-            return None;
-        }
+        // It may be in more than two, and some of them known.
+        // Both rest on the weaker of the two: a connection here does not prove
+        // that it was there.
+        let here = self.spots[i].known;
+        let known = |s: &Spot| here.min(s.known) >= Some(basis.min(s.basis));
+        let other = |s: &&(usize, &Spot)| same(s.1) && !known(s.1);
+        let others = self.spots.iter().enumerate();
+        let others = others.filter(|s| between(before, s.1.last, t));
+        let j = others.filter(|s| other(&s)).max_by_key(|s| s.1.basis)?.0;
         let lately = |b: Option<i64>| b.is_some_and(|b| (t - b).abs() <= HOUR);
         let twice = lately(self.spots[i].back) || lately(self.spots[j].back);
         self.spots[i].back = Some(t);
         if tell && !twice {
             return None;
         }
-        (self.spots[i].known, self.spots[j].known) = (true, true);
-        tell.then(|| self.spots[j].at)
+        let basis = basis.min(self.spots[j].basis);
+        for k in [i, j] {
+            self.spots[k].known = self.spots[k].known.max(Some(basis));
+        }
+        tell.then(|| (self.spots[j].at, basis))
     }
 }
 
@@ -731,22 +781,22 @@ mod tests {
     #[test]
     fn weak_evidence_does_not_use_up_the_chance() {
         let mut k = Known::default();
-        assert!(k.see(true, true, false, Gate::Open));
-        assert!(!k.see(false, true, false, Gate::Open));
-        assert!(k.see(false, true, true, Gate::Open));
-        assert!(!k.see(false, true, true, Gate::Open));
+        assert!(k.see(true, true, Basis::Answered, Gate::Open));
+        assert!(!k.see(false, true, Basis::Answered, Gate::Open));
+        assert!(k.see(false, true, Basis::Connection, Gate::Open));
+        assert!(!k.see(false, true, Basis::Connection, Gate::Open));
         // Learned from packets that prove little: a connection is still told.
         let mut k = Known::default();
-        assert!(!k.see(true, true, false, Gate::Learning));
-        assert!(!k.see(false, false, false, Gate::Open));
-        assert!(k.see(false, false, true, Gate::Open));
+        assert!(!k.see(true, true, Basis::Answered, Gate::Learning));
+        assert!(!k.see(false, false, Basis::Answered, Gate::Open));
+        assert!(k.see(false, false, Basis::Connection, Gate::Open));
         // A source that is new itself does not take it from the others.
         let mut k = Known::default();
-        assert!(!k.see(true, true, true, Gate::Deaf));
-        assert!(k.see(false, true, true, Gate::Open));
+        assert!(!k.see(true, true, Basis::Connection, Gate::Deaf));
+        assert!(k.see(false, true, Basis::Connection, Gate::Open));
         let mut k = Known::default();
-        assert!(!k.see(true, true, true, Gate::Deaf));
-        assert!(!k.see(false, false, true, Gate::Open));
+        assert!(!k.see(true, true, Basis::Connection, Gate::Deaf));
+        assert!(!k.see(false, false, Basis::Connection, Gate::Open));
     }
 
     fn item(n: usize, basis: Basis) -> Item {
@@ -766,27 +816,33 @@ mod tests {
         let mut n = News::default();
         let (a, b) = (Where::Vlan(20), Where::Vlan(30));
         let min = 60 * SECOND;
-        assert_eq!(n.spot(a, 0, true, true), None);
-        assert_eq!(n.spot(b, 5 * min, true, true), None);
-        assert_eq!(n.spot(a, 10 * min, true, true), None);
-        assert_eq!(n.spot(b, 15 * min, true, true), Some(a));
+        assert_eq!(n.spot(a, 0, true, Basis::Connection), None);
+        assert_eq!(n.spot(b, 5 * min, true, Basis::Connection), None);
+        assert_eq!(n.spot(a, 10 * min, true, Basis::Connection), None);
+        assert_eq!(
+            n.spot(b, 15 * min, true, Basis::Connection),
+            Some((a, Basis::Connection))
+        );
         // Once.
-        assert_eq!(n.spot(a, 20 * min, true, true), None);
-        assert_eq!(n.spot(b, 25 * min, true, true), None);
+        assert_eq!(n.spot(a, 20 * min, true, Basis::Connection), None);
+        assert_eq!(n.spot(b, 25 * min, true, Basis::Connection), None);
         // Nor is to do it once each day.
         let mut n = News::default();
         for d in 0..9 {
-            n.spot(a, d * DAY, true, true);
-            n.spot(b, d * DAY + 5 * min, true, true);
-            assert_eq!(n.spot(a, d * DAY + 10 * min, true, true), None);
+            n.spot(a, d * DAY, true, Basis::Connection);
+            n.spot(b, d * DAY + 5 * min, true, Basis::Connection);
+            assert_eq!(n.spot(a, d * DAY + 10 * min, true, Basis::Connection), None);
         }
         // What was so while it was learned is normal.
         let mut n = News::default();
         for i in 0..4 {
-            n.spot([a, b][i % 2], i as i64 * min, false, true);
+            n.spot([a, b][i % 2], i as i64 * min, false, Basis::Connection);
         }
         for i in 4..9 {
-            assert_eq!(n.spot([a, b][i % 2], i as i64 * min, true, true), None);
+            assert_eq!(
+                n.spot([a, b][i % 2], i as i64 * min, true, Basis::Connection),
+                None
+            );
         }
     }
 

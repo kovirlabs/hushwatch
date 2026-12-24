@@ -5,13 +5,15 @@
 //! ```
 //!
 //! Every device has all the names, addresses, VLANs, services and destinations
-//! there is room for, with names as long as they can be. All of it is
+//! there is room for, with names as long as they can be. Once with the reports
+//! switched off, and once with them, where everything is new after the learning
+//! and the index is away, so that all reports wait in the files. All of it is
 //! generated. Linux only: memory is read from `/proc/self/status`.
 
 use serde_json::{Value, json};
 use std::path::Path;
 use std::process::Command;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tw_device::{Book, Settings};
 use tw_event::Mac;
 use tw_ingest::{Format, read_line};
@@ -42,17 +44,35 @@ fn says(program: &str, args: &[&str]) -> String {
 struct Feed {
     book: Book,
     line: u64,
+    wall: i64,
+    now: Instant,
 }
 
 impl Feed {
     fn say(&mut self, f: Format, v: &Value) {
+        self.say_in(self.line as usize % INPUTS, f, v);
+    }
+    fn say_in(&mut self, input: usize, f: Format, v: &Value) {
         self.line += 1;
+        let mut v = v.clone();
+        v["ts"] = (self.wall as f64 / 1e6).into();
         let e = read_line(f, &v.to_string()).expect("a line that can be read");
-        let input = format!(
-            "/sensor/generated-input-{:02}.log",
-            self.line as usize % INPUTS
-        );
-        self.book.see((&input, self.line), &e, WALL, Instant::now());
+        let input = format!("/sensor/generated-input-{input:02}.log");
+        self.book.see((&input, self.line), &e, self.wall, self.now);
+    }
+    /// A quarter of a day later, with a line of each kind in every input.
+    fn later(&mut self) {
+        const STEP: u64 = 6 * 3600;
+        self.now += Duration::from_secs(STEP);
+        self.wall += STEP as i64 * 1_000_000;
+        let (m, ip) = (mac(false, 10), "10.1.0.1");
+        for i in 0..INPUTS {
+            self.say_in(i, Format::ZeekDhcp, &dhcp(m, ip, "first"));
+            let c = conn((m, ip), (mac(false, 9), "198.51.0.1"), 443, 1);
+            self.say_in(i, Format::ZeekConn, &c);
+            self.say_in(i, Format::ZeekSsl, &tls(ip, "first.example"));
+        }
+        self.book.work(self.now, self.wall, self.now, false);
     }
 }
 
@@ -68,17 +88,35 @@ fn conn(a: (Mac, &str), b: (Mac, &str), port: usize, vlan: usize) -> Value {
         "orig_pkts": 5, "resp_pkts": 5, "vlan": vlan, "orig_l2_addr": a.0, "resp_l2_addr": b.0})
 }
 
+fn tls(from: &str, name: &str) -> Value {
+    json!({"ts": 0, "uid": "C", "id.orig_h": from, "id.orig_p": 50000,
+        "id.resp_h": "203.0.113.1", "id.resp_p": 443, "server_name": name})
+}
+
 fn fill(dir: &Path, set: &Settings) -> Value {
     let inside = vec!["10.0.0.0/8".parse().expect("a network")];
     let before = resident_kib();
     let book = Book::open(dir, set.clone(), inside, Instant::now()).expect("a new folder");
-    let mut f = Feed { book, line: 0 };
+    let mut f = Feed {
+        book,
+        line: 0,
+        wall: WALL,
+        now: Instant::now(),
+    };
     let all: Vec<Mac> = (0..set.devices)
         .map(|i| mac(false, i + 10))
         .chain((0..set.made_up).map(|i| mac(true, i + 10)))
         .collect();
     let of = |i: usize, k: usize| format!("10.{k}.{}.{}", i / 250, i % 250 + 1);
     let router = mac(false, 9);
+    for (i, m) in all.iter().enumerate() {
+        f.say(Format::ZeekDhcp, &dhcp(*m, &of(i, 1), "first"));
+        let r = f.book.register().single(*m, true, f.now);
+        r.expect("it is there");
+    }
+    for _ in 0..4 * 15 {
+        f.later();
+    }
     for (i, m) in all.iter().enumerate() {
         for k in 1..=16 {
             let name = format!("{:0>62}{}", i, k % 8 + 10);
@@ -101,8 +139,7 @@ fn fill(dir: &Path, set: &Settings) -> Value {
             let out = format!("198.51.{}.{}", k / 250, k % 250 + 1);
             f.say(Format::ZeekConn, &conn((*m, &ip), (router, &out), 443, 1));
             let name = format!("{k:0>63}.{:0>28}.example", 0);
-            f.say(Format::ZeekSsl, &json!({"ts": WALL as f64 / 1e6, "uid": "C", "id.orig_h": ip,
-                "id.orig_p": 50000, "id.resp_h": "203.0.113.1", "id.resp_p": 443, "server_name": name}));
+            f.say(Format::ZeekSsl, &tls(&ip, &name));
         }
     }
     let lines = f.line;
@@ -114,6 +151,8 @@ fn fill(dir: &Path, set: &Settings) -> Value {
             let (i, k) = (n % all.len(), n / all.len() % set.destinations);
             let out = format!("198.51.{}.{}", k / 250, k % 250 + 1);
             let v = conn((all[i], &of(i, 16)), (router, &out), 443, 1);
+            let mut v = v;
+            v["ts"] = (f.wall as f64 / 1e6).into();
             read_line(Format::ZeekConn, &v.to_string()).expect("a line that can be read")
         })
         .collect();
@@ -122,14 +161,18 @@ fn fill(dir: &Path, set: &Settings) -> Value {
         f.book.see(
             ("/sensor/generated-input-00.log", lines + n as u64 + 1),
             e,
-            WALL,
-            Instant::now(),
+            f.wall,
+            f.now,
         );
     }
     let each = t.elapsed().as_nanos() as f64 / events.len() as f64;
-    let now = Instant::now();
-    f.book.work(now, WALL, now, true);
-    let took = now.elapsed().as_millis() as u64;
+    let t = Instant::now();
+    f.book.work(f.now, f.wall, f.now, true);
+    let took = t.elapsed().as_millis() as u64;
+    let t = Instant::now();
+    let handed = f.book.reports(f.now, true).reports;
+    let handing = t.elapsed().as_micros() as f64 / 1000.0;
+    let bytes: usize = handed.iter().map(|d| json!(d).to_string().len()).sum();
     let r = f.book.register();
     let full = r.devices().filter(|d| {
         (
@@ -148,6 +191,9 @@ fn fill(dir: &Path, set: &Settings) -> Value {
         "resident_kib_after": after,
         "nanoseconds_for_an_event": each.round(),
         "milliseconds_to_write_everything": took,
+        "reports_waiting": handed.len(),
+        "bytes_of_these": bytes,
+        "milliseconds_to_hand_them_out": handing,
     })
 }
 
@@ -163,18 +209,10 @@ fn load(dir: &Path, set: &Settings) -> Value {
     })
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let set = Settings::default();
-    if let [what, dir] = &args[..]
-        && what == "load"
-    {
-        println!("{}", load(Path::new(dir), &set));
-        return;
-    }
-    let machine = args.first().cloned().unwrap_or("unnamed".into());
+/// In a process of its own, so that memory can be compared.
+fn one(set: &Settings) -> Value {
     let dir = tempfile::tempdir().expect("a folder");
-    let filled = fill(dir.path(), &set);
+    let filled = fill(dir.path(), set);
     let (mut bytes, mut largest, mut files) = (0, 0, 0);
     for f in std::fs::read_dir(dir.path().join("devices")).expect("the folder") {
         let m = f.and_then(|f| f.metadata()).expect("a file");
@@ -182,21 +220,47 @@ fn main() {
             (bytes, largest, files) = (bytes + m.len(), largest.max(m.len()), files + 1);
         }
     }
+    let what = if set.reports { "load" } else { "load-off" };
+    json!({
+        "filled": filled,
+        "files": {"number": files, "bytes": bytes, "largest": largest},
+        "read_again_by_a_new_process": again(&[what, &dir.path().display().to_string()]),
+    })
+}
+
+fn again(args: &[&str]) -> Value {
     let me = std::env::current_exe().expect("this program");
-    let again = says(
-        &me.display().to_string(),
-        &["load", &dir.path().display().to_string()],
-    );
+    serde_json::from_str(&says(&me.display().to_string(), args)).unwrap_or_default()
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let on = Settings::default();
+    let off = Settings {
+        reports: false,
+        ..Settings::default()
+    };
+    match args[..] {
+        ["load", dir] => return println!("{}", load(Path::new(dir), &on)),
+        ["load-off", dir] => return println!("{}", load(Path::new(dir), &off)),
+        ["on"] => return println!("{}", one(&on)),
+        ["off"] => return println!("{}", one(&off)),
+        _ => {}
+    }
+    let load_now = || says("cut", &["-d ", "-f1-3", "/proc/loadavg"]);
+    let before = load_now();
     let run = json!({
-        "what": "the record of devices with every place taken and every device full",
-        "machine": machine,
+        "what": "the record of devices with every place taken and every device full, without the reports and with all of them waiting",
+        "machine": args.first().unwrap_or(&"unnamed"),
         "os": says("uname", &["-srm"]),
         "rust": says("rustc", &["--version"]),
         "command": "cargo run --release -p tw-device --example limits -- MACHINE",
-        "settings": {"devices": set.devices, "made_up": set.made_up, "destinations": set.destinations},
-        "filled": filled,
-        "files": {"number": files, "bytes": bytes, "largest": largest},
-        "read_again_by_a_new_process": serde_json::from_str::<Value>(&again).unwrap_or_default(),
+        "settings": {"devices": on.devices, "made_up": on.made_up, "destinations": on.destinations},
+        "reports_off": again(&["off"]),
+        "reports_on": again(&["on"]),
+        "load_average_before_and_after": [before, load_now()],
+        "note": "Other builds ran on the machine at the same time, so the times are noisy. Memory and sizes are not affected.",
     });
     println!("{run:#}");
 }
