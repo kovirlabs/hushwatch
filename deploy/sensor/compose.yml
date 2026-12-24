@@ -29,6 +29,18 @@ services:
     entrypoint: ["sh", "-c", "cp /etc/suricata/* /out/ && chown -R 0:0 /out"]
     volumes: [suricata-config:/out]
 
+  # Fetches the Emerging Threats Open rules, adds ours, and only replaces the
+  # old set if Suricata accepts the new one. rules.timer runs it every day.
+  suricata-rules:
+    image: *suricata
+    profiles: [rules]
+    entrypoint: ["suricata-update", "--no-reload", "--local", "/hushwatch.rules", "--disable-conf", "/disable.conf"]
+    mem_limit: 2g
+    volumes:
+      - suricata-rules:/var/lib/suricata
+      - ./suricata.rules:/hushwatch.rules:ro
+      - ./disable.conf:/disable.conf:ro
+
   suricata:
     <<: *common
     depends_on: { suricata-config: { condition: service_completed_successfully } }
@@ -40,7 +52,7 @@ services:
     volumes:
       - suricata-config:/etc/suricata:ro
       - ./logs/suricata:/logs
-      - ./suricata.rules:/hushwatch.rules:ro
+      - suricata-rules:/var/lib/suricata:ro
     command:
       - --af-packet=${MIRROR:-ens19}
       - -l
@@ -48,7 +60,7 @@ services:
       - -k
       - none
       - -S
-      - /hushwatch.rules
+      - /var/lib/suricata/rules/suricata.rules
       - --set
       - outputs.0.fast.enabled=no
       - --set
@@ -68,3 +80,4 @@ services:
 
 volumes:
   suricata-config:
+  suricata-rules:
