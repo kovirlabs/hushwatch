@@ -299,8 +299,18 @@ impl Tail {
         if self.last != 0 && self.next_day(&all, day) {
             return Ok(true);
         }
-        let id = file_id(&now.metadata()?);
-        self.begin(Source::Plain(now), id, 0, day);
+        let m = now.metadata()?;
+        // The file that was just finished, under another name.
+        let again = day != 0
+            && day == self.last
+            && self.head != 0
+            && self.head == head_of(&mut now)?
+            && m.len() >= self.offset;
+        let before = (self.offset, self.base, self.lines);
+        self.begin(Source::Plain(now), file_id(&m), 0, day);
+        if again {
+            (self.offset, self.base, self.lines) = before;
+        }
         self.ahead = 0;
         if day != 0 {
             self.last = day;
@@ -423,7 +433,11 @@ impl Tail {
                     return self.read(line);
                 }
                 if let Some(e) = self.broken.take() {
-                    self.give_up(&days::name(self.day), e);
+                    let name = match self.day {
+                        0 => "the file before the current one".into(),
+                        d => days::name(d),
+                    };
+                    self.give_up(&name, e);
                 }
                 let rest = std::mem::take(&mut self.buf);
                 let n = usize::from(!rest.is_empty() && !self.skipping);
@@ -431,6 +445,7 @@ impl Tail {
                     let place = self.place(id, self.offset, at);
                     line(rest, place);
                 }
+                self.offset = at;
                 self.file = None;
                 self.busy = true;
                 return Ok(n);
@@ -941,5 +956,27 @@ mod tests {
             at("2026-12-12T00:00:00Z")
         );
         assert_eq!(Place { day: 0, ..p }.now(5), 5);
+    }
+
+    #[test]
+    fn a_day_that_was_finished_is_not_read_again_under_another_name() {
+        let a = Alerts::new();
+        a.rotate("24", "a\nb\n");
+        let v = numbered(&mut a.tail(None));
+        // Restored from a copy: `alerts.json` is no link any more, and the file
+        // of the day is compressed.
+        a.compress("24");
+        std::fs::remove_file(a.live()).unwrap();
+        append(&a.live(), "a\nb\n");
+        let mut t = a
+            .tail(Some(Place { file: 1, ..v[0].2 }))
+            .number_after(v[1].0);
+        assert_eq!(texts(&numbered(&mut t)), ["b"]);
+        append(&a.live(), "c\n");
+        let more = numbered(&mut t);
+        assert_eq!((texts(&more), more[0].0), (vec!["c"], v[1].0 + 2));
+        a.rotate("25", "d\n");
+        assert_eq!(texts(&numbered(&mut t)), ["d"]);
+        assert_eq!(t.not_read, 0);
     }
 }

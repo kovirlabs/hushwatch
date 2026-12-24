@@ -307,7 +307,7 @@ impl Client {
             let name = |d: &Doc| json!({"_index": index_name(d.ts_micros, now), "_id": d.id});
             let body = json!({"docs": docs.iter().map(name).collect::<Vec<_>>()});
             let (status, text) = self.ask(false, "/_mget", &body.to_string())?;
-            if status >= 500 || status == 408 || status == 429 {
+            if status >= 500 || [401, 408, 429].contains(&status) {
                 let text: String = text.chars().take(300).collect();
                 return Err(format!("{status}: {text}"));
             }
