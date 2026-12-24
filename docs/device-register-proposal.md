@@ -1,6 +1,6 @@
 # Proposal: a device register
 
-Status: **proposal, waiting for Evan's approval**. Nothing here is built.
+Status: **approved by Evan, 2026-12-24**, as written.
 Place in the order: after the message templates, before D4 (`tw-respond`)
 (Evan, 2026-12-24).
 
@@ -110,9 +110,9 @@ and D5 adds paths between hosts, accounts and processes. S5 later adds signs tha
 are heard rather than read, such as a changed hop count. Report 2 is a simple
 form of detection 5, without paths.
 
-## Decisions for Evan
+## Decisions (Evan, 2026-12-24)
 
-1. Approve the register and the order R1 to R4?
-2. Move R1 forward, before the rest of the templates (T2 to T4)?
-3. Keep destinations for 30 days, or shorter?
-4. Leave guest devices without a description?
+1. The register, in the order R1 to R4.
+2. R1 goes before the rest of the templates (T2 to T4).
+3. Destinations are kept for 30 days.
+4. Guest devices are counted, not described, for now.
