@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
-use tantivy::columnar::{Cardinality, Column};
+use tantivy::columnar::{Cardinality, Column, ColumnIndex};
 use tantivy::{Searcher, TantivyDocument};
 
 /// An index as it was when the search began.
@@ -941,7 +941,8 @@ impl<R: Ord + Clone> Best<'_, R> {
     }
 }
 
-/// How many documents are looked at before the limit is read again.
+/// How many documents are looked at together. The limit is read again
+/// after each such part.
 const STRIDE: usize = 512;
 
 /// One segment's part in finding the first documents.
@@ -959,7 +960,7 @@ struct Part<'a> {
 impl Part<'_> {
     fn best_possible(&self) -> Rank {
         let s = &self.order[0];
-        if !matches!(s.key, SortKey::Field(_)) || !whole_numbers(s, self.defs[0].as_ref()) {
+        if !self.on_field() || !whole_numbers(s, self.defs[0].as_ref()) {
             return (0, 0);
         }
         match &self.cols[0] {
@@ -998,6 +999,28 @@ impl Part<'_> {
 
     fn is_float(&self, k: usize) -> bool {
         self.defs[k].as_ref().is_some_and(|d| d.kind == Kind::Float)
+    }
+
+    /// The first sort value of the matches `from..to`.
+    fn first_values(&self, from: usize, to: usize, ints: &mut Vec<i64>, out: &mut Vec<Rank>) {
+        out.clear();
+        let docs = &self.docs[from..to];
+        let s = &self.order[0];
+        match &self.cols[0] {
+            // Every document has exactly one value: read them together.
+            Col::Int(c)
+                if matches!(c.index, ColumnIndex::Full) && !self.is_float(0) && self.on_field() =>
+            {
+                ints.resize(docs.len(), 0);
+                c.values.get_vals(docs, ints);
+                out.extend(ints.iter().map(|v| rank(s, Some(rank_int(*v)))));
+            }
+            _ => out.extend((from..to).map(|n| self.value(0, n, self.docs[n]))),
+        }
+    }
+
+    fn on_field(&self) -> bool {
+        matches!(self.order[0].key, SortKey::Field(_))
     }
 
     /// `search_after` as ranks of this segment.
@@ -1075,24 +1098,27 @@ impl Part<'_> {
         };
         let last = self.docs.len() - 1;
         let back = self.value(0, last, self.docs[last]) < self.value(0, 0, self.docs[0]);
-        let mut most = limit.get();
-        for i in 0..=last {
-            if i % STRIDE == 0 {
-                most = limit.get();
+        let (mut ints, mut firsts) = (Vec::new(), Vec::new());
+        for i in (0..=last).step_by(STRIDE) {
+            let len = STRIDE.min(last + 1 - i);
+            let from = if back { last + 1 - i - len } else { i };
+            self.first_values(from, from + len, &mut ints, &mut firsts);
+            let most = limit.get();
+            for j in 0..len {
+                let j = if back { len - 1 - j } else { j };
+                let (n, r) = (from + j, firsts[j]);
+                if r > most || best.worst.as_ref().is_some_and(|w| r > w.0) {
+                    continue;
+                }
+                let doc = self.docs[n];
+                let more = rest(n, doc);
+                if let Some((a, b)) = &after
+                    && (r, &more) <= (*a, b)
+                {
+                    continue;
+                }
+                best.offer((r, more, doc, n));
             }
-            let n = if back { last - i } else { i };
-            let doc = self.docs[n];
-            let r = self.value(0, n, doc);
-            if r > most || best.worst.as_ref().is_some_and(|w| r > w.0) {
-                continue;
-            }
-            let more = rest(n, doc);
-            if let Some((a, b)) = &after
-                && (r, &more) <= (*a, b)
-            {
-                continue;
-            }
-            best.offer((r, more, doc, n));
         }
         best.cut();
         best.list
