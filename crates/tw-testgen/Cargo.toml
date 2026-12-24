@@ -1,6 +1,6 @@
 [package]
 name = "tw-testgen"
-description = "Generated test traffic: a small pcap and matching Wazuh, flowlanes and OpenCanary events (D2 gate)"
+description = "Generated test traffic: a small pcap and matching Wazuh, flowlanes and OpenCanary events (D2 gate), and log messages of many kinds (T1)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
