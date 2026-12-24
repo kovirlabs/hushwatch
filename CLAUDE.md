@@ -196,6 +196,12 @@ publication is an open question.
   before each commit. Commit messages end with:
   `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
 
+## Candidate methods
+
+`docs/candidates.md` lists methods that are neither decided nor scheduled, and
+proposed changes to the specs. Read it at the start of each milestone and
+update it when one is adopted or rejected.
+
 ## Status files
 
 Each milestone writes `docs/status/D<n>.md` (or `S<n>.md`):
