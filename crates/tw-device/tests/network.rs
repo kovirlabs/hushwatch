@@ -18,6 +18,11 @@ const FIXED: u32 = 12;
 /// The addresses each device had.
 type Had = BTreeMap<Mac, BTreeSet<IpAddr>>;
 
+/// A name that only this device asks for.
+fn name_of(m: Mac) -> String {
+    format!("of-{}.example", m.to_string().replace(':', "-"))
+}
+
 /// Three days, each with new leases. Every device talks; those in different
 /// networks through the router. Lines come in a different order each time.
 /// Leased devices also ask for a name of their own.
@@ -52,7 +57,7 @@ fn network(set: Settings, seed: u64) -> (Sim, Mac, Had, BTreeSet<(Mac, Mac)>) {
         for i in 0..n {
             let v = json!({"ts": s.ts() + 70.0, "uid": "C", "id.orig_h": of(i),
                 "id.orig_p": 50000, "id.resp_h": "203.0.113.80", "id.resp_p": 443,
-                "server_name": format!("of-{}.example", leased[i as usize])});
+                "server_name": name_of(leased[i as usize])});
             lines.push((Format::ZeekSsl, v));
         }
         for k in 0..400u32 {
@@ -152,7 +157,7 @@ fn every_device_is_found_and_none_is_merged() {
         for d in r.devices() {
             for t in &d.talks {
                 if let To::Name(n) = &t.to {
-                    assert_eq!(*n, format!("of-{}.example", d.mac));
+                    assert_eq!(*n, name_of(d.mac));
                     names += 1;
                 }
             }

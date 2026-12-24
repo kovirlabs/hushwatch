@@ -192,7 +192,7 @@ impl Client {
     }
 
     /// The status and the text of an answer.
-    fn ask(&self, put: bool, path: &str, body: &str) -> Result<(u16, String), String> {
+    pub(crate) fn ask(&self, put: bool, path: &str, body: &str) -> Result<(u16, String), String> {
         let url = format!("{}{path}", self.url);
         let r = if put {
             self.agent.put(url)

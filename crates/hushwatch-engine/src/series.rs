@@ -1,6 +1,7 @@
 //! What the series (`tw-signal`) need to know of the configuration.
 
 use crate::config::Config;
+use crate::index::now_micros;
 use std::time::Instant;
 use tw_ingest::{Capture, Format, capture_time};
 use tw_signal::{Book, Site, Witness};
@@ -78,6 +79,8 @@ pub fn open(cfg: &Config) -> Result<Option<Book>, String> {
         return Ok(None);
     }
     let book = Book::open(&cfg.state, set.clone(), site(cfg), Instant::now())?;
+    // The settings may leave less room now.
+    book.clock(now_micros(), Instant::now());
     if set.enabled {
         return Ok(Some(book));
     }

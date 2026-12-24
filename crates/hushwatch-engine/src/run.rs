@@ -3,6 +3,7 @@
 use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
+use crate::page;
 use crate::series::{self, Said};
 use crate::tail::{MAX_LINE, Place, Tail, free};
 use crate::watch::{Captures, Heard, News, State, Watch};
@@ -494,6 +495,16 @@ impl Engine {
                 }
             }));
         }
+        if shared.devices.is_some() {
+            let s = shared.clone();
+            // Of its own, so that the page works while detections wait.
+            let client = Client::new(&cfg.index)?;
+            threads.push(std::thread::spawn(move || {
+                if let Some(d) = &s.devices {
+                    page::run(d, &client, || lock(&s.sources).clone(), &s.stop);
+                }
+            }));
+        }
         let s = shared.clone();
         let grace = Duration::from_secs(cfg.silence_grace_secs);
         let watch = Watch::new(&cfg.inputs, grace, heard, Instant::now());
@@ -617,6 +628,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             }
         }
         if let Some(b) = &s.series {
+            b.clock(now_micros(), Instant::now());
             b.work(Instant::now(), ended);
         }
         let reported = !reports.is_empty();

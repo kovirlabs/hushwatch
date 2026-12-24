@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
-use tw_event::{Event, Mac, Source, clean, proto};
+use tw_event::{Event, Mac, Source, came_from, clean, proto};
 use tw_key::{EntityId, community_id};
 
 /// The rule for a signature that is reported by itself.
@@ -292,8 +292,7 @@ impl Alert {
         let get = |names: &[&str]| names.iter().find_map(|n| text(&e.raw["data"], n));
         let address = |names: &[&str]| get(names)?.trim().parse::<IpAddr>().ok();
         let mac = |name: &str| Subject::mac(get(&[name])?.trim().parse().ok()?);
-        let src = (e.flow.map(|f| f.src_ip))
-            .or_else(|| address(&["srcip", "src", "unifi_src_client_ip"]));
+        let src = (e.flow.map(|f| f.src_ip)).or_else(|| address(&came_from::CONNECTION));
         let dst = (e.flow.map(|f| f.dst_ip))
             .or_else(|| address(&["dstip", "dst", "unifi_dst_client_ip"]));
         let macs = [mac("unifi_src_client_mac"), mac("unifi_dst_client_mac")];

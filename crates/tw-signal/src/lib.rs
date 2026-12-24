@@ -11,7 +11,8 @@
 //!
 //! **Any order.** What a day keeps does not depend on the order in which events
 //! come: sums, sets of bits, and the latest so many times. What is dropped for
-//! its age depends only on the latest event. Baselines are not kept at all but
+//! its age depends only on the latest event, and never on one ahead of this
+//! machine's clock: no event tells what time it is. Baselines are not kept at all but
 //! worked out from the series when they are asked for. The one exception is a
 //! day with more entities than places: which of the *new* ones have a place then
 //! depends on who came first.

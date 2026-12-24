@@ -177,6 +177,16 @@ fn fill(dir: &Path, set: &Settings) -> Value {
     let handed = f.book.reports(f.now, true).reports;
     let handing = t.elapsed().as_micros() as f64 / 1000.0;
     let bytes: usize = handed.iter().map(|d| json!(d).to_string().len()).sum();
+    // What the engine hands over for the page.
+    let t = Instant::now();
+    let copy = f.book.snapshot().expect("all is written");
+    let locked = t.elapsed().as_micros() as u64;
+    let v = copy.view(f.wall);
+    let mut page: Vec<usize> = v.devices.iter().map(|d| d.to_string().len() + 1).collect();
+    page.push(v.head.to_string().len() + 1);
+    let view = t.elapsed().as_millis() as u64;
+    let left_out = v.devices.iter().filter(|d| d["left_out"] == true).count();
+    drop(copy);
     let r = f.book.register();
     let full = r.devices().filter(|d| {
         (
@@ -198,6 +208,13 @@ fn fill(dir: &Path, set: &Settings) -> Value {
         "reports_waiting": handed.len(),
         "bytes_of_these": bytes,
         "milliseconds_to_hand_them_out": handing,
+        "for_the_page": {
+            "bytes": page.iter().sum::<usize>(),
+            "bytes_of_the_list": page.last(),
+            "microseconds_the_record_is_locked": locked,
+            "milliseconds": view,
+            "devices_without_destinations": left_out,
+        },
     })
 }
 

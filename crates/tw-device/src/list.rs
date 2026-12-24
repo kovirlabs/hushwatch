@@ -66,7 +66,7 @@ fn time(micros: i64) -> String {
     t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
 }
 
-fn day(d: i32) -> String {
+pub(crate) fn day(d: i32) -> String {
     let t = jiff::Timestamp::from_microsecond(i64::from(d) * DAY).unwrap_or_default();
     t.strftime("%Y-%m-%d").to_string()
 }
@@ -87,6 +87,12 @@ fn called(by: NamedBy) -> &'static str {
     }
 }
 
+/// What it was called last.
+pub(crate) fn latest(d: &Device, by: NamedBy) -> Option<&str> {
+    let same = d.names.iter().filter(|n| n.by == by);
+    same.max_by_key(|n| n.last).map(|n| n.text.as_str())
+}
+
 fn one_line(d: &Device, set: &Settings, watched: i64) -> String {
     let mut s = d.mac.to_string();
     if let Some(l) = &d.label {
@@ -99,9 +105,8 @@ fn one_line(d: &Device, set: &Settings, watched: i64) -> String {
         s += "  has a single purpose";
     }
     for by in [NamedBy::Itself, NamedBy::Gateway] {
-        let same = d.names.iter().filter(|n| n.by == by);
-        if let Some(n) = same.max_by_key(|n| n.last) {
-            let _ = write!(s, "  {} {:?}", called(by), n.text);
+        if let Some(n) = latest(d, by) {
+            let _ = write!(s, "  {} {n:?}", called(by));
         }
     }
     let router = d.passes_on(set, watched);

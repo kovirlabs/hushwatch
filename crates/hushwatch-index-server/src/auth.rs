@@ -6,10 +6,21 @@ use subtle::ConstantTimeEq;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// Everything.
+    /// Everything in the indices, but not the record of devices.
     Admin,
-    /// Searches only.
+    /// Searches, and looks at devices.
     Reader,
+    /// What a reader may do, and naming, confirming and deleting devices.
+    Owner,
+    /// The engine: what an admin may do, and reporting about devices.
+    Engine,
+}
+
+impl Role {
+    /// Whether it may write to indices.
+    pub fn writes(self) -> bool {
+        matches!(self, Role::Admin | Role::Engine)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -41,7 +52,9 @@ impl Users {
             let role = match role {
                 "admin" => Role::Admin,
                 "reader" => Role::Reader,
-                _ => return Err(bad("the role must be admin or reader")),
+                "owner" => Role::Owner,
+                "engine" => Role::Engine,
+                _ => return Err(bad("the role must be admin, reader, owner or engine")),
             };
             if password.len() < MIN_PASSWORD {
                 return Err(bad("the password must be at least 12 characters"));

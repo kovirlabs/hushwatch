@@ -4,13 +4,15 @@ use crate::book::{date, read};
 use crate::{Baseline, Settings, Site};
 use std::fmt::Write;
 use std::path::Path;
+use std::time::Instant;
 
 /// One line for each entity whose name contains `only`. If it is exactly the
 /// name, all of its hours, with `?` for what is not known. Reads the files, so it
 /// can be a few minutes behind.
 pub fn list(state: &Path, set: &Settings, site: &Site, only: &str) -> Result<String, String> {
     let zone = set.zone()?;
-    let s = read(state, set.clone(), site.clone())?;
+    let mut s = read(state, set.clone(), site.clone())?;
+    s.clock(jiff::Timestamp::now().as_microsecond(), Instant::now());
     let mut out = String::new();
     for k in s.keys() {
         let name = k.to_string();

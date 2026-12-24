@@ -5,6 +5,7 @@
 pub mod api;
 pub mod auth;
 pub mod counts;
+pub mod devices;
 pub mod docs;
 pub mod http;
 pub mod platform;
@@ -25,6 +26,8 @@ pub struct App {
     pub node: String,
     pub address: String,
     pub cursors: Mutex<search::Cursors>,
+    /// What the engine reports about devices, and orders for it.
+    pub desk: Mutex<devices::Desk>,
     /// Bounds how many requests work at once; the rest wait.
     pub slots: Semaphore,
 }
@@ -38,6 +41,7 @@ impl App {
             node: "hushwatch-index".into(),
             address: "127.0.0.1:9200".into(),
             cursors: Mutex::default(),
+            desk: Mutex::default(),
             slots: Semaphore::new(32),
         }
     }

@@ -23,10 +23,12 @@ fn index(judge: fn(&str, &Bulk) -> Result<Vec<u16>, u16>) -> (String, Arc<Mutex<
             let mut c = c.unwrap();
             let mut r = BufReader::new(c.try_clone().unwrap());
             let (mut first, mut len) = (String::new(), 0);
-            r.read_line(&mut first).unwrap();
+            if r.read_line(&mut first).is_err() {
+                continue;
+            }
             loop {
                 let mut h = String::new();
-                if r.read_line(&mut h).unwrap() == 0 || h == "\r\n" {
+                if r.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" {
                     break;
                 }
                 if let Some(n) = h.to_ascii_lowercase().strip_prefix("content-length:") {
@@ -34,7 +36,10 @@ fn index(judge: fn(&str, &Bulk) -> Result<Vec<u16>, u16>) -> (String, Arc<Mutex<
                 }
             }
             let mut body = vec![0; len];
-            r.read_exact(&mut body).unwrap();
+            // Whoever sent this was killed while doing so.
+            if r.read_exact(&mut body).is_err() {
+                continue;
+            }
             let body = String::from_utf8(body).unwrap();
             let (status, answer) = if first.contains("/_bulk") {
                 let lines: Vec<Value> = body
@@ -117,6 +122,23 @@ fn now() -> String {
     jiff::Timestamp::now()
         .strftime("%Y-%m-%d %H:%M:%S")
         .to_string()
+}
+
+#[test]
+fn half_a_request_does_not_stop_the_stand_in() {
+    // An engine that is killed leaves one behind.
+    let (url, stored) = index(|_, ops| Ok(vec![201; ops.len()]));
+    let to = url.strip_prefix("http://").unwrap();
+    for cut in [
+        "POST /_bu",
+        "POST /_bulk HTTP/1.1\r\ncontent-length: 99\r\n\r\n{",
+    ] {
+        let mut c = std::net::TcpStream::connect(to).unwrap();
+        c.write_all(cut.as_bytes()).unwrap();
+    }
+    let d = tempfile::tempdir().unwrap();
+    run(d.path(), &url, &touch("10.0.0.1", &now(), "a"), &stored, 1);
+    assert_eq!(stored.lock().unwrap().len(), 1);
 }
 
 #[test]

@@ -193,9 +193,12 @@ pub(crate) struct Case {
 pub(crate) struct State {
     now: u64,
     stored: u64,
-    /// The one that is in the file, or could not be written there.
+    /// The one that is in the file.
     #[serde(skip)]
     fixed: u64,
+    /// The one that is being written there.
+    #[serde(skip)]
+    writing: u64,
     #[serde(skip)]
     handed: Option<Instant>,
 }
@@ -217,6 +220,19 @@ impl State {
     pub(crate) fn due(&self, now: Instant, again: std::time::Duration) -> bool {
         let lately = |t: Instant| now.saturating_duration_since(t) < again;
         self.stored < self.fixed && !self.handed.is_some_and(lately)
+    }
+
+    pub(crate) fn writes(&mut self) {
+        self.writing = self.now;
+    }
+
+    /// It was written, or not. If not, it waits: it is written again, and the
+    /// lines it came from are read again after a restart.
+    pub(crate) fn wrote(&mut self, done: bool) {
+        let v = std::mem::take(&mut self.writing);
+        if done {
+            self.fixed = self.fixed.max(v);
+        }
     }
 
     pub(crate) fn in_file(&mut self) {
@@ -514,7 +530,16 @@ impl News {
         self.cases.iter_mut().map(|c| &mut c.state).chain(parts)
     }
 
-    /// Call when it is put into a file, or was read from one.
+    /// See [`State::writes`] and [`State::wrote`].
+    pub(crate) fn writes(&mut self) {
+        self.states().for_each(State::writes);
+    }
+
+    pub(crate) fn wrote(&mut self, done: bool) {
+        self.states().for_each(|s| s.wrote(done));
+    }
+
+    /// Call when it was read from a file.
     pub(crate) fn in_file(&mut self) {
         self.states().for_each(State::in_file);
     }

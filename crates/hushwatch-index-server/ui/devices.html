@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Devices - hushwatch</title>
+<link rel="icon" href="/_ui/icon.svg">
+<link rel="stylesheet" href="/_ui/style.css">
+</head>
+<body class="devices">
+<header>
+  <h1>hushwatch</h1>
+  <nav aria-label="Pages"><a href="/_ui/">Search</a> <a href="/_ui/devices" aria-current="page">Devices</a></nav>
+  <form id="find" role="search">
+    <input id="text" type="search" aria-label="Find a device by name or address" placeholder="name or address"
+      spellcheck="false" autocomplete="off" maxlength="100">
+  </form>
+</header>
+<p id="error" role="alert" hidden></p>
+<p id="said" role="status"></p>
+<main>
+  <section id="state" aria-label="How current this is"></section>
+  <section id="view"></section>
+  <section id="change"></section>
+</main>
+<noscript>This page needs JavaScript.</noscript>
+<script src="/_ui/devices.js"></script>
+</body>
+</html>
