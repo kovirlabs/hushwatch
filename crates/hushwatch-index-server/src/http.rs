@@ -1,6 +1,6 @@
 //! From an HTTP request to a [`Call`] and from a [`Reply`] back.
 
-use crate::auth::{Role, User};
+use crate::auth::User;
 use crate::{App, api, ui};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -26,11 +26,13 @@ pub struct Call {
     pub user: User,
     /// The client asked for JSON where the default is text.
     pub json: bool,
+    /// It carries a header that only a script of this site can send.
+    pub on_purpose: bool,
 }
 
 impl Call {
     pub fn admin(&self) -> bool {
-        self.user.role == Role::Admin
+        self.user.role.writes()
     }
 
     pub fn get(&self, k: &str) -> Option<&str> {
@@ -222,6 +224,8 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         );
     };
     let head = parts.method == Method::HEAD;
+    let on_purpose = header(h, "x-hushwatch") == Some("change")
+        && header(h, "content-type").is_some_and(|t| t.starts_with("application/json"));
     let filter = match query.get("filter_path").map(|f| Filter::parse(f)) {
         None => None,
         Some(Ok(f)) => Some(f),
@@ -240,6 +244,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         body: body.into(),
         user,
         json: accept.contains("application/json"),
+        on_purpose,
     };
     let Ok(_slot) = app.slots.acquire().await else {
         return text(StatusCode::SERVICE_UNAVAILABLE, "stopping");
