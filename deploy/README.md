@@ -138,6 +138,20 @@ what they say. `messages` in `/data/status.json` says for each source whether
 it is being learned, watched or full, and for how long nothing new would be
 noticed (`blind_for_secs`).
 
+The engine also counts what each device, account and pair of addresses does in
+each hour, and works out what is usual for an hour of the week. It reports
+nothing of it yet. To see whose behaviour is followed, or every hour of one:
+
+```
+docker compose --project-directory deploy exec engine hushwatch-engine series /etc/hushwatch/engine.toml
+docker compose --project-directory deploy exec engine hushwatch-engine series /etc/hushwatch/engine.toml "host 192.0.2.10"
+```
+
+These counts are kept for 90 days in `/data/series` and cannot be made again
+once the events are gone. They show who was active when. Networks of guests can
+be left out with `ignore` under `[series]` in `engine.toml`, and there is the
+time zone, too.
+
 To count two weeks of reports by rule, source and day:
 
 ```
