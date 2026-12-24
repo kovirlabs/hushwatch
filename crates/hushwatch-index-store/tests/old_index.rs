@@ -9,6 +9,7 @@
 //! `index-c441900` was made in the same way by commit c441900: its alerts
 //! have template numbers, but nothing says which source brought them.
 
+use hushwatch_index_store::counts::{Ask, By, counts};
 use hushwatch_index_store::index::Condition;
 use hushwatch_index_store::store::{Action, Config, Lookup, Op, Store};
 use hushwatch_index_store::{search, templates};
@@ -231,4 +232,35 @@ fn an_index_from_before_the_shares_works_as_it_did() {
     s.close().unwrap();
     drop(s);
     check(&open(d.path()), 1);
+}
+
+/// Counts by hour need nothing that an older version would have to have
+/// written; alerts without a template number are counted as such.
+#[test]
+fn old_indices_can_be_counted_by_hour() {
+    for (commit, want) in [("134f722", vec![38, 4, 2]), ("c441900", vec![12, 32])] {
+        let d = tempfile::tempdir().unwrap();
+        copy_dir(&fixture(commit), d.path());
+        let s = open(d.path());
+        for i in s.all() {
+            i.refresh().unwrap();
+        }
+        // 2026-12-01T10:00:00Z.
+        let at = 1_796_119_200_000;
+        let q = Ask {
+            from: at,
+            to: at + 3_600_000,
+            by: By::Hour,
+            agent: None,
+            location: Some("/var/log/generated".into()),
+        };
+        let c = counts(&s.targets("wazuh-alerts-*", Lookup::default()).unwrap(), &q).unwrap();
+        let mut got: Vec<u64> = c.rows.iter().map(|r| r.1[0].1).collect();
+        let mut want = want;
+        got.sort_unstable();
+        want.sort_unstable();
+        assert_eq!(got, want, "{commit}");
+        assert!(c.rows.iter().all(|r| r.1.len() == 1 && r.1[0].0 == at));
+        s.close().unwrap();
+    }
 }

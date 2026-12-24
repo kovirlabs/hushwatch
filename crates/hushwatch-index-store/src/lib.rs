@@ -5,6 +5,7 @@
 pub mod aggs;
 pub mod bits;
 pub mod column;
+pub mod counts;
 pub mod dates;
 pub mod dir;
 pub mod error;

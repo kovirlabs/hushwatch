@@ -4,6 +4,7 @@
 
 mod client;
 mod corpus;
+mod counts;
 mod docker;
 mod queries;
 
@@ -28,6 +29,7 @@ const HELP: &str = "hushwatch-index-bench: hushwatch-index against the stock Waz
   prepare              fetch and build the images and write the corpora
   preflight            say whether this machine is quiet and large enough
   run --machine NAME   the benchmark (needs a quiet machine)
+  counts --machine NAME      what baselines by hour cost; in this process, without containers
   smoke                a very small run that proves the tool works; its times mean nothing
 
 Options:
@@ -173,6 +175,24 @@ fn main() -> std::process::ExitCode {
             o.machine = "smoke".into();
             o.cpus = o.limits.cpus.len();
             bench(&o)
+        }),
+        // Started by the next one.
+        Some("counts-memory") if a.len() == 3 => counts::peak(&a[1], &a[2]),
+        Some("counts") => options(&a[1..]).and_then(|o| {
+            let v = counts::measure(&o.sizes, &o.machine, o.samples, &o.work, o.busy_ok)?;
+            let out = o
+                .out
+                .clone()
+                .unwrap_or_else(|| PathBuf::from("runs").join(&o.machine));
+            std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+            let day = jiff::Timestamp::now().strftime("%Y-%m-%d");
+            let file = out.join(format!("{day}-t4-counts.json"));
+            if file.exists() {
+                return Err(format!("{} is there already", file.display()));
+            }
+            std::fs::write(&file, format!("{v:#}\n")).map_err(|e| e.to_string())?;
+            println!("{}", file.display());
+            Ok(())
         }),
         _ => {
             print!("{HELP}");
