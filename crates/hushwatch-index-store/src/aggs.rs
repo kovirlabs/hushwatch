@@ -1,10 +1,12 @@
 //! Aggregations, worked out exactly.
 //!
-//! The matching documents are held as a list per segment. A bucket
-//! aggregation splits those lists and runs its sub-aggregations on each
+//! The common ones are counted by [`tally`] straight from the match bitsets.
+//! What follows here is the general way. The matching documents are held as a
+//! list per segment. A bucket aggregation splits those lists and runs its sub-aggregations on each
 //! part. Nothing is estimated: `terms` counts every value (so its error
 //! bound is always 0) and `cardinality` counts distinct values.
 
+use crate::bits::Bits;
 use crate::column::{Col, usable};
 use crate::dates::{self, Unit};
 use crate::error::{Error, Result};
@@ -12,6 +14,7 @@ use crate::eval::cmp_f64;
 use crate::mapping::{FieldDef, Kind, bool_of, float_of, int_of};
 use crate::query::{self, Q};
 use crate::search::{Fetch, Scope, SortBy, parse_sort};
+use crate::tally;
 use jiff::tz::TimeZone;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -26,19 +29,19 @@ pub type Docs = Vec<Vec<u32>>;
 const MAX_BUCKETS: usize = 65_535;
 
 pub struct Agg {
-    kind: What,
-    subs: Vec<(String, Agg)>,
-    meta: Option<Value>,
+    pub(crate) kind: What,
+    pub(crate) subs: Vec<(String, Agg)>,
+    pub(crate) meta: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-enum By {
+pub(crate) enum By {
     Count,
     Key,
     Sub(String, String),
 }
 
-enum What {
+pub(crate) enum What {
     Terms {
         field: String,
         size: usize,
@@ -108,7 +111,7 @@ enum What {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Op {
+pub(crate) enum Op {
     Min,
     Max,
     Avg,
@@ -120,13 +123,13 @@ enum Op {
 }
 
 #[derive(Clone, Copy)]
-enum Step {
+pub(crate) enum Step {
     Fixed(i64),
     Calendar(Unit),
 }
 
 /// `include` or `exclude`: a list of exact values, or a pattern.
-enum Pick {
+pub(crate) enum Pick {
     List(HashSet<String>),
     Pattern(regex::Regex),
 }
@@ -141,7 +144,7 @@ impl Pick {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum Key {
+pub(crate) enum Key {
     S(String),
     I(i64),
     /// Bits of an `f64` changed so that they sort as the numbers do.
@@ -606,10 +609,29 @@ fn calendar(s: &str) -> Option<Unit> {
     })
 }
 
-pub fn run(s: &Scope, aggs: &[(String, Agg)], docs: &Docs) -> Result<Map<String, Value>> {
+/// Works out the aggregations of a search. Most are counted straight from the
+/// sets; `lists` gives the same documents as lists, for those that are not.
+pub fn run<'d>(
+    s: &Scope,
+    aggs: &[(String, Agg)],
+    sets: &[Bits],
+    lists: impl Fn() -> &'d Docs,
+) -> Result<Map<String, Value>> {
+    each(aggs, |a| match tally::run(s, a, sets) {
+        Some(v) => Ok(v),
+        None => one(s, a, lists()),
+    })
+}
+
+/// The general way: any aggregation, from lists of documents.
+fn listed(s: &Scope, aggs: &[(String, Agg)], docs: &Docs) -> Result<Map<String, Value>> {
+    each(aggs, |a| one(s, a, docs))
+}
+
+fn each(aggs: &[(String, Agg)], f: impl Fn(&Agg) -> Result<Value>) -> Result<Map<String, Value>> {
     aggs.iter()
         .map(|(name, a)| {
-            let mut v = one(s, a, docs)?;
+            let mut v = f(a)?;
             if let Some(m) = &a.meta {
                 v["meta"] = m.clone();
             }
@@ -625,17 +647,22 @@ fn total(d: &Docs) -> u64 {
 /// A bucket: its fields first, then its count and sub-aggregations.
 fn bucket(s: &Scope, a: &Agg, mut b: Map<String, Value>, docs: &Docs) -> Result<Value> {
     b.insert("doc_count".into(), json!(total(docs)));
-    b.extend(run(s, &a.subs, docs)?);
+    b.extend(listed(s, &a.subs, docs)?);
     Ok(Value::Object(b))
 }
 
 /// Most lists of documents held for buckets: each bucket has one per segment.
 const MAX_LISTS: usize = 8 << 20;
 
+/// Most buckets in one response.
+pub(crate) fn bucket_limit(s: &Scope) -> usize {
+    MAX_BUCKETS.min(MAX_LISTS / s.segs.len().max(1))
+}
+
 /// Counts `n` more buckets of this response, before they are made. The limit
 /// is for all aggregations and all levels together.
 fn spend(s: &Scope, n: usize) -> Result<()> {
-    let max = MAX_BUCKETS.min(MAX_LISTS / s.segs.len().max(1));
+    let max = bucket_limit(s);
     let before = s.buckets.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
     let now = before.saturating_add(n);
     if now > max {
@@ -714,7 +741,7 @@ fn group(
     m.into_iter().collect()
 }
 
-fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
+pub(crate) fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
     match &a.kind {
         What::Terms {
             field,
@@ -775,54 +802,26 @@ fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
                 Some(v) => Some(dates::math(&plain(v), &fmt, tz, s.now, false)?),
             };
             let floor = |ms: i64| round_date(ms - offset, *step, tz) + offset;
-            let mut parts = match &d {
+            let parts = match &d {
                 None => BTreeMap::new(),
                 Some(d) => split(s, docs, |i, docs| {
                     Ok(group(&s.col(i, field, d)?, docs, miss, floor))
                 })?,
             };
-            parts.retain(|_, d| total(d) >= *min);
-            if *min == 0 {
-                let mut lo = parts.keys().next().copied();
-                let mut hi = parts.keys().next_back().copied();
-                if let Some((a, b)) = bounds {
-                    let at = |v: &Value| dates::math(&plain(v), &fmt, tz, s.now, false);
-                    lo = Some(lo.unwrap_or(i64::MAX).min(floor(at(a)?)));
-                    hi = Some(hi.unwrap_or(i64::MIN).max(floor(at(b)?)));
-                }
-                if let (Some(mut k), Some(hi)) = (lo, hi) {
-                    while k <= hi {
-                        if let Entry::Vacant(e) = parts.entry(k) {
-                            spend(s, 1)?;
-                            e.insert(vec![vec![]; docs.len()]);
-                        }
-                        let next = match step {
-                            Step::Fixed(i) => k.checked_add(*i),
-                            Step::Calendar(u) => {
-                                dates::next(k - offset, *u, tz).map(|x| x + offset)
-                            }
-                        };
-                        match next {
-                            Some(n) if n > k => k = n,
-                            _ => break,
-                        }
-                    }
-                }
-            }
-            let mut rows: Vec<(i64, Docs)> = parts.into_iter().collect();
-            match desc {
-                Some((By::Key, true)) => rows.reverse(),
-                Some((By::Count, desc)) => rows.sort_by(|a, b| {
-                    let o = total(&a.1).cmp(&total(&b.1));
-                    if *desc { o.reverse() } else { o }
-                }),
-                Some((By::Sub(..), _)) => {
-                    return Err(Error::unsupported(
-                        "ordering [date_histogram] by a sub-aggregation",
-                    ));
-                }
-                _ => {}
-            }
+            let rows = date_rows(
+                s,
+                parts,
+                total,
+                || vec![vec![]; docs.len()],
+                |n| spend(s, n),
+                *min,
+                bounds.as_ref(),
+                *step,
+                tz,
+                *offset,
+                &fmt,
+                desc.as_ref(),
+            )?;
             let list = rows
                 .into_iter()
                 .map(|(k, d)| {
@@ -1105,6 +1104,91 @@ fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
     }
 }
 
+/// The buckets of a `date_histogram` in the order they are shown: those with
+/// enough documents, and the empty ones between them if asked for.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn date_rows<T>(
+    s: &Scope,
+    mut parts: BTreeMap<i64, T>,
+    total: impl Fn(&T) -> u64,
+    empty: impl Fn() -> T,
+    spend: impl Fn(usize) -> Result<()>,
+    min: u64,
+    bounds: Option<&(Value, Value)>,
+    step: Step,
+    tz: &TimeZone,
+    offset: i64,
+    fmt: &str,
+    desc: Option<&(By, bool)>,
+) -> Result<Vec<(i64, T)>> {
+    let floor = |ms: i64| round_date(ms - offset, step, tz) + offset;
+    parts.retain(|_, d| total(d) >= min);
+    if min == 0 {
+        let mut lo = parts.keys().next().copied();
+        let mut hi = parts.keys().next_back().copied();
+        if let Some((a, b)) = bounds {
+            let at = |v: &Value| dates::math(&plain(v), fmt, tz, s.now, false);
+            lo = Some(lo.unwrap_or(i64::MAX).min(floor(at(a)?)));
+            hi = Some(hi.unwrap_or(i64::MIN).max(floor(at(b)?)));
+        }
+        if let (Some(mut k), Some(hi)) = (lo, hi) {
+            while k <= hi {
+                if let Entry::Vacant(e) = parts.entry(k) {
+                    spend(1)?;
+                    e.insert(empty());
+                }
+                let next = match step {
+                    Step::Fixed(i) => k.checked_add(i),
+                    Step::Calendar(u) => dates::next(k - offset, u, tz).map(|x| x + offset),
+                };
+                match next {
+                    Some(n) if n > k => k = n,
+                    _ => break,
+                }
+            }
+        }
+    }
+    let mut rows: Vec<(i64, T)> = parts.into_iter().collect();
+    match desc {
+        Some((By::Key, true)) => rows.reverse(),
+        Some((By::Count, desc)) => rows.sort_by(|a, b| {
+            let o = total(&a.1).cmp(&total(&b.1));
+            if *desc { o.reverse() } else { o }
+        }),
+        Some((By::Sub(..), _)) => {
+            return Err(Error::unsupported(
+                "ordering [date_histogram] by a sub-aggregation",
+            ));
+        }
+        _ => {}
+    }
+    Ok(rows)
+}
+
+/// The key of a `terms` bucket as it is shown.
+pub(crate) fn term_head(k: &Key, kind: Kind, fmt: &str) -> Map<String, Value> {
+    let mut b = Map::new();
+    let key = match k {
+        Key::I(v) => json!(v),
+        Key::F(v) => json!(key_f(*v)),
+        Key::S(v) => json!(v),
+    };
+    b.insert("key".into(), key);
+    if let Key::I(v) = k {
+        let text = match kind {
+            Kind::Bool => Some(if *v == 1 {
+                "true".into()
+            } else {
+                "false".into()
+            }),
+            Kind::Date => Some(dates::format(*v, fmt, &TimeZone::UTC)),
+            _ => None,
+        };
+        b.extend(text.map(|t: String| ("key_as_string".to_string(), json!(t))));
+    }
+    b
+}
+
 fn plain(v: &Value) -> String {
     v.as_str().map_or_else(|| v.to_string(), Into::into)
 }
@@ -1118,15 +1202,17 @@ fn java_double(v: f64) -> String {
     }
 }
 
-fn keyed_or_list(rows: Vec<(String, Value)>, keyed: bool) -> Value {
-    if keyed {
-        json!({"buckets": rows.into_iter().collect::<Map<_, _>>()})
+pub(crate) fn keyed_or_list(rows: Vec<(String, Value)>, keyed: bool) -> Value {
+    // Moved, not given to `json!`, which would copy every bucket.
+    let v = if keyed {
+        Value::Object(rows.into_iter().collect())
     } else {
-        json!({"buckets": rows.into_iter().map(|r| r.1).collect::<Vec<_>>()})
-    }
+        Value::Array(rows.into_iter().map(|r| r.1).collect())
+    };
+    Value::Object(Map::from_iter([("buckets".to_string(), v)]))
 }
 
-fn round_date(ms: i64, step: Step, tz: &TimeZone) -> i64 {
+pub(crate) fn round_date(ms: i64, step: Step, tz: &TimeZone) -> i64 {
     match step {
         Step::Calendar(u) => dates::floor(ms, u, tz).unwrap_or(ms),
         Step::Fixed(i) => {
@@ -1381,7 +1467,7 @@ fn index_terms(
             bucket(s, a, Map::from_iter([("key".into(), json!(name))]), &part)
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(json!({"doc_count_error_upper_bound": 0, "sum_other_doc_count": other, "buckets": list}))
+    Ok(terms_answer(other, list))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1594,42 +1680,21 @@ fn terms(
         .iter()
         .enumerate()
         .map(|(i, (k, n))| {
-            let mut b = Map::new();
-            match (k, kind) {
-                (Key::I(v), Kind::Bool) => {
-                    b.insert("key".into(), json!(v));
-                    b.insert(
-                        "key_as_string".into(),
-                        json!(if *v == 1 { "true" } else { "false" }),
-                    );
-                }
-                (Key::I(v), Kind::Date) => {
-                    b.insert("key".into(), json!(v));
-                    b.insert(
-                        "key_as_string".into(),
-                        json!(dates::format(*v, &fmt, &TimeZone::UTC)),
-                    );
-                }
-                (Key::I(v), _) => {
-                    b.insert("key".into(), json!(v));
-                }
-                (Key::F(v), _) => {
-                    b.insert("key".into(), json!(key_f(*v)));
-                }
-                (Key::S(v), _) => {
-                    b.insert("key".into(), json!(v));
-                }
-            }
+            let mut b = term_head(k, kind, &fmt);
             b.insert("doc_count".into(), json!(n));
             if let Some(d) = parts.get(i) {
-                b.extend(run(s, &a.subs, d)?);
+                b.extend(listed(s, &a.subs, d)?);
             }
             Ok(Value::Object(b))
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(
-        json!({"doc_count_error_upper_bound": 0, "sum_other_doc_count": sum - shown, "buckets": list}),
-    )
+    Ok(terms_answer(sum - shown, list))
+}
+
+pub(crate) fn terms_answer(other: u64, buckets: Vec<Value>) -> Value {
+    let mut v = json!({"doc_count_error_upper_bound": 0, "sum_other_doc_count": other});
+    v["buckets"] = Value::Array(buckets);
+    v
 }
 
 fn geo(s: &Scope, field: &str) -> Result<Option<FieldDef>> {

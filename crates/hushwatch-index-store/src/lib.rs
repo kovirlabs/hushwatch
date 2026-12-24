@@ -18,6 +18,7 @@ pub mod qs;
 pub mod query;
 pub mod search;
 pub mod store;
+mod tally;
 pub mod text;
 pub mod wal;
 pub mod zones;

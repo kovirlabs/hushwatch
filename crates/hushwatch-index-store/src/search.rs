@@ -5,7 +5,7 @@ use crate::bits::Bits;
 use crate::column::{Col, usable};
 use crate::dates;
 use crate::error::{Error, Result};
-use crate::eval::{Ctx, Seg, cmp_f64};
+use crate::eval::{Ctx, Seg, cmp_f64, scoring_adds_nothing};
 use crate::highlight;
 use crate::index::{Fields, Idx, id_of, source_of};
 use crate::mapping::{FieldDef, Kind, Mapping, Parsed, Val, bool_of, glob, int_of};
@@ -13,6 +13,7 @@ use crate::query::{self, Q};
 use jiff::tz::TimeZone;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
+use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
@@ -986,20 +987,34 @@ pub fn search(targets: &[Target], body: &Value, now: i64) -> Result<Value> {
     }
 
     let scope = Scope::new(targets, now);
-    let docs: Docs = scope.matches(&q)?.par_iter().map(Bits::to_vec).collect();
+    let sets = scope.matches(&q)?;
+    let lists = OnceCell::new();
+    let lists = || lists.get_or_init(|| sets.par_iter().map(Bits::to_vec).collect::<Docs>());
     let agg = if aggs.is_empty() || targets.is_empty() {
         None
     } else {
-        Some(aggs::run(&scope, &aggs, &docs)?)
+        Some(aggs::run(&scope, &aggs, &sets, lists)?)
     };
+    let none: Docs;
+    let left: Docs;
     let docs = match &post {
-        Some(p) => scope.narrow(p, &docs)?,
-        None => docs,
+        Some(p) => {
+            left = scope.narrow(p, lists())?;
+            &left
+        }
+        None if size == 0 => {
+            none = vec![vec![]; sets.len()];
+            &none
+        }
+        None => lists(),
     };
-    let total: u64 = docs.iter().map(|d| d.len() as u64).sum();
+    let total: u64 = match &post {
+        Some(_) => docs.iter().map(|d| d.len() as u64).sum(),
+        None => sets.iter().map(Bits::count).sum(),
+    };
     let top = scope.top(
-        &docs,
-        Some(&q),
+        docs,
+        Some(&q).filter(|q| size > 0 || !scoring_adds_nothing(q)),
         &sort,
         after,
         if size == 0 { 0 } else { from + size },
