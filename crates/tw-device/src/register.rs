@@ -1,12 +1,13 @@
 //! What an event says about which device, and the limits on the whole.
 
 use crate::device::{Address, Device, How, LONG, NamedBy, Passing, To, Whose, day_of, whose};
+use crate::view::Snapshot;
 use crate::{DAY, SECOND, Settings};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -26,6 +27,34 @@ const LEASE: u64 = 30 * 86_400;
 /// Guests told apart in one day, and days for which their number is kept.
 const GUESTS: usize = 4096;
 const GUEST_DAYS: usize = 30;
+/// Changes by the owner that are remembered.
+const CHANGES: usize = 500;
+
+/// What the owner did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum What {
+    Confirmed,
+    /// And confirmed with it.
+    Named,
+    Deleted,
+    /// It was to be deleted, but there was no such device, or no longer.
+    Missing,
+}
+
+/// A change to the record that somebody asked for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Change {
+    pub at: i64,
+    /// The user of the page, or the command line.
+    pub by: String,
+    pub what: What,
+    /// Not known any more once the device is deleted: everything about it goes,
+    /// and that includes this.
+    pub mac: Option<Mac>,
+    /// Which order it was, so that none is carried out twice.
+    pub(crate) id: String,
+}
 
 /// The guests of one day. Their addresses are not kept, only hashes with a
 /// number that is made up anew each day, to count each once.
@@ -65,6 +94,8 @@ pub(crate) struct General {
     /// Events from an address that more than one device may be using.
     in_dispute: u64,
     dropped: u64,
+    /// Oldest first.
+    changes: VecDeque<Change>,
 }
 
 /// Something with a file, and since when that is behind.
@@ -543,6 +574,42 @@ impl Register {
         Ok(format!(
             "{mac} is deleted. If it is still on the network, it will be listed again as new"
         ))
+    }
+
+    /// Whether this order was carried out before.
+    pub(crate) fn did(&self, id: &str) -> bool {
+        self.general.it.changes.iter().any(|c| c.id == id)
+    }
+
+    /// Remembers who changed what. After a device is deleted nothing here says
+    /// which one it was.
+    pub(crate) fn note(&mut self, c: Change, now: Instant) {
+        let all = &mut self.general.it.changes;
+        let mut c = c;
+        if matches!(c.what, What::Deleted | What::Missing) {
+            let gone = c.mac.take();
+            for x in all.iter_mut().filter(|x| x.mac == gone) {
+                x.mac = None;
+            }
+        }
+        all.push_back(c);
+        while all.len() > CHANGES {
+            all.pop_front();
+        }
+        self.general.touch(now);
+    }
+
+    /// A copy of everything, so that nobody has to wait while it is written out.
+    pub fn snapshot(&self) -> Snapshot {
+        let mut devices: Vec<Device> = self.devices().cloned().collect();
+        devices.sort_by_key(|d| (d.mac.is_local(), d.confirmed.is_some(), -d.first, d.mac));
+        Snapshot {
+            devices,
+            watched: self.watched,
+            set: self.set.clone(),
+            status: self.status(),
+            changes: self.general.it.changes.iter().cloned().collect(),
+        }
     }
 
     /// The highest number of a line of this input that anything here remembers.

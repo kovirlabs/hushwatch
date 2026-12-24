@@ -6,19 +6,23 @@
 //! outcome is on the disk. When no engine runs, whoever ordered gets the lock
 //! and does the same work himself. An order that was interrupted is carried out
 //! again, which changes nothing the second time.
+//!
+//! The program that has the lock can also be asked directly ([`Book::ask`]). That
+//! is how orders from the page arrive.
 
 use crate::device::Device;
-use crate::register::{General, Register};
+use crate::register::{Change, General, Register, What};
 use crate::{SECOND, Settings};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-use tw_event::{Event, Mac};
+use tw_event::{Event, Mac, clean};
 
 /// A device that has changed is saved after this long.
 const SAVE: Duration = Duration::from_secs(300);
@@ -35,6 +39,8 @@ const ANSWER: Duration = Duration::from_secs(30);
 /// Answers nobody fetched are removed after this long.
 const STALE: Duration = Duration::from_secs(600);
 const GENERAL: &str = "general";
+/// Who gave an order that came as a file.
+const COMMAND: &str = "the command line";
 
 /// What the owner can ask for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,6 +50,31 @@ pub enum Order {
     Confirm { mac: Mac, name: Option<String> },
     /// Forget it and everything about it.
     Delete { mac: Mac },
+}
+
+/// An order from the page.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Request {
+    /// The same one is carried out once, however often it is asked for.
+    pub id: String,
+    /// Who is signed in there.
+    pub by: String,
+    pub order: Order,
+}
+
+/// What became of it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Done {
+    pub id: String,
+    pub done: bool,
+    pub text: String,
+}
+
+#[derive(Default)]
+struct Asked {
+    waiting: VecDeque<Request>,
+    /// On the disk, and nobody was told yet.
+    done: Vec<Done>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,6 +87,7 @@ struct Answer {
 pub struct Book {
     dir: PathBuf,
     register: Mutex<Register>,
+    asked: Mutex<Asked>,
     _lock: File,
 }
 
@@ -233,12 +265,38 @@ impl Book {
         Ok(Book {
             dir,
             register: Mutex::new(r),
+            asked: Mutex::default(),
             _lock: lock,
         })
     }
 
     pub fn register(&self) -> MutexGuard<'_, Register> {
         self.register.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Takes an order, to be carried out the next time [`Book::work`] is called.
+    pub fn ask(&self, r: Request) {
+        let mut a = self.asked();
+        let known = a.waiting.iter().any(|x| x.id == r.id) || a.done.iter().any(|x| x.id == r.id);
+        if !known && a.waiting.len() < ORDERS {
+            a.waiting.push_back(r);
+        }
+    }
+
+    /// The orders that were carried out, with the outcome on the disk, and
+    /// whether others wait.
+    pub fn done(&self) -> (Vec<Done>, bool) {
+        let a = self.asked();
+        (a.done.clone(), !a.waiting.is_empty())
+    }
+
+    /// Whoever gave these orders knows now.
+    pub fn told(&self, these: &[Done]) {
+        self.asked().done.retain(|d| !these.contains(d));
     }
 
     /// See [`Register::see`].
@@ -258,18 +316,26 @@ impl Book {
     /// the end. `round` is when the reader last began to go through its inputs.
     pub fn work(&self, round: Instant, wall: i64, now: Instant, all: bool) {
         let orders = waiting(&self.dir.join("orders")).unwrap_or_default();
+        let asked: Vec<Request> = self.asked().waiting.iter().cloned().collect();
         let mut answers = Vec::new();
+        let mut done = Vec::new();
         let mut r = self.register();
         r.tick(round, wall, now);
         for p in orders {
-            let done = read_order(&p).and_then(|o| match o {
-                Order::Confirm { mac, name } => r.confirm(mac, name.as_deref(), wall, now),
-                Order::Delete { mac } => r.delete(mac, now),
+            let id = p.file_stem().unwrap_or_default().to_string_lossy();
+            let what = read_order(&p).and_then(|o| obey(&mut r, &o, &id, COMMAND, wall, now));
+            answers.push((p, what));
+        }
+        for q in &asked {
+            let what = obey(&mut r, &q.order, &q.id, &q.by, wall, now);
+            done.push(Done {
+                id: q.id.clone(),
+                done: what.is_ok(),
+                text: what.unwrap_or_else(|e| e),
             });
-            answers.push((p, done));
         }
         // Everything, so that no old line can bring back what is deleted.
-        let due = collect(&mut r, now, all || !answers.is_empty());
+        let due = collect(&mut r, now, all || !answers.is_empty() || !done.is_empty());
         drop(r);
         // Without the lock: the disk may be slow.
         let failed = self.write(due);
@@ -281,6 +347,9 @@ impl Book {
                     eprintln!("hushwatch-engine: cannot answer {}: {e}", p.display());
                 }
             }
+            let mut a = self.asked();
+            a.waiting.retain(|q| !done.iter().any(|d| d.id == q.id));
+            a.done.append(&mut done);
         }
     }
 
@@ -324,6 +393,48 @@ impl Book {
         }
         !open
     }
+}
+
+/// Carries out an order, and notes who gave it. What fails for want of the device
+/// changes nothing; a deletion is noted all the same, because the engine may have
+/// been stopped between deleting and noting.
+fn obey(
+    r: &mut Register,
+    o: &Order,
+    id: &str,
+    by: &str,
+    wall: i64,
+    now: Instant,
+) -> Result<String, String> {
+    let id = clean(id, 64);
+    if r.did(&id) {
+        return Ok("this was done already".into());
+    }
+    let (what, mac, done) = match o {
+        Order::Confirm { mac, name } => {
+            let what = name.as_ref().map_or(What::Confirmed, |_| What::Named);
+            (what, *mac, r.confirm(*mac, name.as_deref(), wall, now))
+        }
+        Order::Delete { mac } => {
+            let done = r.delete(*mac, now);
+            let what = done.as_ref().map_or(What::Missing, |_| What::Deleted);
+            (what, *mac, done)
+        }
+    };
+    if done.is_ok() || what == What::Missing {
+        let by = clean(by, 64);
+        // Without the address: this log cannot be made to forget.
+        eprintln!("hushwatch-engine: record of devices: one {what:?} by {by}");
+        let c = Change {
+            at: wall,
+            by,
+            what,
+            mac: Some(mac),
+            id,
+        };
+        r.note(c, now);
+    }
+    done
 }
 
 /// What is to be written.
