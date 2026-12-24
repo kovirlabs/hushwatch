@@ -1,7 +1,7 @@
 # A stand-in for the sensor: sshd set up as deploy/sensor/README.md says, and
 # a program that writes logs the way Zeek and Suricata do.
 FROM hushwatch-r1-e2e/sensor-feed AS feed
-FROM ubuntu:24.04
+FROM ubuntu@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssh-server openssh-sftp-server python3 \
  && rm -rf /var/lib/apt/lists/*

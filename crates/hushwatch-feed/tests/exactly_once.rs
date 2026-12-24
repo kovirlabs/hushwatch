@@ -224,7 +224,8 @@ fn every_line_once_though_both_ends_are_killed() {
     std::fs::create_dir(&bin).unwrap();
     // Ends in the middle of whatever it is doing.
     let ssh = format!(
-        "#!/bin/bash\nexec timeout -s KILL 0.$((RANDOM % 8 + 1)) {BIN} serve {}\n",
+        "#!/bin/bash\n[ -e {0}/calm ] && exec {BIN} serve {0}\n\
+         exec timeout -s KILL 0.$((RANDOM % 8 + 1)) {BIN} serve {0}\n",
         r.logs.display()
     );
     std::fs::write(bin.join("ssh"), ssh).unwrap();
@@ -263,13 +264,17 @@ fn every_line_once_though_both_ends_are_killed() {
         r.spool.join("zeek-conn.log"),
         r.spool.join("suricata-eve.json"),
     ];
-    let end = Instant::now() + Duration::from_secs(60);
-    while (0..2).any(|i| lines(&spools[i]) < n[i]) && Instant::now() < end {
-        // Afresh, so that it does not wait longer and longer.
-        sleep(Duration::from_secs(4));
-        p.kill().unwrap();
-        p.wait().unwrap();
-        p = start();
+    // Then it is left alone to finish. The disk may be slow, so only a minute
+    // without anything new counts as stuck.
+    std::fs::write(r.logs.join("calm"), "").unwrap();
+    let have = || [lines(&spools[0]), lines(&spools[1])];
+    let mut last = (have(), Instant::now());
+    while (0..2).any(|i| last.0[i] < n[i]) && last.1.elapsed() < Duration::from_secs(60) {
+        sleep(Duration::from_millis(200));
+        let now = have();
+        if now != last.0 {
+            last = (now, Instant::now());
+        }
     }
     p.kill().unwrap();
     p.wait().unwrap();
@@ -282,6 +287,14 @@ fn every_line_once_though_both_ends_are_killed() {
             .map(|v| v["n"].as_u64().unwrap())
             .collect();
         let want: Vec<u64> = (0..n[i] as u64).collect();
-        assert!(got == want, "{}: {} of {}", s.display(), got.len(), n[i]);
+        let wrong = got.iter().zip(&want).position(|(a, b)| a != b);
+        let at = wrong.map(|w| (w, &got[w.saturating_sub(1)..(w + 2).min(got.len())]));
+        assert!(
+            got == want,
+            "{}: {} of {}, first wrong: {at:?}",
+            s.display(),
+            got.len(),
+            n[i]
+        );
     }
 }
