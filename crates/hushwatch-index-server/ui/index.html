@@ -12,6 +12,10 @@
   <h1>hushwatch</h1>
   <form id="form">
     <select id="index" aria-label="Which events"></select>
+    <select id="view" aria-label="How to show them">
+      <option value="events">one by one</option>
+      <option value="templates">grouped by message</option>
+    </select>
     <input id="query" type="search" aria-label="Search" spellcheck="false" autocomplete="off"
       placeholder='words, field:value, "a phrase", rule.level:>=10 AND NOT agent.name:x'>
     <select id="range" aria-label="Time range">
