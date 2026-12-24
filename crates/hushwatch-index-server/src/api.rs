@@ -463,7 +463,11 @@ fn cat(app: &App, c: &Call, p: &[&str]) -> Result<Reply> {
         }
         "aliases" => {
             for i in app.store.all() {
-                for (a, _) in i.meta().aliases.iter().filter(|(a, _)| fits(a)) {
+                for (a, _) in i
+                    .with_meta(|m| m.aliases.clone())
+                    .iter()
+                    .filter(|(a, _)| fits(a))
+                {
                     rows.push(vec![
                         ("alias", a.clone()),
                         ("index", i.name()),
@@ -723,14 +727,13 @@ fn pipelines(app: &App, c: &Call, name: Option<&str>) -> Result<Reply> {
 fn aliases(app: &App, c: &Call, expr: &str, name: Option<&str>) -> Result<(Value, bool)> {
     let mut out = Map::new();
     for (i, _) in app.store.lookup(expr, search::lookup(c))? {
-        let m = i.meta();
-        let a: Map<String, Value> = m
-            .aliases
+        let (index, all) = i.with_meta(|m| (m.name.clone(), m.aliases.clone()));
+        let a: Map<String, Value> = all
             .into_iter()
             .filter(|(a, _)| name.is_none_or(|n| n.split(',').any(|p| p == "_all" || glob(p, a))))
             .collect();
         if name.is_none() || !a.is_empty() {
-            out.insert(m.name, json!({ "aliases": a }));
+            out.insert(index, json!({ "aliases": a }));
         }
     }
     let any = !out.is_empty();
@@ -772,14 +775,16 @@ fn mappings(app: &App, c: &Call, expr: &str) -> Result<Value> {
 }
 
 fn index_settings(i: &Arc<Idx>) -> Value {
-    let m = i.meta();
-    let mut s = m.settings.clone();
-    s.insert(
-        "index.creation_date".into(),
-        json!(m.created_ms.to_string()),
-    );
-    s.insert("index.uuid".into(), json!(m.uuid));
-    s.insert("index.provided_name".into(), json!(m.name));
+    let s = i.with_meta(|m| {
+        let mut s = m.settings.clone();
+        s.insert(
+            "index.creation_date".into(),
+            json!(m.created_ms.to_string()),
+        );
+        s.insert("index.uuid".into(), json!(m.uuid));
+        s.insert("index.provided_name".into(), json!(m.name));
+        s
+    });
     nested_settings(&s)
 }
 

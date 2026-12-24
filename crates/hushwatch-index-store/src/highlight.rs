@@ -1,9 +1,7 @@
 //! Marks the parts of a document that a query matched.
 
 use crate::error::{Error, Result};
-use crate::eval::{Ctx, marker};
 use crate::mapping::{NESTED_PREFIX, Parsed, Val, glob};
-use crate::query::Q;
 use serde_json::{Map, Value, json};
 
 pub struct Options {
@@ -56,10 +54,12 @@ impl Options {
     }
 }
 
+/// Finds what matched in a value; see [`crate::eval::marker`].
+pub type Find = Box<dyn Fn(&str, &str, bool) -> Vec<(usize, usize)>>;
+
 /// Whole values are returned, never cut into fragments.
-pub fn run(ctx: &Ctx, q: &Q, p: &Parsed, o: &Options) -> Result<Map<String, Value>> {
+pub fn run(find: &Find, p: &Parsed, o: &Options) -> Map<String, Value> {
     let mut out: Map<String, Value> = Map::new();
-    let find = marker(ctx, q)?;
     for (path, v) in &p.vals {
         let (Val::Kw(s) | Val::Text(s)) = v else {
             continue;
@@ -89,5 +89,5 @@ pub fn run(ctx: &Ctx, q: &Q, p: &Parsed, o: &Options) -> Result<Map<String, Valu
             l.push(json!(t));
         }
     }
-    Ok(out)
+    out
 }
