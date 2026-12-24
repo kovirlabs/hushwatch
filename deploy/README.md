@@ -130,6 +130,32 @@ rm "$auth"
 `doc_count` is the number of reports, `messages` that of the messages in them.
 Detections are deleted after `HW_KEEP_DAYS`, so set it to more than 14 first.
 
+## Signature hits
+
+Suricata's alerts, and UniFi's own threat events, are evidence. Most mean
+nothing by themselves, so they are only counted (`rules.signatures` in
+`/data/status.json`, with the most frequent ones). They become a report when
+another rule finds something about the same host within 10 minutes, before or
+after:
+
+| `rule` | Meaning |
+| --- | --- |
+| `signature_and_canary`, `_spraying`, `_stuffing`, `_host_sweep`, `_port_sweep`, `_late_events` | a hit from or to a host that this other rule reports too |
+| `signature_and_new_message`, `signature_and_rare_message` | a hit and a new or rare message that names the same host |
+| `signature` | a hit reported by itself: severity 1, and a category that says that something has succeeded or that malware is talking |
+
+The other rule's own report is stored as before. A report about signatures
+grows under the same id, so look at it again after 20 minutes for the whole
+number. "The addresses may be forged" means that no connection was followed:
+anyone can send a single packet in the name of another. The names come from the
+rule set, so do not take them for proof.
+
+If one signature says nothing in this network, add its number to `ignore` under
+`[rules.signatures]` in `deploy/engine/engine.toml`; it is still counted.
+
+To count two weeks of reports by rule, day, host and signature, use the command
+above with `deploy/count-signatures.json`.
+
 ## Try it
 
 `deploy/demo.sh` sends generated attacks and ordinary events through the

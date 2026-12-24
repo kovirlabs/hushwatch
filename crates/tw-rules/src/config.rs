@@ -90,6 +90,8 @@ pub struct Config {
     /// Original events attached to a detection.
     pub evidence_max: usize,
     pub limits: Limits,
+    /// Signature hits of Suricata and others; see its own settings.
+    pub signatures: crate::signatures::Settings,
 }
 
 impl Default for Limits {
@@ -141,6 +143,7 @@ impl Default for Config {
             quiet_secs: 600,
             evidence_max: 20,
             limits: Limits::default(),
+            signatures: Default::default(),
         }
     }
 }
@@ -186,7 +189,7 @@ impl Config {
         if c.limits.max_entities < 2 {
             return Err("limits.max_entities must be 2 or more".into());
         }
-        Ok(())
+        c.signatures.check()
     }
 }
 

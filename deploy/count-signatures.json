@@ -1,0 +1,19 @@
+{
+  "size": 0,
+  "query": {"bool": {"filter": [
+    {"terms": {"rule": [
+      "signature", "signature_and_canary", "signature_and_spraying", "signature_and_stuffing",
+      "signature_and_host_sweep", "signature_and_port_sweep", "signature_and_late_events",
+      "signature_and_new_message", "signature_and_rare_message"
+    ]}},
+    {"range": {"@timestamp": {"gte": "now-14d"}}}
+  ]}},
+  "aggs": {
+    "rule": {"terms": {"field": "rule", "size": 10}, "aggs": {
+      "confidence": {"terms": {"field": "confidence", "size": 3}},
+      "day": {"date_histogram": {"field": "@timestamp", "calendar_interval": "day", "min_doc_count": 1}},
+      "host": {"terms": {"field": "entity", "size": 100}},
+      "signature": {"terms": {"field": "values", "size": 100}}
+    }}
+  }
+}

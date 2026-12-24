@@ -1,6 +1,6 @@
 //! The stages.
 
-use crate::catalogue::{Catalogue, Due};
+use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::tail::{MAX_LINE, Place, Tail, free};
@@ -90,22 +90,24 @@ fn unread(line: &str) -> Option<Event> {
     Some(e)
 }
 
-fn learn(c: &mut Catalogue, rules: &Rules, input: &str, p: &Parsed, now: Instant) {
-    let Some(m) = &p.message else { return };
+/// Returns whether the message is new or rare.
+fn learn(c: &mut Catalogue, rules: &Rules, input: &str, p: &Parsed, now: Instant) -> Option<Odd> {
+    let m = p.message.as_ref()?;
     if let Some(start) = &m.broken {
-        return c.unreadable((input, p.place.line), start, now_micros(), now);
+        c.unreadable((input, p.place.line), start, now_micros(), now);
+        return None;
     }
-    let Some(e) = p.event.as_deref().or(m.unread.as_ref()) else {
-        return;
-    };
+    let e = p.event.as_deref().or(m.unread.as_ref())?;
     if rules.is_canary(e) {
-        return c.canary();
+        c.canary();
+        return None;
     }
     let Some(f) = &m.found else {
-        return c.no_message();
+        c.no_message();
+        return None;
     };
     let line = (input, p.place.line);
-    c.add(line, f, &e.raw, e.ts_micros, now_micros(), now);
+    c.add(line, f, &e.raw, e.ts_micros, now_micros(), now)
 }
 
 enum Out {
@@ -374,9 +376,10 @@ impl Engine {
                         let found = rules.see(e, now).into_iter();
                         out_tx.send_all(found.map(|d| Out::Found(Box::new(Doc::new(&d)))));
                     }
-                    if let Some(c) = &s.catalogue {
-                        learn(&mut lock(c), &rules, &s.names[p.input], &p, began);
-                    }
+                    let odd = s
+                        .catalogue
+                        .as_ref()
+                        .and_then(|c| learn(&mut lock(c), &rules, &s.names[p.input], &p, began));
                     if let Some(e) = &p.event {
                         out_tx.send_all(
                             rules
@@ -384,6 +387,11 @@ impl Engine {
                                 .into_iter()
                                 .map(|d| Out::Found(Box::new(Doc::new(&d)))),
                         );
+                        let found = p.message.as_ref().and_then(|m| m.found.as_ref());
+                        if let (Some(odd), Some(f)) = (odd, found) {
+                            let d = rules.message(odd.rule(), &f.text, e, now).into_iter();
+                            out_tx.send_all(d.map(|d| Out::Found(Box::new(Doc::new(&d)))));
+                        }
                     }
                     done.insert(p.input, p.place);
                 });

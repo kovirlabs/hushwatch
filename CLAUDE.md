@@ -280,6 +280,13 @@ cargo run --release -p hushwatch-engine --example rare -- MACHINE   # settings f
 hushwatch-engine templates CONFIG [TEXT]              # what was learned
 ```
 
+D7a (signature hits as evidence):
+
+```
+cargo test -p tw-rules --test signatures              # every match in every order; floods; forged senders
+cargo run --release -p tw-rules --example signatures -- MACHINE   # cost of a hit
+```
+
 (Add milestone-specific commands here as they appear.)
 
 ## Machines

@@ -119,3 +119,10 @@ consume = true
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
 wazuh_rules = ["100102"]
+
+# Signature hits, kept as evidence and matched with what the other rules find.
+# All settings are in crates/tw-rules/src/signatures.rs.
+[rules.signatures]
+# UniFi's own threat events, as evangress/wazuh-unifi-rules numbers them.
+wazuh_rules = ["100100", "100101", "100105", "100109"]
+# ignore = [9000001]   # signatures of Suricata, by number, that say nothing here
