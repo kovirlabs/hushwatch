@@ -578,6 +578,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
     let mut marks: BTreeMap<usize, VecDeque<(Instant, Place)>> = BTreeMap::new();
     let mut batch = Waiting::default();
     let mut due: Option<Due> = None;
+    let mut handed: Option<tw_device::Handed> = None;
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
     let mut tries_left = 5;
@@ -605,9 +606,15 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
                 due = Some(d);
             }
         }
-        // It reports nothing, so it need not wait for the index.
+        // The record need not wait for the index: a report is in its files until
+        // the index has it.
         if let Some(d) = &s.devices {
             d.work(round, now_micros(), Instant::now(), ended);
+            if handed.is_none() {
+                let h = d.reports(Instant::now(), ended);
+                batch.found.extend(h.reports.iter().map(Doc::lasting));
+                handed = Some(h);
+            }
         }
         if let Some(b) = &s.series {
             b.work(Instant::now(), ended);
@@ -660,6 +667,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             let dir = lock(c).dir();
             let failed = d.write(&dir);
             lock(c).written(&failed);
+        }
+        if let (Some(d), Some(h)) = (&s.devices, handed.take()) {
+            d.stored(&h, Instant::now());
+            if ended {
+                d.work(round, now_micros(), Instant::now(), true);
+            }
         }
         let now = Instant::now();
         let mut changed = false;
