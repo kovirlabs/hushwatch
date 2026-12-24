@@ -26,6 +26,10 @@ pub struct Canary {
     pub accounts: Vec<String>,
     /// Host names nobody looks up.
     pub domains: Vec<String>,
+    /// DNS servers that pass questions on. When one asks for a canary name,
+    /// somebody asked it first, and is reported instead. Only for a server
+    /// whose clients can be seen; otherwise its question is the only trace.
+    pub resolvers: Vec<IpNet>,
     /// Wazuh rules that stand for a canary (a gateway's honeypot, say).
     pub wazuh_rules: Vec<String>,
 }
@@ -44,6 +48,8 @@ pub struct Limits {
     /// Evidence each window keeps for all entities together. Without room
     /// events still count, but are not shown.
     pub max_evidence_bytes: usize,
+    /// Connections remembered, to tell a second report from a new one.
+    pub max_connections: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -82,6 +88,7 @@ impl Default for Limits {
             max_total_values: 100_000,
             max_event_bytes: 8 << 10,
             max_evidence_bytes: 24 << 20,
+            max_connections: 100_000,
         }
     }
 }

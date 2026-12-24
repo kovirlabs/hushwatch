@@ -1930,6 +1930,7 @@ dependencies = [
  "tw-event",
  "tw-ingest",
  "tw-key",
+ "tw-testgen",
  "tw-window",
 ]
 

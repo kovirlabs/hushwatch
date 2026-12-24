@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod mirror;
 pub mod packet;
 pub mod payload;
 

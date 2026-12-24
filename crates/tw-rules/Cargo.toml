@@ -20,4 +20,5 @@ serde_json.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
+tw-testgen.workspace = true
 tw-ingest.workspace = true

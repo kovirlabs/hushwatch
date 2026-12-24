@@ -14,6 +14,11 @@
 //! Time is the events' own, so the same input gives the same detections. An
 //! event from the future is the exception; see [`Rules::see`].
 //!
+//! Several sources report the same connection. It counts once, at the time it
+//! began and from the side that began it; the first report wins, unless it had
+//! to guess the side and a later one did not. No source is ahead of the
+//! others, so that the rest still count when one falls silent.
+//!
 //! Memory is bounded, so a flood that is large enough can always push out
 //! what the rules know of somebody else. It cannot do so unseen: that is what
 //! `table_full` is for.
@@ -21,9 +26,11 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod known;
 
 pub use config::Config;
 
+use known::Known;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -92,6 +99,7 @@ pub struct Rules {
     stuffing: Window<String, IpAddr>,
     hosts: Window<IpAddr, IpAddr>,
     ports: Window<(IpAddr, IpAddr), (u8, u16)>,
+    known: Known,
     /// When each finding was last reported, and how large it was.
     reported: HashMap<(&'static str, String), (i64, usize)>,
     /// The latest believable time of an event, and this machine's time when
@@ -143,28 +151,79 @@ fn source_of(e: &Event) -> Option<IpAddr> {
 /// at 32768; Windows and macOS at 49152.
 const EPHEMERAL: u16 = 32768;
 
-/// Whether this is a reply. IPFIX reports each direction as a flow of its
-/// own, without saying who began. Then a low port talking to a client's
-/// port is taken for the server, unless the flow is an unanswered opening
-/// packet.
-///
-/// A scan sent from a low port and answered is taken for replies: that is a
-/// known gap for flow records. Zeek and Suricata say who began.
-fn is_reply(e: &Event, f: &Flow) -> bool {
-    if e.source != Source::Flowlanes {
-        return false;
-    }
-    if let Some(i) = f.icmp {
-        // Echo reply and errors, not requests.
-        return !matches!(i.icmp_type, 8 | 128);
-    }
-    let flags = e.raw["fields"]["tcpControlBits"].as_u64();
-    if f.proto == proto::TCP && flags.is_some_and(|b| b & 0x12 == 0x02) {
-        return false;
-    }
-    match (f.src_port, f.dst_port) {
-        (Some(a), Some(b)) => (a < 1024 && b >= 1024) || (a < EPHEMERAL && b >= EPHEMERAL),
+/// Who began a connection, as far as its report tells.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Began {
+    /// The source saw the first side begin.
+    First,
+    /// It did not see the beginning, or does not say. A tool that comes in
+    /// late takes whoever it hears first for the one who began.
+    Unknown,
+}
+
+fn began(e: &Event, f: &Flow) -> Began {
+    let known = match (e.source, f.proto) {
+        // Capital letters are the first side's: S is its opening packet.
+        // A connection whose answer was seen has h or, for UDP, d.
+        (Source::Zeek, proto::TCP) => match e.raw["history"].as_str() {
+            Some(h) => h.contains(['S', 'h']),
+            None => true,
+        },
+        (Source::Zeek, _) => e.raw["history"].as_str().is_none_or(|h| h.contains('d')),
+        (Source::Suricata, proto::TCP) => {
+            let flags = text(&e.raw, "tcp.tcp_flags_ts");
+            flags
+                .and_then(|x| u8::from_str_radix(x, 16).ok())
+                .is_some_and(|x| x & 0x02 != 0)
+        }
+        (Source::Suricata, _) => e.raw["flow"]["pkts_toclient"]
+            .as_u64()
+            .is_some_and(|n| n > 0),
+        // An opening packet that nobody answered.
+        (Source::Flowlanes, proto::TCP) => e.raw["fields"]["tcpControlBits"]
+            .as_u64()
+            .is_some_and(|b| b & 0x12 == 0x02),
         _ => false,
+    };
+    if known { Began::First } else { Began::Unknown }
+}
+
+/// Whether this is an answer and not somebody reaching out. IPFIX reports each
+/// direction as a flow of its own, without saying who began; Zeek and Suricata
+/// do say, but only guess when they missed the beginning. Then a low port
+/// talking to a client's port is taken for the server.
+///
+/// A scan sent from a low port is taken for answers when nobody saw it begin,
+/// or when it is UDP and gets no answer: that is a known gap.
+fn is_reply(f: &Flow, began: Began) -> bool {
+    if let Some(i) = f.icmp {
+        // Only requests reach out: echo, timestamp, information and mask.
+        // The rest are answers, errors, and routers that look for neighbours.
+        let requests: &[u8] = if f.proto == proto::ICMP6 {
+            &[128]
+        } else {
+            &[8, 13, 15, 17]
+        };
+        return !requests.contains(&i.icmp_type);
+    }
+    if began == Began::First {
+        return false;
+    }
+    match (f.proto, f.src_port, f.dst_port) {
+        // DHCP servers.
+        (proto::UDP, Some(67), Some(68)) | (proto::UDP, Some(547), Some(546)) => true,
+        (_, Some(a), Some(b)) => (a < 1024 && b >= 1024) || (a < EPHEMERAL && b >= EPHEMERAL),
+        _ => false,
+    }
+}
+
+/// Whether the event is somebody using a name. Others only repeat it: an alert
+/// or a file goes from server to client, and a certificate belongs to nobody.
+fn uses_name(e: &Event) -> bool {
+    match e.source {
+        Source::Zeek => matches!(e.kind.as_str(), "dns" | "ssl" | "http"),
+        Source::Suricata => matches!(e.kind.as_str(), "dns" | "tls" | "http"),
+        _ => true,
     }
 }
 
@@ -196,6 +255,7 @@ impl Rules {
                 cfg.port_sweep.window_secs * SECOND,
                 max(cfg.port_sweep.threshold),
             ),
+            known: Known::new(l.max_connections),
             reported: HashMap::new(),
             clock: None,
             lost: [0; 4],
@@ -269,6 +329,9 @@ impl Rules {
             return self.skip("ignored_source");
         }
         let mut found: Vec<Found> = Vec::new();
+        if self.asks_for_others(e) {
+            return self.skip("resolver");
+        }
         let canary = self.canary(e);
         // Nothing has told the time yet: only a rule without a window can
         // look at it. The next event that can be believed changes that.
@@ -284,7 +347,7 @@ impl Rules {
             return self.skip("sign_in_without_source_or_account");
         }
         if self.is_connection(e)
-            && let Err(why) = self.recon(e, ts, &mut found)
+            && let Err(why) = self.recon(e, ts, now, &mut found)
         {
             return self.skip(why);
         }
@@ -387,6 +450,18 @@ impl Rules {
 
     // ---- 1: canary ----
 
+    fn canary_name<'a>(&self, e: &'a Event) -> Option<&'a String> {
+        let names = &self.cfg.canary.domains;
+        let hit = |d: &&String| names.iter().any(|x| x.eq_ignore_ascii_case(d));
+        e.domains.iter().filter(|_| uses_name(e)).find(hit)
+    }
+
+    /// Whether a resolver passes on somebody's question for a canary name.
+    fn asks_for_others(&self, e: &Event) -> bool {
+        let resolver = |a| self.cfg.canary.resolvers.iter().any(|n| n.contains(&a));
+        e.kind == "dns" && source_of(e).is_some_and(resolver) && self.canary_name(e).is_some()
+    }
+
     fn canary(&self, e: &Event) -> Option<Found> {
         let c = &self.cfg.canary;
         let what = if e.source == Source::Opencanary {
@@ -407,11 +482,7 @@ impl Rules {
             let hit = c.accounts.iter().any(|x| x.eq_ignore_ascii_case(a));
             hit.then(|| format!("canary account {a}"))
         };
-        let domain = || {
-            let hit = |d: &String| c.domains.iter().any(|x| x.eq_ignore_ascii_case(d));
-            let d = e.domains.iter().find(|d| hit(d))?;
-            Some(format!("canary name {d}"))
-        };
+        let domain = || Some(format!("canary name {}", self.canary_name(e)?));
         let rule = || {
             let id = text(&e.raw, "rule.id").filter(|_| e.source == Source::Wazuh)?;
             let hit = c.wazuh_rules.iter().any(|x| x == id);
@@ -518,7 +589,13 @@ impl Rules {
             }
     }
 
-    fn recon(&mut self, e: &Event, ts: i64, found: &mut Vec<Found>) -> Result<(), &'static str> {
+    fn recon(
+        &mut self,
+        e: &Event,
+        ts: i64,
+        now: i64,
+        found: &mut Vec<Found>,
+    ) -> Result<(), &'static str> {
         let Some(f) = e.flow else {
             return Err("not_relevant");
         };
@@ -534,8 +611,15 @@ impl Rules {
         if group {
             return Err("multicast_or_broadcast");
         }
-        if is_reply(e, &f) {
+        let began = began(e, &f);
+        if is_reply(&f, began) {
             return Err("reply");
+        }
+        // Not later than the time of day: a forged end would make every later
+        // connection between these ports look like this one.
+        let end = e.end_micros.map_or(ts, |t| t.min(now));
+        if !self.known.is_news(&f, ts, end, began == Began::First) {
+            return Err("same_connection");
         }
         let max = self.cfg.evidence_max;
         let raw = self.raw(e);
