@@ -1,0 +1,70 @@
+# Zeek and Suricata on the sensor VM: listen only, on the mirror port.
+# MIRROR is the interface without an address; see README.md.
+name: hushwatch-sensor
+
+x-common: &common
+  network_mode: host
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: local, options: { max-size: 10m, max-file: "3" } }
+
+services:
+  zeek:
+    <<: *common
+    image: zeek/zeek@sha256:3e411089767bdcb3c5e6c07c1326d8bbad95a7a5515c7fc345ca48373ca66366
+    cap_add: [NET_RAW, NET_ADMIN]
+    mem_limit: 3g
+    working_dir: /logs
+    volumes:
+      - ./logs/zeek:/logs
+      - ./hushwatch.zeek:/hushwatch.zeek:ro
+    command: ["zeek", "-C", "-i", "${MIRROR:-ens19}", "/hushwatch.zeek"]
+
+  # The image's settings can be read by their owner only, and Suricata runs
+  # here without the right to read other users' files. This makes a copy.
+  suricata-config:
+    image: &suricata jasonish/suricata@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3
+    network_mode: none
+    entrypoint: ["sh", "-c", "cp /etc/suricata/* /out/ && chown -R 0:0 /out"]
+    volumes: [suricata-config:/out]
+
+  suricata:
+    <<: *common
+    depends_on: { suricata-config: { condition: service_completed_successfully } }
+    image: *suricata
+    cap_add: [NET_RAW, NET_ADMIN, IPC_LOCK, SYS_NICE]
+    mem_limit: 2g
+    entrypoint: ["suricata"]
+    tmpfs: [/var/run/suricata]
+    volumes:
+      - suricata-config:/etc/suricata:ro
+      - ./logs/suricata:/logs
+      - ./suricata.rules:/hushwatch.rules:ro
+    command:
+      - --af-packet=${MIRROR:-ens19}
+      - -l
+      - /logs
+      - -k
+      - none
+      - -S
+      - /hushwatch.rules
+      - --set
+      - outputs.0.fast.enabled=no
+      - --set
+      - outputs.5.stats.enabled=no
+      - --set
+      - outputs.1.eve-log.community-id=true
+      - --set
+      - outputs.1.eve-log.rotate-interval=hour
+      - --set
+      - outputs.1.eve-log.filename=eve-%Y-%m-%d-%H.json
+      - --set
+      - app-layer.protocols.tls.ja3-fingerprints=yes
+      - --set
+      - app-layer.protocols.tls.ja4-fingerprints=yes
+      - --set
+      - app-layer.protocols.ssh.hassh=yes
+
+volumes:
+  suricata-config:
