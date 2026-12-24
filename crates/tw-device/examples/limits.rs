@@ -130,6 +130,16 @@ fn fill(dir: &Path, set: &Settings) -> Value {
     let now = Instant::now();
     f.book.work(now, WALL, now, true);
     let took = now.elapsed().as_millis() as u64;
+    // What the engine hands over for the page.
+    let t = Instant::now();
+    let copy = f.book.snapshot().expect("all is written");
+    let locked = t.elapsed().as_micros() as u64;
+    let v = copy.view(WALL);
+    let mut page: Vec<usize> = v.devices.iter().map(|d| d.to_string().len() + 1).collect();
+    page.push(v.head.to_string().len() + 1);
+    let view = t.elapsed().as_millis() as u64;
+    let left_out = v.devices.iter().filter(|d| d["left_out"] == true).count();
+    drop(copy);
     let r = f.book.register();
     let full = r.devices().filter(|d| {
         (
@@ -148,6 +158,13 @@ fn fill(dir: &Path, set: &Settings) -> Value {
         "resident_kib_after": after,
         "nanoseconds_for_an_event": each.round(),
         "milliseconds_to_write_everything": took,
+        "for_the_page": {
+            "bytes": page.iter().sum::<usize>(),
+            "bytes_of_the_list": page.last(),
+            "microseconds_the_record_is_locked": locked,
+            "milliseconds": view,
+            "devices_without_destinations": left_out,
+        },
     })
 }
 

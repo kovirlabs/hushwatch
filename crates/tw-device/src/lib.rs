@@ -43,12 +43,14 @@ mod device;
 mod guests;
 mod list;
 mod register;
+mod view;
 
-pub use book::{Book, Order, carry_out};
+pub use book::{Book, Done, Order, Request, carry_out};
 pub use device::{Address, Device, Dhcp, How, Name, NamedBy, Offer, Talk, To};
 pub use guests::{Guests, Who};
 pub use list::{Suggestion, list, read, suggestions};
-pub use register::Register;
+pub use register::{Change, Register, What};
+pub use view::{Snapshot, View};
 
 use ipnet::IpNet;
 use serde::Deserialize;

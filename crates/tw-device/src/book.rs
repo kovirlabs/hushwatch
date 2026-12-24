@@ -6,19 +6,24 @@
 //! outcome is on the disk. When no engine runs, whoever ordered gets the lock
 //! and does the same work himself. An order that was interrupted is carried out
 //! again, which changes nothing the second time.
+//!
+//! The program that has the lock can also be asked directly ([`Book::ask`]). That
+//! is how orders from the page arrive.
 
 use crate::device::Device;
-use crate::register::{General, Register};
+use crate::register::{Change, General, Register, What};
+use crate::view::Snapshot;
 use crate::{SECOND, Settings};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-use tw_event::{Event, Mac};
+use tw_event::{Event, Mac, clean};
 
 /// A device that has changed is saved after this long.
 const SAVE: Duration = Duration::from_secs(300);
@@ -35,6 +40,8 @@ const ANSWER: Duration = Duration::from_secs(30);
 /// Answers nobody fetched are removed after this long.
 const STALE: Duration = Duration::from_secs(600);
 const GENERAL: &str = "general";
+/// Who gave an order that came as a file.
+const COMMAND: &str = "the command line";
 
 /// What the owner can ask for.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -44,6 +51,31 @@ pub enum Order {
     Confirm { mac: Mac, name: Option<String> },
     /// Forget it and everything about it.
     Delete { mac: Mac },
+}
+
+/// An order from the page.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Request {
+    /// The same one is carried out once, however often it is asked for.
+    pub id: String,
+    /// Who is signed in there.
+    pub by: String,
+    pub order: Order,
+}
+
+/// What became of it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Done {
+    pub id: String,
+    pub done: bool,
+    pub text: String,
+}
+
+#[derive(Default)]
+struct Asked {
+    waiting: VecDeque<Request>,
+    /// On the disk, and nobody was told yet.
+    done: Vec<Done>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,6 +88,7 @@ struct Answer {
 pub struct Book {
     dir: PathBuf,
     register: Mutex<Register>,
+    asked: Mutex<Asked>,
     _lock: File,
 }
 
@@ -95,6 +128,8 @@ fn try_lock(dir: &Path) -> Result<Option<File>, String> {
 
 /// Writes a file in one step.
 fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(test)]
+    tests::may(tests::Step::Write, &dir.join(name))?;
     let new = dir.join(format!("{name}.new"));
     let mut f = File::create(&new)?;
     f.write_all(bytes)?;
@@ -103,6 +138,8 @@ fn write_whole(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn remove(p: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    tests::may(tests::Step::Remove, p)?;
     match std::fs::remove_file(p) {
         Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
         _ => Ok(()),
@@ -233,12 +270,38 @@ impl Book {
         Ok(Book {
             dir,
             register: Mutex::new(r),
+            asked: Mutex::default(),
             _lock: lock,
         })
     }
 
     pub fn register(&self) -> MutexGuard<'_, Register> {
         self.register.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn asked(&self) -> MutexGuard<'_, Asked> {
+        self.asked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Takes an order, to be carried out the next time [`Book::work`] is called.
+    pub fn ask(&self, r: Request) {
+        let mut a = self.asked();
+        let known = a.waiting.iter().any(|x| x.id == r.id) || a.done.iter().any(|x| x.id == r.id);
+        if !known && a.waiting.len() < ORDERS {
+            a.waiting.push_back(r);
+        }
+    }
+
+    /// The orders that were carried out, with the outcome on the disk, and
+    /// whether others wait.
+    pub fn done(&self) -> (Vec<Done>, bool) {
+        let a = self.asked();
+        (a.done.clone(), !a.waiting.is_empty())
+    }
+
+    /// Whoever gave these orders knows now.
+    pub fn told(&self, these: &[Done]) {
+        self.asked().done.retain(|d| !these.contains(d));
     }
 
     /// See [`Register::see`].
@@ -258,18 +321,27 @@ impl Book {
     /// the end. `round` is when the reader last began to go through its inputs.
     pub fn work(&self, round: Instant, wall: i64, now: Instant, all: bool) {
         let orders = waiting(&self.dir.join("orders")).unwrap_or_default();
+        let asked: Vec<Request> = self.asked().waiting.iter().cloned().collect();
         let mut answers = Vec::new();
+        let mut done = Vec::new();
         let mut r = self.register();
         r.tick(round, wall, now);
         for p in orders {
-            let done = read_order(&p).and_then(|o| match o {
-                Order::Confirm { mac, name } => r.confirm(mac, name.as_deref(), wall, now),
-                Order::Delete { mac } => r.delete(mac, now),
+            let id = p.file_stem().unwrap_or_default().to_string_lossy();
+            let what = read_order(&p).and_then(|o| obey(&mut r, &o, &id, COMMAND, wall, now));
+            answers.push((p, what));
+        }
+        for q in &asked {
+            let what = obey(&mut r, &q.order, &q.id, &q.by, wall, now);
+            done.push(Done {
+                id: q.id.clone(),
+                done: what.is_ok(),
+                text: what.unwrap_or_else(|e| e),
             });
-            answers.push((p, done));
         }
         // Everything, so that no old line can bring back what is deleted.
-        let due = collect(&mut r, now, all || !answers.is_empty());
+        let due = collect(&mut r, now, all || !answers.is_empty() || !done.is_empty());
+        r.unsettled |= !answers.is_empty() || !done.is_empty() || !due.remove.is_empty();
         drop(r);
         // Without the lock: the disk may be slow.
         let failed = self.write(due);
@@ -281,10 +353,17 @@ impl Book {
                     eprintln!("hushwatch-engine: cannot answer {}: {e}", p.display());
                 }
             }
+            let mut a = self.asked();
+            a.waiting.retain(|q| !done.iter().any(|d| d.id == q.id));
+            a.done.append(&mut done);
         }
     }
 
     /// Returns the names of files that could not be written or removed.
+    ///
+    /// The general file comes last, and only when all else is on the disk. It
+    /// says which orders were carried out, and must not say so too early: after
+    /// a crash nothing would do them again.
     fn write(&self, due: Due) -> Vec<String> {
         let mut failed = Vec::new();
         let nothing = due.files.is_empty() && due.remove.is_empty();
@@ -294,6 +373,8 @@ impl Book {
                 failed.push(name.to_string());
             }
         };
+        // So that the names last too. Not every system can do it.
+        let sync = || File::open(&self.dir).and_then(|d| d.sync_all()).ok();
         // First, because a device that is back has the same file again.
         for m in due.remove {
             let name = file_of(m);
@@ -301,17 +382,41 @@ impl Book {
                 done(&name, remove(&self.dir.join(format!("{name}.{end}"))));
             }
         }
-        for (name, bytes) in due.files {
-            done(
-                &name,
-                write_whole(&self.dir, &format!("{name}.json"), &bytes),
-            );
+        let (general, devices): (Vec<_>, Vec<_>) =
+            due.files.into_iter().partition(|f| f.0 == GENERAL);
+        for (name, bytes) in devices {
+            let r = write_whole(&self.dir, &format!("{name}.json"), &bytes);
+            done(&name, r);
         }
-        // So that the names last too. Not every system can do it.
-        if !nothing && let Ok(d) = File::open(&self.dir) {
-            let _ = d.sync_all();
+        for (name, bytes) in general {
+            if !failed.is_empty() {
+                // Not written, so it is still to be.
+                failed.push(name);
+                break;
+            }
+            sync();
+            if let Err(e) = write_whole(&self.dir, &format!("{name}.json"), &bytes) {
+                eprintln!("hushwatch-engine: cannot save the record of devices ({name}): {e}");
+                failed.push(name);
+            }
+        }
+        if !nothing {
+            sync();
         }
         failed
+    }
+
+    /// A copy of the record for others to see. There is none while something is done here
+    /// and not yet on the disk: a device must not look deleted while its file is
+    /// there.
+    pub fn snapshot(&self) -> Option<Snapshot> {
+        let r = self.register();
+        (!r.unsettled).then(|| r.snapshot())
+    }
+
+    /// The number that [`Book::snapshot`] would have now.
+    pub fn version(&self) -> u64 {
+        self.register().version
     }
 
     /// Whether everything that was taken in up to `t` is in the files. If not,
@@ -324,6 +429,48 @@ impl Book {
         }
         !open
     }
+}
+
+/// Carries out an order, and notes who gave it. What fails for want of the device
+/// changes nothing; a deletion is noted all the same, because the engine may have
+/// been stopped between deleting and noting.
+fn obey(
+    r: &mut Register,
+    o: &Order,
+    id: &str,
+    by: &str,
+    wall: i64,
+    now: Instant,
+) -> Result<String, String> {
+    let id = clean(id, 64);
+    if r.did(&id) {
+        return Ok("this was done already".into());
+    }
+    let (what, mac, done) = match o {
+        Order::Confirm { mac, name } => {
+            let what = name.as_ref().map_or(What::Confirmed, |_| What::Named);
+            (what, *mac, r.confirm(*mac, name.as_deref(), wall, now))
+        }
+        Order::Delete { mac } => {
+            let done = r.delete(*mac, now);
+            let what = done.as_ref().map_or(What::Missing, |_| What::Deleted);
+            (what, *mac, done)
+        }
+    };
+    if done.is_ok() || what == What::Missing {
+        let by = clean(by, 64);
+        // Without the address: this log cannot be made to forget.
+        eprintln!("hushwatch-engine: record of devices: one {what:?} by {by}");
+        let c = Change {
+            at: wall,
+            by,
+            what,
+            mac: Some(mac),
+            id,
+        };
+        r.note(c, now);
+    }
+    done
 }
 
 /// What is to be written.
@@ -376,6 +523,7 @@ fn collect(r: &mut Register, now: Instant, all: bool) -> Due {
 /// Takes note of what became of the files.
 fn written(r: &mut Register, failed: &[String]) {
     r.save_errors += failed.len() as u64;
+    r.unsettled &= !failed.is_empty();
     let again = |name: &str| failed.iter().any(|f| f == name);
     // The older of the two is the one that was being written.
     let g = &mut r.general;
@@ -453,5 +601,185 @@ pub fn carry_out(
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub(super) enum Step {
+        Remove,
+        Write,
+    }
+
+    thread_local! {
+        /// What the disk refuses: this step, for files whose name has this in it.
+        static BLOCKED: RefCell<Option<(Step, String)>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn may(s: Step, p: &Path) -> io::Result<()> {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        let no = |b: &Option<(Step, String)>| {
+            b.as_ref().is_some_and(|b| b.0 == s && name.contains(&b.1))
+        };
+        if BLOCKED.with_borrow(no) {
+            return Err(io::Error::other("blocked by the test"));
+        }
+        Ok(())
+    }
+
+    fn block(what: Option<(Step, &str)>) {
+        BLOCKED.set(what.map(|(s, n)| (s, n.to_string())));
+    }
+
+    const A: Mac = Mac([0, 0, 0x5e, 0, 0x53, 5]);
+    const WALL: i64 = 1_796_083_200_000_000;
+
+    struct Disk(tempfile::TempDir);
+
+    impl Disk {
+        /// A folder with one device in it.
+        fn new() -> Disk {
+            block(None);
+            let d = Disk(tempfile::tempdir().unwrap());
+            let b = d.open();
+            let line = serde_json::json!({"ts": WALL as f64 / 1e6, "uids": ["C"], "mac": A,
+                "host_name": "lamp", "assigned_addr": "10.20.0.5", "msg_types": ["ACK"]});
+            let e = tw_ingest::read_line(tw_ingest::Format::ZeekDhcp, &line.to_string()).unwrap();
+            b.see(("dhcp", 1), &e, WALL, Instant::now());
+            work(&b);
+            assert!(d.file());
+            d
+        }
+        fn open(&self) -> Book {
+            let inside = vec!["10.0.0.0/8".parse().unwrap()];
+            Book::open(self.0.path(), Settings::default(), inside, Instant::now()).unwrap()
+        }
+        fn file(&self) -> bool {
+            folder(self.0.path())
+                .join(format!("{}.json", file_of(A)))
+                .exists()
+        }
+    }
+
+    fn work(b: &Book) {
+        let now = Instant::now();
+        b.work(now, WALL, now, true);
+    }
+
+    fn order(b: &Book, order: Order) {
+        b.ask(Request {
+            id: "7".into(),
+            by: "owner".into(),
+            order,
+        });
+        work(b);
+    }
+
+    #[test]
+    fn a_deletion_is_not_done_before_the_file_is_gone() {
+        let d = Disk::new();
+        let b = d.open();
+        block(Some((Step::Remove, &file_of(A))));
+        for _ in 0..2 {
+            order(&b, Order::Delete { mac: A });
+            assert_eq!(b.done(), (vec![], true));
+            assert!(d.file());
+        }
+        // The engine is killed, and the order comes again. The file still
+        // cannot be removed, and then it can.
+        drop(b);
+        let b = d.open();
+        assert!(b.register().get(A).is_some());
+        order(&b, Order::Delete { mac: A });
+        assert_eq!(b.done(), (vec![], true), "answered, and the file is there");
+        drop(b);
+        block(None);
+        let b = d.open();
+        order(&b, Order::Delete { mac: A });
+        let (done, _) = b.done();
+        assert!(done[0].done && !d.file(), "{done:?}");
+        drop(b);
+        assert!(d.open().register().get(A).is_none());
+    }
+
+    #[test]
+    fn a_kill_between_removing_and_noting_hides_no_deletion() {
+        let d = Disk::new();
+        let b = d.open();
+        block(Some((Step::Write, GENERAL)));
+        order(&b, Order::Delete { mac: A });
+        assert_eq!(b.done(), (vec![], true));
+        assert!(!d.file() && b.snapshot().is_none());
+        // Without a kill, it is answered when that can be written too.
+        block(None);
+        work(&b);
+        assert!(b.done().0[0].done && b.snapshot().is_some());
+
+        let d = Disk::new();
+        let b = d.open();
+        block(Some((Step::Write, GENERAL)));
+        order(&b, Order::Delete { mac: A });
+        drop(b);
+        block(None);
+        let b = d.open();
+        assert!(b.register().get(A).is_none());
+        order(&b, Order::Delete { mac: A });
+        // It cannot know that it was the one who did it, and does not say so.
+        assert!(!b.done().0[0].done);
+        let c = b.snapshot().unwrap().changes;
+        assert_eq!((c.len(), c[0].what), (1, What::Missing));
+    }
+
+    #[test]
+    fn a_name_is_not_given_before_it_is_in_the_file() {
+        let name = || Order::Confirm {
+            mac: A,
+            name: Some("Hall".into()),
+        };
+        for file in [file_of(A).as_str(), GENERAL] {
+            let d = Disk::new();
+            let b = d.open();
+            block(Some((Step::Write, file)));
+            order(&b, name());
+            assert_eq!(b.done(), (vec![], true), "{file}");
+            assert!(b.snapshot().is_none());
+            drop(b);
+            let b = d.open();
+            order(&b, name());
+            assert_eq!(b.done(), (vec![], true), "{file}");
+            drop(b);
+            block(None);
+            let b = d.open();
+            order(&b, name());
+            assert!(b.done().0[0].done);
+            drop(b);
+            let b = d.open();
+            let r = b.register();
+            assert_eq!(r.get(A).unwrap().label.as_deref(), Some("Hall"));
+            assert_eq!(r.snapshot().changes.len(), 1, "{file}");
+        }
+    }
+
+    #[test]
+    fn what_others_see_is_on_the_disk() {
+        let d = Disk::new();
+        let b = d.open();
+        let before = b.version();
+        block(Some((Step::Remove, &file_of(A))));
+        order(&b, Order::Delete { mac: A });
+        for _ in 0..3 {
+            assert!(b.snapshot().is_none(), "it would look deleted");
+            work(&b);
+        }
+        block(None);
+        work(&b);
+        let s = b.snapshot().unwrap();
+        assert!(s.devices.is_empty() && !d.file());
+        // Whoever holds a copy can see that it is an old one.
+        assert!(s.version == b.version() && s.version != before);
     }
 }
