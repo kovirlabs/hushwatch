@@ -110,21 +110,16 @@ const LONGEST: usize = 45;
 fn mentions(v: &Value, is: &dyn Fn(IpAddr) -> bool) -> bool {
     let read = |t: &str| t.parse().is_ok_and(|a: IpAddr| is(a.to_canonical()));
     // A colon can be part of the address, or stand before it, behind it, or both.
+    // Some write the port behind a dot.
     let word = |t: &str| {
-        let t = t.trim_end_matches('.');
-        let colons = || t.match_indices(':').map(|(i, _)| i);
-        std::iter::once(0)
-            .chain(colons().map(|i| i + 1))
-            .any(|from| {
-                let rest = &t[from..];
-                let ends = rest.match_indices(':').map(|(i, _)| i);
-                let ends = ends.chain([rest.len()]);
-                // Some write the port behind a dot.
-                let four = rest.match_indices('.').nth(3).map(|(i, _)| i);
-                ends.take_while(|to| *to <= LONGEST)
-                    .chain(four.filter(|to| *to <= LONGEST))
-                    .any(|to| read(&rest[..to]))
-            })
+        let starts = t.match_indices(':').map(|(i, _)| i + 1);
+        std::iter::once(0).chain(starts).any(|from| {
+            // All of it is ASCII. One more byte shows where the longest ends.
+            let near = &t[from..t.len().min(from + LONGEST + 1)];
+            let ends = near.match_indices([':', '.']).map(|(i, _)| i);
+            let whole = (from + near.len() == t.len()).then_some(near.len());
+            ends.chain(whole).any(|to| read(&near[..to]))
+        })
     };
     match v {
         Value::String(t) => t

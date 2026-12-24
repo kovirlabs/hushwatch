@@ -307,6 +307,8 @@ fn a_guests_address_in_any_field_counts_when_no_other_tells() {
         json!({"text": "face:2001:db8:50:0:0:0:0:7:5000"}),
         json!({"text": "from:[2001:db8:50::7]:5000"}),
         json!({"text": "10.50.0.7.5000 > 10.0.0.2.22"}),
+        json!({"text": "2001:db8:50::7.5000 > 2001:db8:1::1.22"}),
+        json!({"text": "2001:db8:50:0:0:0:0:7.5000 > 2001:db8:1::1.22"}),
         json!({"srcip": "-", "src_ip": "10.50.0.7"}),
         json!({"win": {"eventdata": {"ipAddress": "::1", "clientAddress": "10.50.0.7"}}}),
     ] {
@@ -342,6 +344,21 @@ fn a_guests_address_in_the_original_line_counts_when_no_field_tells() {
         Value::Null,
         "sudo: guestname : TTY=pts/0 ; PWD=/ ; 10:50:07"
     ));
+}
+
+/// A sender can write what he likes, and it must not take long to look through.
+#[test]
+fn a_long_line_is_soon_looked_through() {
+    let guests = site(&["10.50.0.0/24"], &[]);
+    let mut s = Store::new(Settings::default(), guests);
+    let begin = Instant::now();
+    for (n, line) in [":", ".", "1:", "1.", ":a."].into_iter().enumerate() {
+        let text = line.repeat(1_000_000 / line.len());
+        let (source, e) = alert(START, "resident", json!({ "text": text }));
+        s.see(("a", n as u64 + 1), source, &e, START, Instant::now());
+    }
+    assert!(begin.elapsed().as_secs() < 30, "{:?}", begin.elapsed());
+    assert!(s.dump().to_string().contains("resident"));
 }
 
 /// However a guest's address is written and wherever it stands.
