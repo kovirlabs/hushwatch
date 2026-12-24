@@ -14,6 +14,8 @@ skipped, and a report made again after a restart could replace a stronger one.
   (`files_not_read`) and named in the log. Setting `catch_up_days`, 31.
 - `keep.rs`: before a detection is written, the index is asked what it has under
   the same id, and the stronger of the two is kept, or both are put together.
+- **Where reading of an input begins is recorded** (added later, see "The first
+  start"), so an engine that ends before its first place counts nothing twice.
 - `catalogue.rs`: only the times in the alerts say which report a message is in.
 - New dependency: `flate2` with `miniz_oxide` (MIT or Apache-2.0; Rust only),
   and with it `adler2` and `simd-adler32` (0BSD, MIT, Apache-2.0).
@@ -105,12 +107,59 @@ Windows | not run: no such target installed here |
   message was named twice. Now a report ends with its hour, and up to 24 wait
   for each source; beyond that the last one goes on.
 
+## The first start
+
+**Before**: what was learned was saved up to `replay_secs` (15 minutes) before
+the first place of an input was recorded. An engine that ended in between, killed
+or not, began again at the start of the file and gave its lines new numbers:
+devices, series and the catalogue counted them again. The same happened to an
+input added later, and after a file had been lost.
+
+**Now** the place where reading begins is noted before the first line of the
+input goes on, and is written to `places.json` at once, by a thread of its own.
+Until it is on the disk, nothing that was learned is saved: no device, series or
+catalogue file. So there is no moment at which a kill leaves counts without the
+place they began at, however slow the disk is, and whether or not the index
+answers. It is an ordinary place at offset 0. All lines after it are read and
+compared again, so no detection is lost, and none waits for this write.
+
+- **Its line number** is the one before the first line, and at least 1, because 0
+  stands for "not known". An input that is new begins with line 2.
+- **In a file of a day** lines have their numbers by their place. There the start
+  has line 0, and the day and offset 0 say what is meant. If somebody remembers a
+  higher number (the clock was put back, or `places.json` deleted), lines are
+  counted from that one, and the start says so.
+- **It is recorded when the file has its first whole line**, or 256 bytes of it,
+  because only then can the file be told from another one. Before that nothing can
+  be learned from it either.
+- **A file that was renamed or compressed** since then is read to its end first.
+  If it is gone, that is now counted (`places_lost`) and logged, and the start in
+  the next file is recorded.
+- **`consume = true`**: nothing is freed for a start.
+- **If it cannot be written**, because the disk is full, say, that is logged and
+  tried again every second. Detections and reports go out as always; the next
+  start reads everything again and counts it once.
+
+**Going back to an older version.** It reads the new `places.json`. An input that
+has a later place by then, so after some 15 minutes, goes on as always. If there
+is only a start, the older version goes on from it with the same numbers in a
+file that grows, and counts nothing twice. In a file of a day it takes the number
+for not known and counts the lines again, as it always did. If it then also ends
+before it has recorded a place, and the new version follows, some new lines of
+that day can pass for counted ones: they are missing in the catalogue and the
+series, and a message that is new in them is not reported as new. To avoid that,
+let the older version run until `places.json` has a place with an `offset` above
+0 for `alerts.json`. Fixed rules, canaries among them, are not touched by this.
+
 ## What it handles badly
 
-- An engine that is killed in the first 15 minutes after its very first start
-  (`replay_secs`) has no recorded place. The next start is a first one again and
-  reads only the current file; if that changed in between, the rest of the one
-  before is not read, **and that is not counted**.
+- The first line of a file being less than 256 bytes and never ended when the file
+  is rotated, or beginning with a zero byte: there is no start to record.
+- A file that is replaced by one with the same number on disk and exactly the same
+  first line passes for the old one.
+- An input without files of a day that is rotated while the engine runs: after a
+  restart the lines of the next file have new numbers, so those counted since the
+  last recorded place are counted twice. None of the inputs in use rotates so.
 - Counts from before and after a restart are not added up: the higher one stays.
 - A report found again on a later day goes to another daily index if its events
   are more than a day old. It is then there twice, and the two are not compared.
