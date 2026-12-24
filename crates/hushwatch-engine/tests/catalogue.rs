@@ -413,7 +413,8 @@ fn a_crash_at_any_moment_neither_loses_nor_repeats_a_report() {
                     }
                     s.restart(1);
                     let from = s.log.len().saturating_sub(back);
-                    for l in s.log[from..].to_vec() {
+                    for i in from..s.log.len() {
+                        let l = s.log[i].clone();
                         s.take(&l);
                     }
                 }
