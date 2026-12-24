@@ -1,7 +1,7 @@
 //! New and rare messages, with a clock that the test moves. All messages are
 //! generated.
 
-use hushwatch_engine::catalogue::{Catalogue, Due, Settings, list};
+use hushwatch_engine::catalogue::{Catalogue, Due, Odd, Settings, list};
 use hushwatch_engine::index;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -82,10 +82,10 @@ impl Sim {
         self.secs += secs;
         self.c.tick(self.now(), self.now());
     }
-    fn take(&mut self, l: &Line) {
+    fn take(&mut self, l: &Line) -> Option<Odd> {
         let f = alert::read(&l.alert).unwrap();
         let (wall, now) = (self.wall(), self.now());
-        self.c.add(("in", l.number), &f, &l.alert, l.ts, wall, now);
+        self.c.add(("in", l.number), &f, &l.alert, l.ts, wall, now)
     }
     fn at(&mut self, agent: &str, location: &str, message: &str, ts: Option<i64>) {
         let alert = json!({"agent": {"id": agent}, "location": location, "full_log": message});
@@ -584,4 +584,21 @@ fn a_damaged_file_is_put_aside_and_said() {
     assert_eq!(s.state(B)["state"], "watching");
     s.say("192.0.2.1", "all is well");
     assert_eq!(s.state(A)["state"], "learning");
+}
+
+#[test]
+fn a_line_read_again_after_a_restart_is_still_new() {
+    let mut s = Sim::learned(small(), &["192.0.2.1"]);
+    s.say("192.0.2.1", "a new thing");
+    s.say("192.0.2.1", "a new thing");
+    s.store();
+    let last = s.log.split_off(s.log.len() - 3);
+    let told = |s: &mut Sim| last.iter().map(|l| s.take(l)).collect::<Vec<_>>();
+    for _ in 0..2 {
+        s.restart(1);
+        // The rules have forgotten it, so they are told; nothing is counted.
+        assert_eq!(told(&mut s), [None, Some(Odd::New), None]);
+        s.store();
+        assert_eq!(s.found(), [("new_message", A, 1)]);
+    }
 }
