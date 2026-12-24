@@ -661,6 +661,7 @@ dependencies = [
  "tw-event",
  "tw-ingest",
  "tw-rules",
+ "tw-signal",
  "tw-template",
  "tw-testgen",
  "ureq",
@@ -2003,6 +2004,21 @@ dependencies = [
  "tw-key",
  "tw-testgen",
  "tw-window",
+]
+
+[[package]]
+name = "tw-signal"
+version = "0.1.0"
+dependencies = [
+ "ipnet",
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tw-device",
+ "tw-event",
+ "tw-ingest",
+ "tw-testgen",
 ]
 
 [[package]]

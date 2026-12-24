@@ -21,5 +21,6 @@ pub mod keep;
 pub mod page;
 pub mod platform;
 pub mod run;
+pub mod series;
 pub mod tail;
 pub mod watch;

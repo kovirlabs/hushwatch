@@ -350,7 +350,7 @@ function drawChange(d) {
   const kept = page.alerts_kept_days ? `for ${count(page.alerts_kept_days, 'day', 'days')}` : 'until the disk space set for it is used up';
   const sure = el('div', { class: 'sure', hidden: true, role: 'group', 'aria-label': 'Delete this device' },
     el('p', {}, 'Everything in the record about this device goes: its names, addresses and destinations, and its place among the destinations of others. If it is still on the network, it comes back as a new one.'),
-    el('p', {}, `Not deleted: alerts and detections that name it, which are kept ${kept}, and the logs of the manager and the sensor. That a device was deleted stays noted, with your name and without its address.`),
+    el('p', {}, `Not deleted: alerts and detections that name it, which are kept ${kept}, the logs of the manager and the sensor, and, if the engine is set to count behaviour over time, the counts for its addresses. That a device was deleted stays noted, with your name and without its address.`),
     el('button', { type: 'button', id: 'delete', class: 'danger', click: () => run('delete', {}, () => { location.hash = ''; tell('The device was deleted.'); }) }, 'Delete it'), ' ',
     el('button', { type: 'button', id: 'keep', click: () => { sure.hidden = true; ask1.focus(); } }, 'Keep it'));
   const ask1 = el('button', { type: 'button', id: 'ask', click: () => { sure.hidden = false; $('keep').focus(); } }, 'Delete\u2026');

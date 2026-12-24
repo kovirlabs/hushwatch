@@ -47,6 +47,15 @@ pub fn capture(format: Format, line: &str) -> Option<Capture> {
     }
 }
 
+/// When a line for which [`capture`] gives something was written.
+pub fn capture_time(line: &str) -> Option<i64> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    match v.get("ts") {
+        Some(t) => tw_event::parse_zeek_ts(t),
+        None => tw_event::parse_timestamp(v.get("timestamp")?.as_str()?),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,6 +87,8 @@ mod tests {
             ),
         ] {
             assert_eq!(capture(f, line), Some(want));
+            let at = capture_time(line);
+            assert!(at == Some(1_000_000) || at == Some(1_796_119_205_000_000));
             assert!(
                 read_line(f, line)
                     .unwrap_err()

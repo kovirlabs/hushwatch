@@ -4,6 +4,7 @@ use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::page;
+use crate::series::{self, Said};
 use crate::tail::{MAX_LINE, Place, Tail, free};
 use crate::watch::{Captures, Heard, News, State, Watch};
 use serde_json::{Value, json};
@@ -41,6 +42,8 @@ struct Parsed {
     input: usize,
     event: Option<Box<Event>>,
     message: Option<Box<Message>>,
+    /// A capture tool speaks of itself.
+    said: Option<Said>,
     place: Place,
 }
 
@@ -163,6 +166,7 @@ struct Shared {
     sources: Mutex<Value>,
     catalogue: Option<Mutex<Catalogue>>,
     devices: Option<Book>,
+    series: Option<tw_signal::Book>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -229,10 +233,12 @@ impl Engine {
         let (set, inside) = (&cfg.devices, &cfg.rules.internal);
         let open = || Book::open(&cfg.state, set.clone(), inside.clone(), Instant::now());
         let devices = set.enabled.then(open).transpose()?;
+        let series = series::open(&cfg)?;
         let shared = Arc::new(Shared {
             names: cfg.inputs.iter().map(name).collect(),
             catalogue: catalogue.map(Mutex::new),
             devices,
+            series,
             ..Shared::default()
         });
 
@@ -243,11 +249,12 @@ impl Engine {
             let learned = shared.catalogue.as_ref();
             let learned = learned.map_or(0, |c| lock(c).last_line(&name));
             let recorded = shared.devices.as_ref().map_or(0, |d| d.last_line(&name));
+            let counted = shared.series.as_ref().map_or(0, |b| b.last_line(&name));
             // Only Wazuh has a file for each day. The others are one that grows.
             let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
             let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
                 .max_line(i.max_line_bytes.unwrap_or(MAX_LINE))
-                .number_after(learned.max(recorded));
+                .number_after(learned.max(recorded).max(counted));
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
                 eprintln!(
@@ -258,6 +265,7 @@ impl Engine {
             inputs.push((name, format, t, news));
         }
         let formats: Vec<Format> = inputs.iter().map(|i| i.1).collect();
+        let sources: Vec<String> = cfg.inputs.iter().map(|i| i.source_name()).collect();
 
         let mut cores = Vec::new();
         if cfg.pin {
@@ -346,6 +354,7 @@ impl Engine {
                     let r = read_bytes(formats[l.input], &l.text);
                     let message = (formats[l.input] == Format::WazuhAlerts)
                         .then(|| Box::new(Message::new(r.as_ref(), &l.text)));
+                    let mut said = None;
                     let event = match r {
                         Ok(e) => {
                             c.events_out += 1;
@@ -360,6 +369,7 @@ impl Engine {
                                 .and_then(|t| capture(formats[l.input], t))
                             {
                                 lock(&s.captures).add(l.input, now_micros(), x);
+                                said = text.and_then(|t| Said::new(x, t));
                             }
                             None
                         }
@@ -368,6 +378,7 @@ impl Engine {
                         input: l.input,
                         event,
                         message,
+                        said,
                         place: l.place,
                     });
                 });
@@ -405,6 +416,15 @@ impl Engine {
                     });
                     if let (Some(d), Some(e)) = (&s.devices, &p.event) {
                         d.see((&s.names[p.input], p.place.line), e, now, began);
+                    }
+                    if let Some(b) = &s.series {
+                        let line = (&s.names[p.input][..], p.place.line);
+                        let source = &sources[p.input];
+                        if let Some(e) = &p.event {
+                            b.see(line, source, e, now, began);
+                        } else if let Some(x) = &p.said {
+                            b.said(line, source, (x.at, x.packets), now, began);
+                        }
                     }
                     if let Some(e) = &p.event {
                         out_tx.send_all(
@@ -520,6 +540,7 @@ impl Shared {
             "heard": *lock(&self.sources),
             "messages": self.catalogue.as_ref().map(|c| lock(c).status()),
             "devices": self.devices.as_ref().map(Book::status),
+            "series": self.series.as_ref().map(tw_signal::Book::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
             "detections_stored": self.stored.load(Relaxed),
@@ -599,6 +620,9 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
         if let Some(d) = &s.devices {
             d.work(round, now_micros(), Instant::now(), ended);
         }
+        if let Some(b) = &s.series {
+            b.work(Instant::now(), ended);
+        }
         let reported = !reports.is_empty();
         for d in &reports {
             eprintln!("hushwatch-engine: {}", d.summary);
@@ -665,12 +689,13 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             let input = &cfg.inputs[*i];
             let name = input.path.display().to_string();
             // What is read before this place will not be read again, so it has to
-            // be in the files of the catalogue and the devices.
+            // be in the files of the catalogue, the devices and the series.
             let learned = |c: &Mutex<Catalogue>| lock(c).saved_up_to(*t);
             if now - *t >= old
                 && saved.get(&name) != Some(p)
                 && s.catalogue.as_ref().is_none_or(learned)
                 && s.devices.as_ref().is_none_or(|d| d.saved_up_to(*t))
+                && s.series.as_ref().is_none_or(|b| b.saved_up_to(*t))
             {
                 saved.insert(name, *p);
                 changed = true;

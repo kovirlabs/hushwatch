@@ -110,6 +110,9 @@ pub struct Config {
     /// Which devices are on the network; see [`tw_device::Settings`].
     #[serde(default)]
     pub devices: tw_device::Settings,
+    /// Behaviour over time; see [`tw_signal::Settings`].
+    #[serde(default)]
+    pub series: tw_signal::Settings,
 }
 
 fn replay() -> u64 {
@@ -133,6 +136,7 @@ impl Config {
             .check()
             .map_err(|e| format!("[templates] {e}"))?;
         c.devices.check().map_err(|e| format!("[devices] {e}"))?;
+        c.series.check().map_err(|e| format!("[series] {e}"))?;
         for i in &c.inputs {
             if Format::from_name(&i.format).is_none() {
                 return Err(format!("unknown input format {:?}", i.format));

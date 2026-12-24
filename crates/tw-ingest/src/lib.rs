@@ -32,7 +32,7 @@ mod util;
 mod wazuh;
 mod zeek;
 
-pub use capture::{Capture, capture};
+pub use capture::{Capture, capture, capture_time};
 
 use serde::Serialize;
 use serde_json::Value;
