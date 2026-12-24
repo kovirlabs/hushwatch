@@ -1,5 +1,6 @@
 """Kills a throwaway hushwatch-index in the middle of writes, over and over, and
-fails if a document it acknowledged is missing or stored twice afterwards.
+fails if an alert it acknowledged is missing, stored twice or without its
+template number afterwards.
 
 usage: python3 lab/index/kill.py [ROUNDS]     (needs Docker and hushwatch/index:local)
 INDEX_IMAGE names another image.
@@ -8,6 +9,7 @@ HW_CPUSET limits the processors, as in deploy/env.example.
 import base64, http.client, json, os, random, secrets, subprocess, sys, tempfile, threading, time
 
 NAME, PORT = "hushwatch-kill-check", 19331
+WORDS = ["accepted", "failed", "closed", "opened", "reset"]
 PASSWORD = secrets.token_hex(16)
 HEAD = {"authorization": "Basic " + base64.b64encode(f"admin:{PASSWORD}".encode()).decode(), "content-type": "application/json"}
 
@@ -39,7 +41,7 @@ def writer(w, acked, lock, stop, count):
         with lock:
             count[0] += 1
             ids = [f"{w}-{count[0]}-{i}" for i in range(20)]
-        lines = [json.dumps({"index": {"_index": f"k-{i % 3}", "_id": x}}) + "\n" + json.dumps({"v": x, "t": "word " * 20}) + "\n" for i, x in enumerate(ids)]
+        lines = [json.dumps({"index": {"_index": f"wazuh-alerts-k-{i % 3}", "_id": x}}) + "\n" + json.dumps({"v": x, "full_log": f"{WORDS[i % 5]} " * 20}) + "\n" for i, x in enumerate(ids)]
         try:
             s, v = ask("POST", "/_bulk", "".join(lines))
         except (OSError, http.client.HTTPException, ValueError):
@@ -73,15 +75,20 @@ def main(rounds, folder):
         [x.join() for x in t]
         docker("start", NAME)
         wait()
-        ask("POST", "/k-*/_refresh")
+        ask("POST", "/wazuh-alerts-k-*/_refresh")
         found = []
-        _, v = ask("POST", "/k-*/_search?scroll=1m", '{"size": 5000, "_source": false}')
+        _, v = ask("POST", "/wazuh-alerts-k-*/_search?scroll=1m", '{"size": 5000, "_source": false}')
         while v["hits"]["hits"]:
             found += [h["_id"] for h in v["hits"]["hits"]]
             _, v = ask("POST", "/_search/scroll", json.dumps({"scroll_id": v["_scroll_id"]}))
         missing, twice = len(acked - set(found)), len(found) - len(set(found))
-        bad += missing + twice
-        print(f"round {n + 1}: acknowledged {len(acked)}, found {len(found)}, missing {missing}, twice {twice}", flush=True)
+        # Every alert must have its template number, and only these.
+        _, v = ask("POST", "/wazuh-alerts-k-*/_search", json.dumps({"size": 0, "aggs": {
+            "t": {"terms": {"field": "@hushwatch:template"}}, "none": {"missing": {"field": "@hushwatch:template"}}}}))
+        counts = [b["doc_count"] for b in v["aggregations"]["t"]["buckets"]]
+        wrong = v["aggregations"]["none"]["doc_count"] + (len(counts) != len(WORDS)) + (sum(counts) != len(found))
+        bad += missing + twice + wrong
+        print(f"round {n + 1}: acknowledged {len(acked)}, found {len(found)}, missing {missing}, twice {twice}, wrong templates {wrong}", flush=True)
     return bad
 
 
