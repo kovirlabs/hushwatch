@@ -656,7 +656,13 @@ mod tests {
         let first = Puller::new(d.path(), &logs, 1).unwrap();
         assert!(Puller::new(d.path(), &logs, 1).is_err());
         drop(first);
-        assert!(Puller::new(d.path(), &logs, 1).is_ok());
+        // Another test that starts a program just now can hold the lock too, in
+        // the moment before that program runs.
+        let again = || Puller::new(d.path(), &logs, 1).is_ok();
+        assert!((0..100).any(|_| again() || {
+            sleep(Duration::from_millis(20));
+            false
+        }));
         assert!(Puller::new(d.path(), &["zeek/../x".into()], 1).is_err());
     }
 
