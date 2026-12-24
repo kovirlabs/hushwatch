@@ -961,3 +961,67 @@ fn it_can_be_asked_which_source_ran_out() {
     );
     s.stop();
 }
+
+/// Two weeks of reports are counted with the query in `deploy/`. The documents
+/// are as the engine stores them, and dated relative to now because the query is.
+#[test]
+fn reports_can_be_counted_by_rule_source_and_day() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    let word = json!({"type": "keyword"});
+    let fields = json!({"@timestamp": {"type": "date"}, "rule": word, "entity": word, "observed": {"type": "long"}});
+    s.ok(
+        "PUT",
+        "/_index_template/hushwatch-detections",
+        json!({"index_patterns": ["hushwatch-detections-*"], "template": {"mappings": {"properties": fields}}}),
+    );
+    let mut b = String::new();
+    for (days, rule, entity, observed) in [
+        (0, "new_message", "log:000:192.0.2.1", 3),
+        (1, "new_message", "log:000:192.0.2.1", 1),
+        (1, "new_message", "log:001:/var/log/a", 1),
+        (2, "rare_message", "log:001:/var/log/a", 2),
+        (3, "canary", "client:x", 9),
+        (20, "new_message", "log:001:/var/log/a", 50),
+    ] {
+        let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
+        let day = at.strftime("%Y.%m.%d");
+        let index = json!({"index": {"_index": format!("hushwatch-detections-{day}")}});
+        let doc = json!({"@timestamp": at.to_string(), "rule": rule, "entity": entity, "observed": observed});
+        b += &format!("{index}\n{doc}\n");
+    }
+    let (code, v) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
+    assert_eq!((code, &v["errors"]), (200, &json!(false)), "{v}");
+    let q = include_str!("../../../deploy/count-reports.json");
+    let path = "/hushwatch-detections-*/_search";
+    let (code, v) = s.send(READER, "POST", path, q, None);
+    assert_eq!(code, 200, "{v}");
+    let list = |v: &Value| v["buckets"].as_array().unwrap().clone();
+    let sum = |b: &Value| {
+        let n = b["messages"]["value"].as_f64().unwrap();
+        (
+            b["key"].as_str().unwrap().to_string(),
+            b["doc_count"].as_u64().unwrap(),
+            n,
+        )
+    };
+    let rules = list(&v["aggregations"]["rule"]);
+    let got: Vec<_> = rules.iter().map(sum).collect();
+    assert_eq!(
+        got,
+        [
+            ("new_message".into(), 3, 5.0),
+            ("rare_message".into(), 1, 2.0)
+        ]
+    );
+    assert_eq!(list(&rules[0]["day"]).len(), 2);
+    let sources: Vec<_> = list(&rules[0]["source"]).iter().map(sum).collect();
+    assert_eq!(
+        sources,
+        [
+            ("log:000:192.0.2.1".into(), 2, 4.0),
+            ("log:001:/var/log/a".into(), 1, 1.0)
+        ]
+    );
+    s.stop();
+}
