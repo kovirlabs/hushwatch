@@ -89,6 +89,25 @@ pub struct Dhcp {
     pub messages: Vec<String>,
 }
 
+/// The device an event is about, in the words of what reported it, for events
+/// without a flow. Never the reporter itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+pub struct Client {
+    pub mac: Option<Mac>,
+    pub addr: Option<std::net::IpAddr>,
+    /// What the device calls itself. It can choose any name.
+    pub host_name: Option<String>,
+    /// Its name with the reporter. Often only a copy of `host_name`.
+    pub alias: Option<String>,
+}
+
+impl Client {
+    /// `None` when nothing is known.
+    pub fn known(self) -> Option<Client> {
+        (self != Client::default()).then_some(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

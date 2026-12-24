@@ -177,6 +177,43 @@ fn source_of(e: &Event) -> Option<IpAddr> {
         .map(folded)
 }
 
+/// Who did what an event tells of, and in brackets what else helps to find the
+/// device. Names are chosen by the device: they are shown shortened and
+/// escaped, and only say who it is when nothing else does.
+fn culprit(e: &Event) -> (Option<String>, String) {
+    let c = e.client.clone().unwrap_or_default();
+    let addr = source_of(e).or(c.addr);
+    let name = [&c.host_name, &c.alias].into_iter().flatten().next();
+    let id = match (addr, c.mac, name) {
+        (Some(a), ..) => EntityId::address(a).to_string(),
+        (None, Some(m), _) => EntityId::Mac(m).to_string(),
+        (None, None, Some(n)) => {
+            let n = format!("{:?}", short(&n.to_lowercase()));
+            let id = EntityId::Claimed(n.trim_matches('"').to_string());
+            return (Some(id.to_string()), String::new());
+        }
+        (None, None, None) => return (None, String::new()),
+    };
+    let shown = |n: &String| {
+        let more = if n.chars().count() > 40 { "..." } else { "" };
+        format!("{:?}{more}", n.chars().take(40).collect::<String>())
+    };
+    let mac = c.mac.filter(|_| addr.is_some());
+    let alias = c.alias.as_ref().filter(|a| c.host_name.as_ref() != Some(a));
+    let about: Vec<String> = [
+        mac.map(|m| EntityId::Mac(m).to_string()),
+        (c.host_name.as_ref()).map(|n| format!("calls itself {}", shown(n))),
+        alias.map(|n| format!("in UniFi {}", shown(n))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if about.is_empty() {
+        return (Some(id), String::new());
+    }
+    (Some(id), format!(" ({})", about.join(", ")))
+}
+
 /// First port of the range clients take their own port from. Linux starts
 /// at 32768; Windows and macOS at 49152.
 const EPHEMERAL: u16 = 32768;
@@ -599,15 +636,26 @@ impl Rules {
             hit.then(|| format!("canary rule {id}"))
         };
         let what = what.or_else(account).or_else(domain).or_else(rule)?;
-        let who = match source_of(e) {
-            Some(a) => EntityId::address(a).to_string(),
-            None => EntityId::host(&short(e.host.as_deref().unwrap_or("unknown")))?.to_string(),
+        let (who, about) = culprit(e);
+        let (entity, summary) = match who {
+            Some(who) => {
+                let s = format!("{who}{about} touched {what}");
+                (who, s)
+            }
+            None => {
+                let host = short(e.host.as_deref().unwrap_or("unknown"));
+                let host = EntityId::host(&host).map_or("host:unknown".into(), |h| h.to_string());
+                let s = format!(
+                    "{what} was touched, reported by {host}; the event does not say by whom"
+                );
+                (host, s)
+            }
         };
         Some(Found {
             rule: "canary",
             confidence: Confidence::High,
-            summary: format!("{who} touched {what}"),
-            entity: who,
+            summary,
+            entity,
             counted: "canary touches",
             threshold: 1,
             window_secs: 0,

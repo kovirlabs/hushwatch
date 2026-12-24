@@ -14,7 +14,7 @@ use std::net::IpAddr;
 
 mod link;
 mod time;
-pub use link::{Dhcp, Link, Mac};
+pub use link::{Client, Dhcp, Link, Mac};
 pub use time::{parse_timestamp, parse_zeek_ts};
 
 /// IANA protocol numbers used by the readers.
@@ -179,6 +179,8 @@ pub struct Event {
     pub flow: Option<Flow>,
     /// Hardware addresses and VLAN of `flow`, where the source has them.
     pub link: Option<Link>,
+    /// The device it is about, where the source names one apart from `flow`.
+    pub client: Option<Client>,
     /// Set for a DHCP exchange.
     pub dhcp: Option<Dhcp>,
     /// Community ID exactly as the source wrote it, if it wrote one.
@@ -218,6 +220,7 @@ impl Event {
             end_micros: None,
             flow: None,
             link: None,
+            client: None,
             dhcp: None,
             reported_community_id: None,
             source_id: None,

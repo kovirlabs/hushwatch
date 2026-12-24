@@ -9,7 +9,25 @@
 use crate::Reject;
 use crate::util::{flow, id_string, opt_addr, path, port, s};
 use serde_json::Value;
-use tw_event::{Event, Source, parse_timestamp, proto};
+use tw_event::{Client, Event, Mac, Source, parse_timestamp, proto};
+
+/// The client that a UniFi event is about. `unifi_device_*` is the gateway or
+/// access point that reports it, never the client. What cannot be read is left
+/// out: the event still counts.
+fn client(v: &Value) -> Option<Client> {
+    let get = |k: &str| {
+        let t = s(v.get("data")?.get(k))?.trim();
+        (!t.is_empty()).then_some(t)
+    };
+    let mac = get("unifi_client_mac").and_then(|t| t.parse::<Mac>().ok());
+    Client {
+        mac: mac.filter(|m| !m.is_group() && m.0 != [0; 6]),
+        addr: get("unifi_client_ip").and_then(|t| t.parse().ok()),
+        host_name: get("unifi_client_hostname").map(str::to_string),
+        alias: get("unifi_client_alias").map(str::to_string),
+    }
+    .known()
+}
 
 pub fn read(v: Value) -> Result<Event, Reject> {
     let rule = v.get("rule").ok_or(Reject::MissingField("rule"))?;
@@ -56,12 +74,14 @@ pub fn read(v: Value) -> Result<Event, Reject> {
         .and_then(|ed| s(ed.get("destinationHostname")))
         .map(str::to_string);
     let id = id_string(v.get("id"));
+    let client = client(&v);
 
     let mut e = Event::new(Source::Wazuh, "alert", v);
     e.ts_micros = Some(ts);
     e.flow = flow;
     e.source_id = id;
     e.host = host;
+    e.client = client;
     e.account = account;
     e.push_domain(dest_name.as_deref());
     e.summary = summary;
@@ -87,6 +107,28 @@ mod tests {
         let e = read_line(Format::WazuhAlerts, line).unwrap();
         assert!(e.flow.is_none());
         assert_eq!(e.host.as_deref(), Some("ws"));
+    }
+
+    #[test]
+    fn a_unifi_event_names_its_client_and_not_the_gateway() {
+        let read = |data: &str| {
+            let line = format!(
+                r#"{{"timestamp":"2026-12-01T10:00:00.000+0000","rule":{{"id":"100102"}},"data":{{{data}}}}}"#
+            );
+            read_line(Format::WazuhAlerts, &line).unwrap()
+        };
+        let gateway = r#""unifi_device_ip":"192.0.2.1","unifi_device_mac":"02:00:5e:00:00:01","unifi_device_name":"gw""#;
+        assert_eq!(read(gateway).client, None);
+        let c = read(&format!(
+            r#"{gateway},"unifi_client_mac":"02:00:5e:00:00:10","unifi_client_ip":"192.0.2.50","unifi_client_hostname":"tablet-1""#
+        ));
+        let c = c.client.unwrap();
+        assert_eq!(c.mac.unwrap().to_string(), "02:00:5e:00:00:10");
+        assert_eq!(c.addr.unwrap().to_string(), "192.0.2.50");
+        assert_eq!((c.host_name.as_deref(), c.alias), (Some("tablet-1"), None));
+        // Unreadable values do not cost the event.
+        let odd = r#""unifi_client_mac":"ff:ff:ff:ff:ff:ff","unifi_client_ip":"none","unifi_client_alias":"""#;
+        assert_eq!(read(odd).client, None);
     }
 
     #[test]

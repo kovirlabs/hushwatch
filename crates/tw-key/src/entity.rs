@@ -6,13 +6,18 @@
 use serde::Serialize;
 use std::fmt;
 use std::net::IpAddr;
-use tw_event::{Event, FingerprintKind};
+use tw_event::{Event, FingerprintKind, Mac};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(tag = "type", content = "id", rename_all = "snake_case")]
 pub enum EntityId {
     /// A host by name (Wazuh agent name, sensor node), lower case.
     Host(String),
+    /// A device by its hardware address.
+    Mac(Mac),
+    /// A device by the name it gives itself, lower case. Any device can take
+    /// any name, so this is only for when nothing else is known.
+    Claimed(String),
     /// An account as written by the source, lower case (`domain\user` and
     /// `user@domain` are kept as written; no guessing which forms are the
     /// same account).
@@ -35,6 +40,8 @@ impl fmt::Display for EntityId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EntityId::Host(h) => write!(f, "host:{h}"),
+            EntityId::Mac(m) => write!(f, "mac:{m}"),
+            EntityId::Claimed(n) => write!(f, "claimed:{n}"),
             EntityId::Account(a) => write!(f, "account:{a}"),
             EntityId::Address(a) => write!(f, "addr:{a}"),
             EntityId::Domain(d) => write!(f, "domain:{d}"),
@@ -105,6 +112,10 @@ pub fn entities(e: &Event) -> Vec<EntityId> {
     if let Some(f) = &e.flow {
         out.push(EntityId::address(f.src_ip));
         out.push(EntityId::address(f.dst_ip));
+    }
+    if let Some(c) = &e.client {
+        out.extend(c.addr.map(EntityId::address));
+        out.extend(c.mac.map(EntityId::Mac));
     }
     out.extend(e.host.as_deref().and_then(EntityId::host));
     out.extend(e.account.as_deref().and_then(EntityId::account));
