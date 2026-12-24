@@ -102,7 +102,7 @@ crates/
                 identity logs, OpenCanary/canary tokens
   tw-key/       Community ID, JA4 fields, entity IDs (join keys)
   tw-window/    sliding-window counters, per-entity baselines        (D3)
-  tw-device/    the record of which devices are on the network      (R2)
+  tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax; Sigma (D3+)
   tw-graph/     embedded entity graph, first-seen edges               (D5)
   tw-signal/    CUSUM, spectrogram, Lomb-Scargle, fusion via bytelanes (S1-S5)
@@ -289,6 +289,15 @@ cargo test -p tw-device                               # generated network, flood
 cargo test -p hushwatch-engine --test delivery the_record   # the real program, killed
 cargo run --release -p tw-device --example limits -- MACHINE   # memory and files when all is full
 hushwatch-engine devices CONFIG [TEXT]                # the list; also confirm and delete
+```
+
+R3 (the page about devices):
+
+```
+cargo test -p tw-device --lib --test page             # what the page gets; an order is only done once it is on the disk
+cargo test -p hushwatch-index-server --test devices   # who may see and change; other sites; nothing in a file
+cargo test -p hushwatch-engine --test page            # engine and index together
+UI_BROWSER=firefox lab/index/devices.sh               # in a real browser, with hostile names; also chromium, webkit
 ```
 
 D7a (signature hits as evidence):
