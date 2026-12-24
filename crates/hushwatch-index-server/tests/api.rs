@@ -1089,6 +1089,56 @@ fn reports_can_be_counted_by_rule_source_and_day() {
     s.stop();
 }
 
+#[test]
+fn reports_about_devices_can_be_counted_by_rule_day_and_device() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    let word = json!({"type": "keyword"});
+    let fields = json!({"@timestamp": {"type": "date"}, "rule": word, "entity": word, "confidence": word, "observed": {"type": "long"}});
+    s.ok(
+        "PUT",
+        "/_index_template/hushwatch-detections",
+        json!({"index_patterns": ["hushwatch-detections-*"], "template": {"mappings": {"properties": fields}}}),
+    );
+    let (one, two) = ("mac:00:00:5e:00:53:01", "mac:00:00:5e:00:53:02");
+    let mut b = String::new();
+    for (days, rule, entity, observed) in [
+        (0, "new_contact", one, 3),
+        (1, "new_contact", one, 1),
+        (1, "new_contact", two, 1),
+        (2, "new_device", "devices:made-up", 4),
+        (3, "canary", "client:x", 9),
+        (20, "new_contact", two, 50),
+    ] {
+        let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
+        let day = at.strftime("%Y.%m.%d");
+        let index = json!({"index": {"_index": format!("hushwatch-detections-{day}")}});
+        let doc = json!({"@timestamp": at.to_string(), "rule": rule, "entity": entity, "confidence": "low", "observed": observed});
+        b += &format!("{index}\n{doc}\n");
+    }
+    let (code, v) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
+    assert_eq!((code, &v["errors"]), (200, &json!(false)), "{v}");
+    let q = include_str!("../../../deploy/count-devices.json");
+    let path = "/hushwatch-detections-*/_search";
+    let (code, v) = s.send(READER, "POST", path, q, None);
+    assert_eq!(code, 200, "{v}");
+    let list = |v: &Value| -> Vec<(String, u64)> {
+        let b = v["buckets"].as_array().unwrap().iter();
+        let key = |b: &Value| b["key"].as_str().unwrap_or("").to_string();
+        b.map(|b| (key(b), b["doc_count"].as_u64().unwrap()))
+            .collect()
+    };
+    let rules = &v["aggregations"]["rule"];
+    let pair = |k: &str, n| (k.to_string(), n);
+    assert_eq!(list(rules), [pair("new_contact", 3), pair("new_device", 1)]);
+    let first = &rules["buckets"][0];
+    assert_eq!(first["things"]["value"].as_f64(), Some(5.0));
+    assert_eq!(list(&first["device"]), [pair(one, 2), pair(two, 1)]);
+    assert_eq!(list(&first["day"]).len(), 2);
+    assert_eq!(list(&first["confidence"]), [pair("low", 3)]);
+    s.stop();
+}
+
 /// The engine looks up what is stored before it writes a detection again, so
 /// that a weaker one does not replace it.
 #[test]

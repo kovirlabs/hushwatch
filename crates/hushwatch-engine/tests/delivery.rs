@@ -606,6 +606,17 @@ fn the_record_of_devices_survives_being_killed() {
     assert!(ask(&["devices", "confirm", "00:00:5e:00:53:04"]).0);
     let (_, text) = ask(&["devices"]);
     assert!(!text.contains(key) && !text.contains("Printer"), "{text}");
+    let other = "00:00:5e:00:53:04";
+    for (args, n) in [
+        (&["devices", "single", other][..], 1),
+        (&["devices", "single", other, "no"], 0),
+    ] {
+        assert!(ask(args).0);
+        assert_eq!(
+            ask(&["devices"]).1.matches("has a single purpose").count(),
+            n
+        );
+    }
     assert_eq!(text.matches("calls itself").count(), 7, "{text}");
     drop(e);
 }
