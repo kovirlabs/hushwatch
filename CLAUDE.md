@@ -272,6 +272,14 @@ deploy/start.sh                 # the prototype; see deploy/README.md
 deploy/demo.sh                  # generated attacks through the running engine
 ```
 
+T3 (new and rare messages):
+
+```
+cargo test -p hushwatch-engine                        # catalogue: simulated weeks; delivery: the real program, killed
+cargo run --release -p hushwatch-engine --example rare -- MACHINE   # settings for rare messages, on generated sources
+hushwatch-engine templates CONFIG [TEXT]              # what was learned
+```
+
 (Add milestone-specific commands here as they appear.)
 
 ## Machines

@@ -107,6 +107,15 @@ format = "zeek-conn"
 silent_secs = 0
 consume = true
 
+# Messages a source has never sent before, or hardly lately. The defaults; all
+# settings are in crates/hushwatch-engine/src/catalogue.rs.
+# [templates]
+# enabled = true
+# learning_days = 14   # nothing is reported of a source before that
+# sources = 64         # sources with room of their own
+# per_source = 500     # different messages kept for each
+# rare_bits = 10.0     # higher: fewer reports of rare messages
+
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
 wazuh_rules = ["100102"]

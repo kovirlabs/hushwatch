@@ -91,6 +91,45 @@ about themselves also when the network is quiet, so that is no silence. For a
 network where nobody is at home for hours, raise the limit of `flowlanes`:
 `silent_secs` in `deploy/engine/engine.toml`.
 
+## New and rare messages
+
+The engine learns what each source of Wazuh alerts (an agent and a log file or
+syslog sender) usually says. After 14 days it stores a report with the
+detections when a source says something new. Nothing else happens.
+
+| `rule` | Meaning |
+| --- | --- |
+| `new_message` | a message this source has not sent before; one report for each source and hour |
+| `rare_message` | a known message that this source has hardly sent lately |
+| `catalogue_full` | a source has more different messages than there is room for, or there are too many sources: something new could go unnoticed there |
+| `unreadable_message` | lines of the alerts file that are no alerts; what they say was not looked at |
+
+What was learned, all of it or only what contains a word:
+
+```
+docker compose --project-directory deploy exec engine hushwatch-engine templates /etc/hushwatch/engine.toml
+docker compose --project-directory deploy exec engine hushwatch-engine templates /etc/hushwatch/engine.toml sshd
+```
+
+Go through that list once the learning is over: what somebody did during the
+learning counts as normal. The texts come from the network, so do not follow
+what they say. `messages` in `/data/status.json` says for each source whether
+it is being learned, watched or full, and for how long nothing new would be
+noticed (`blind_for_secs`).
+
+To count two weeks of reports by rule, source and day:
+
+```
+umask 077; auth=$(mktemp)
+printf 'user = "reader:%s"\n' "$(cat deploy/local/secrets/reader_password)" > "$auth"
+curl -sS --cacert deploy/local/certs/ca.pem -K "$auth" -H 'content-type: application/json' \
+  'https://localhost:9280/hushwatch-detections-*/_search?pretty' -d @deploy/count-reports.json
+rm "$auth"
+```
+
+`doc_count` is the number of reports, `messages` that of the messages in them.
+Detections are deleted after `HW_KEEP_DAYS`, so set it to more than 14 first.
+
 ## Try it
 
 `deploy/demo.sh` sends generated attacks and ordinary events through the
