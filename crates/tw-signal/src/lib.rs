@@ -25,6 +25,10 @@
 //! time. A stretch without any line of a source that is longer than the source
 //! is ever silent is unknown.
 //!
+//! **Guests** are not followed. Who is one is decided where the record of devices
+//! decides it ([`tw_device::Guests`]). If guests are named later, what was
+//! written about them goes at the next start.
+//!
 //! **Hours of the week** are those of a time zone in the settings, so a habit
 //! stays in its place when the clocks change. What is stored is in UTC.
 
@@ -34,6 +38,7 @@ mod baseline;
 mod book;
 mod day;
 mod facts;
+mod follow;
 mod key;
 mod list;
 mod store;
@@ -46,6 +51,7 @@ pub use store::{Series, Store};
 
 use ipnet::IpNet;
 use serde::Deserialize;
+use tw_device::Guests;
 use tw_event::Source;
 
 pub(crate) const SECOND: i64 = 1_000_000;
@@ -58,6 +64,8 @@ pub(crate) const DAY: i64 = 24 * HOUR;
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
+    /// Off unless switched on: the series tell who did something when, and whether
+    /// that is wanted is for the people it is about to say.
     pub enabled: bool,
     /// Which tool's connections and lookups are counted. Only one, because two
     /// see the same ones.
@@ -84,7 +92,8 @@ pub struct Settings {
     pub pairs: usize,
     /// ... and where an account or a fingerprint was seen, the same.
     pub traces: usize,
-    /// Networks that are left out, such as those of guests.
+    /// Networks that are left out, in addition to those of guests, which are named
+    /// in the settings of the record of devices.
     pub ignore: Vec<IpNet>,
     /// Time zone of the hours of the week, such as `Europe/Berlin`.
     pub time_zone: String,
@@ -111,7 +120,7 @@ impl Tool {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            enabled: true,
+            enabled: false,
             network_from: Tool::Zeek,
             fingerprints_from: Tool::Suricata,
             days: 90,
@@ -189,6 +198,8 @@ pub struct Witness {
 pub struct Site {
     /// Networks that count as inside.
     pub internal: Vec<IpNet>,
+    /// Who is a guest, by the settings of the record of devices.
+    pub guests: Guests,
     /// Wazuh rule groups that mean one failed sign-in.
     pub failed_sign_in_groups: Vec<String>,
     pub witnesses: Vec<Witness>,

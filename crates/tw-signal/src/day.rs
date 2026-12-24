@@ -1,5 +1,6 @@
 //! One day: what is kept of it, and who has a place in it.
 
+use crate::follow::{Follow, note_vlan};
 use crate::key::{Feature, Key, Kind};
 use crate::{DAY, HOUR, MINUTE, Settings, facts::Fact};
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,9 @@ pub(crate) struct Record {
     /// It may have been turned away earlier on the same day.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) partly: bool,
+    /// The VLANs it was seen in, to find guests that are named later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) vlans: Vec<u16>,
     /// For each hour with something: the hour, then a number for each of
     /// [`Kind::features`]. In order of hours.
     pub(crate) hours: Vec<u64>,
@@ -45,6 +49,7 @@ impl Record {
     /// Adds what happened `at` microseconds after midnight.
     fn add(&mut self, f: &Fact, at: i64, minutes: Option<&[Feature]>, times: usize) {
         self.strong |= f.strong;
+        note_vlan(self, f.vlan);
         let kind = f.key.kind();
         let all = kind.features();
         let (hour, width) = ((at / HOUR) as u64, 1 + all.len());
@@ -90,6 +95,11 @@ impl Record {
     }
 }
 
+impl Lost {
+    /// The best score there can be: anybody may be missing.
+    pub(crate) const ANYBODY: Score = (u16::MAX, true);
+}
+
 /// What the lack of places cost one kind on one day.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Lost {
@@ -113,6 +123,9 @@ pub(crate) struct Day {
     /// The minutes in which each source was heard, as bits.
     pub(crate) heard: BTreeMap<String, Vec<u64>>,
     pub(crate) lost: BTreeMap<Kind, Lost>,
+    /// Who was left out when this was written.
+    #[serde(default)]
+    pub(crate) follow: Follow,
     #[serde(with = "as_list")]
     pub(crate) records: HashMap<Key, Record>,
     /// Places taken of each kind.
@@ -142,9 +155,10 @@ mod as_list {
 }
 
 impl Day {
-    pub(crate) fn new(day: i64) -> Day {
+    pub(crate) fn new(day: i64, follow: Follow) -> Day {
         Day {
             day,
+            follow,
             last: i64::MIN,
             ..Day::default()
         }
@@ -166,13 +180,14 @@ impl Day {
             && self.heard.values().all(|w| w.len() == WORDS)
             && self.records.iter().all(|(k, r)| {
                 hours(k, r)
+                    && r.vlans.is_sorted_by(|a, b| a < b)
                     && r.minutes.is_sorted_by(|a, b| a.0 < b.0)
                     && r.times.is_sorted()
                     && r.times.iter().all(|t| i64::from(*t) < DAY / 1000)
             })
     }
 
-    fn recount(&mut self) {
+    pub(crate) fn recount(&mut self) {
         self.least.clear();
         self.taken.clear();
         for k in self.records.keys() {

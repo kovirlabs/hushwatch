@@ -1,6 +1,7 @@
 //! What one event says about whom. Depends on nothing but the event and the
 //! settings, so that it is the same whenever the event is read.
 
+use crate::follow::Follow;
 use crate::key::{Feature, Key, bit, name};
 use crate::{Settings, Site};
 use ipnet::IpNet;
@@ -13,6 +14,7 @@ pub(crate) struct Fact {
     /// Something that is hard to forge shows that it exists: it took part in a
     /// TCP connection after the other side had answered, say.
     pub strong: bool,
+    pub vlan: Option<u16>,
     pub adds: Vec<(Feature, u64)>,
 }
 
@@ -75,13 +77,30 @@ fn conn(e: &Event, tcp: bool) -> Option<Conn> {
     }
 }
 
+/// The addresses from which an alert says that somebody came.
+fn from(e: &Event) -> Vec<IpAddr> {
+    let d = &e.raw["data"];
+    let w = &d["win"]["eventdata"];
+    let text = [&d["srcip"], &w["ipAddress"], &w["sourceIp"]];
+    let text = text.into_iter().filter_map(Value::as_str);
+    let read = text.filter_map(|t| t.trim().parse().ok());
+    let known = [
+        e.flow.map(|f| f.src_ip),
+        e.client.as_ref().and_then(|c| c.addr),
+    ];
+    let all = read.chain(known.into_iter().flatten());
+    all.map(|a: IpAddr| a.to_canonical()).collect()
+}
+
 /// Everything an event adds to the series, all of it at the time of the event.
-pub(crate) fn facts(e: &Event, set: &Settings, site: &Site) -> Vec<Fact> {
+pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> Vec<Fact> {
     let mut out = Vec::new();
+    let vlan = e.link.and_then(|l| l.vlan);
     let mut add = |key, strong, adds: &[(Feature, u64)]| {
         out.push(Fact {
             key,
             strong,
+            vlan,
             adds: adds.to_vec(),
         });
     };
@@ -90,7 +109,9 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site) -> Vec<Fact> {
         if let Some(a) = &agent {
             add(Key::Agent(a.clone()), true, &[(Feature::Events, 1)]);
         }
-        if let Some(who) = e.account.as_deref().and_then(name) {
+        let from = from(e);
+        let guest = from.iter().any(|a| !follow.other(*a, vlan));
+        if let Some(who) = e.account.as_deref().filter(|_| !guest).and_then(name) {
             let groups = e.raw["rule"]["groups"].as_array();
             let failed = groups.is_some_and(|g| {
                 let bad = &site.failed_sign_in_groups;
@@ -108,8 +129,8 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site) -> Vec<Fact> {
     }
     let Some(f) = e.flow else { return out };
     let (src, dst) = (f.src_ip.to_canonical(), f.dst_ip.to_canonical());
-    let kept = |a: IpAddr| !within(&set.ignore, a);
-    let host = |a: IpAddr| single(a) && kept(a) && within(&site.internal, a);
+    let kept = |a: IpAddr| follow.other(a, vlan);
+    let host = |a: IpAddr| single(a) && within(&site.internal, a) && follow.home(a, vlan);
     if e.source == set.network_from.source() {
         if let Some(c) = conn(e, f.proto == proto::TCP) {
             if host(src) {
@@ -170,6 +191,7 @@ mod tests {
     fn site() -> Site {
         Site {
             internal: vec!["10.0.0.0/8".parse().unwrap()],
+            guests: Default::default(),
             failed_sign_in_groups: vec!["authentication_failed".into()],
             witnesses: vec![],
         }
@@ -183,7 +205,10 @@ mod tests {
             let how = if x.strong { "" } else { " weak" };
             format!("{}{how}: {}", x.key, adds.join(" "))
         };
-        facts(&e, set, &site()).iter().map(show).collect()
+        facts(&e, set, &site(), &Follow::new(set, &site()))
+            .iter()
+            .map(show)
+            .collect()
     }
 
     fn zeek(src: &str, dst: &str, proto: &str, history: &str) -> Value {

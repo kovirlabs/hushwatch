@@ -2,6 +2,7 @@
 
 use crate::day::{Day, Record};
 use crate::facts::{Fact, facts};
+use crate::follow::Follow;
 use crate::key::{Feature, Key, Kind, different};
 use crate::{DAY, HOUR, MINUTE, SECOND, Settings, Site};
 use serde_json::{Value, json};
@@ -100,6 +101,7 @@ impl Cover {
 pub struct Store {
     pub(crate) set: Settings,
     site: Site,
+    pub(crate) follow: Follow,
     pub(crate) days: BTreeMap<i64, Slot>,
     /// The latest time in any event that was believed.
     latest: i64,
@@ -122,6 +124,7 @@ fn day_of(t: i64) -> i64 {
 impl Store {
     pub fn new(set: Settings, site: Site) -> Store {
         Store {
+            follow: Follow::new(&set, &site),
             set,
             site,
             days: BTreeMap::new(),
@@ -138,9 +141,16 @@ impl Store {
     }
 
     pub(crate) fn load(&mut self, days: Vec<Day>, now: Instant) {
-        for d in days {
+        for mut d in days {
             self.latest = self.latest.max(d.last);
-            self.days.insert(d.day, Slot::new(d));
+            let forgot = self.follow.forget(&mut d);
+            let mut s = Slot::new(d);
+            if forgot {
+                // From the files too, and soon.
+                s.unsaved = Some(now);
+                self.hurry = Some(now);
+            }
+            self.days.insert(s.day.day, s);
         }
         // The settings may leave less room now.
         self.fold(now);
@@ -155,8 +165,8 @@ impl Store {
             return;
         };
         let end = e.end_micros.filter(|end| *end > t);
-        self.take(line, source, (t, end), true, wall, now, |set, site| {
-            facts(e, set, site)
+        self.take(line, source, (t, end), true, wall, now, |s| {
+            facts(e, &s.set, &s.site, &s.follow)
         });
     }
 
@@ -172,10 +182,11 @@ impl Store {
         now: Instant,
     ) {
         let alive = packets != Some(0);
-        self.take(line, source, (t, None), alive, wall, now, |_, _| {
+        self.take(line, source, (t, None), alive, wall, now, |_| {
             let fact = |n| Fact {
                 key: Key::Sensor(source.into()),
                 strong: true,
+                vlan: None,
                 adds: vec![(Feature::Packets, n)],
             };
             packets.map(fact).into_iter().collect()
@@ -191,7 +202,7 @@ impl Store {
         alive: bool,
         wall: i64,
         now: Instant,
-        what: impl FnOnce(&Settings, &Site) -> Vec<Fact>,
+        what: impl FnOnce(&Store) -> Vec<Fact>,
     ) {
         // The clock of a small machine may be behind after a start.
         let most = wall.max(self.latest).saturating_add(AHEAD);
@@ -232,7 +243,7 @@ impl Store {
         s.unsaved.get_or_insert(now);
         let by_minute = today - d <= i64::from(self.set.minute_days);
         let paired = today - d < i64::from(self.set.pair_days);
-        for f in what(&self.set, &self.site) {
+        for f in what(self) {
             if f.key.kind() == Kind::Pair && !paired {
                 continue;
             }
@@ -253,7 +264,8 @@ impl Store {
     }
 
     fn slot(&mut self, day: i64) -> &mut Slot {
-        let new = || Slot::new(Day::new(day));
+        let follow = &self.follow;
+        let new = || Slot::new(Day::new(day, follow.clone()));
         self.days.entry(day).or_insert_with(new)
     }
 
@@ -479,7 +491,8 @@ impl Store {
                     r.partly,
                     r.hours,
                     r.minutes,
-                    r.times
+                    r.times,
+                    r.vlans
                 ])
             };
             let all: Vec<Value> = all.into_iter().map(one).collect();

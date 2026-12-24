@@ -70,6 +70,9 @@ fn config(dir: &Path, url: &str, more: &str) -> std::path::PathBuf {
     }
     toml += "[rules]\ninternal = ['10.0.0.0/8']\n";
     toml += more;
+    if !more.contains("[series]") {
+        toml += "[series]\nenabled = true\n";
+    }
     std::fs::write(dir.join("c.toml"), toml).unwrap();
     dir.join("c.toml")
 }
@@ -205,17 +208,64 @@ fn an_engine_that_was_off_catches_up_and_a_sensor_that_was_off_is_unknown() {
     assert_eq!(v, [one, z, None, None, None, None, z, one]);
 }
 
+/// Everything in the folder of the series.
+fn files(cfg: &Config) -> String {
+    let all = std::fs::read_dir(cfg.state.join("series")).unwrap();
+    all.map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect()
+}
+
 #[test]
-fn the_series_can_be_switched_off_and_settings_are_checked() {
+fn guests_are_named_once_for_devices_and_series() {
     let d = tempfile::tempdir().unwrap();
-    let off = config(
-        d.path(),
-        "http://127.0.0.1:1",
-        "[series]\nenabled = false\n",
-    );
+    let url = index();
+    let run = |more: &str| {
+        let cfg = Config::read(&config(d.path(), &url, more)).unwrap();
+        let e = Engine::start(cfg.clone()).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        e.stop();
+        cfg
+    };
+    let t = hours_ago(5);
+    let seen = |src: &str| append(d.path(), "conn", &conn(t, src, "192.0.2.1"));
+    seen("10.50.0.7");
+    seen("10.0.0.2");
+    let f = files(&run(""));
+    assert!(f.contains("10.50.0.7"), "{f}");
+
+    // Named under [devices], which is off. What was written goes, and what
+    // comes is not written.
+    let guests = "[devices]\nenabled = false\nguest_networks = ['10.50.0.0/24']\n";
+    seen("10.50.0.8");
+    seen("10.0.0.3");
+    let f = files(&run(guests));
+    assert!(!f.contains("10.50.0.7") && !f.contains("10.50.0.8"), "{f}");
+    assert!(f.contains("10.0.0.2") && f.contains("10.0.0.3"), "{f}");
+
+    // Also when the series are switched off again: files are still there.
+    seen("10.50.0.9");
+    let f = files(&run(""));
+    assert!(f.contains("10.50.0.9"), "{f}");
+    seen("10.0.0.4");
+    let f = files(&run(&format!("{guests}[series]\nenabled = false\n")));
+    assert!(!f.contains("10.50.0.9") && f.contains("10.0.0.2"), "{f}");
+    assert!(!f.contains("10.0.0.4"), "{f}");
+}
+
+#[test]
+fn the_series_are_off_unless_switched_on_and_settings_are_checked() {
+    let d = tempfile::tempdir().unwrap();
+    let off = config(d.path(), "http://127.0.0.1:1", "[series]\n");
     let cfg = Config::read(&off).unwrap();
     assert!(hushwatch_engine::series::open(&cfg).unwrap().is_none());
     assert!(!cfg.state.join("series").exists());
+    let out = Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
+        .arg("series")
+        .arg(&off)
+        .output()
+        .unwrap();
+    let says = String::from_utf8(out.stderr).unwrap();
+    assert!(says.contains("switched off"), "{says}");
     for (bad, why) in [
         ("time_zone = 'Mars/Base'", "time_zone"),
         ("days = 0", "days"),

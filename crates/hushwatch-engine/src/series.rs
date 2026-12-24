@@ -63,14 +63,29 @@ pub fn site(cfg: &Config) -> Site {
     }
     Site {
         internal: cfg.rules.internal.clone(),
+        // Named once, for the devices, whether these are recorded or not.
+        guests: tw_device::Guests::new(&cfg.devices, &cfg.rules.internal),
         failed_sign_in_groups: cfg.rules.failed_sign_in_groups.clone(),
         witnesses,
     }
 }
 
-/// The series on disk, unless they are switched off.
+/// The series on disk, if they are switched on. If not, there can still be files
+/// from before, and guests named since then go from these all the same.
 pub fn open(cfg: &Config) -> Result<Option<Book>, String> {
     let set = &cfg.series;
-    let open = || Book::open(&cfg.state, set.clone(), site(cfg), Instant::now());
-    set.enabled.then(open).transpose()
+    if !set.enabled && !kept(cfg) {
+        return Ok(None);
+    }
+    let book = Book::open(&cfg.state, set.clone(), site(cfg), Instant::now())?;
+    if set.enabled {
+        return Ok(Some(book));
+    }
+    book.work(Instant::now(), true);
+    Ok(None)
+}
+
+/// Whether there are files, whether the series are switched on or not.
+pub fn kept(cfg: &Config) -> bool {
+    cfg.state.join("series").is_dir()
 }

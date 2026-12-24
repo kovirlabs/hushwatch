@@ -34,9 +34,17 @@ fn day_in(name: &str) -> Option<i64> {
     d.parse().ok().filter(|n: &i64| n.to_string() == d)
 }
 
-/// Reads all days. What cannot be understood is put aside if `aside`: that day is
-/// unknown from then on.
-fn read_all(dir: &Path, aside: bool) -> Result<(Vec<Day>, u64), String> {
+/// What to do with a file that cannot be understood.
+#[derive(Clone, Copy, PartialEq)]
+enum Bad {
+    Leave,
+    PutAside,
+    /// Nobody can tell whether a guest is in it.
+    Remove,
+}
+
+/// Reads all days. One that cannot be understood is unknown from then on.
+fn read_all(dir: &Path, what: Bad) -> Result<(Vec<Day>, u64), String> {
     let (mut all, mut bad) = (vec![], 0);
     for f in std::fs::read_dir(dir).map_err(|e| says(dir, e))? {
         let p = f.map_err(|e| says(dir, e))?.path();
@@ -60,7 +68,14 @@ fn read_all(dir: &Path, aside: bool) -> Result<(Vec<Day>, u64), String> {
             Some(d) => all.push(d),
             None => {
                 bad += 1;
-                if aside {
+                if what == Bad::Remove {
+                    eprintln!(
+                        "hushwatch-engine: cannot understand {}, removing it, as it may name guests; that day is unknown now",
+                        p.display()
+                    );
+                    std::fs::remove_file(&p).map_err(|e| says(&p, e))?;
+                }
+                if what == Bad::PutAside {
                     eprintln!(
                         "hushwatch-engine: cannot understand {}, putting it aside; that day is unknown now",
                         p.display()
@@ -73,10 +88,23 @@ fn read_all(dir: &Path, aside: bool) -> Result<(Vec<Day>, u64), String> {
     Ok((all, bad))
 }
 
+/// Removes files that were being written when the engine ended, and with `bad`
+/// those put aside.
+fn clear(dir: &Path, bad: bool) -> io::Result<()> {
+    for f in std::fs::read_dir(dir)? {
+        let p = f?.path();
+        let is = |x: &str| p.extension().is_some_and(|e| e == x);
+        if is("new") || bad && is("bad") {
+            std::fs::remove_file(&p)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reads the files without changing them, also while an engine runs. They can be
 /// some minutes behind.
 pub(crate) fn read(state: &Path, set: Settings, site: Site) -> Result<Store, String> {
-    let (days, bad) = read_all(&state.join("series"), false)?;
+    let (days, bad) = read_all(&state.join("series"), Bad::Leave)?;
     let mut s = Store::new(set, site);
     s.unreadable_files = bad;
     s.load(days, Instant::now());
@@ -88,8 +116,11 @@ impl Book {
     pub fn open(state: &Path, set: Settings, site: Site, now: Instant) -> Result<Book, String> {
         let dir = state.join("series");
         std::fs::create_dir_all(&dir).map_err(|e| says(&dir, e))?;
-        let (days, bad) = read_all(&dir, true)?;
         let mut s = Store::new(set, site);
+        let strict = s.follow.any();
+        clear(&dir, strict).map_err(|e| says(&dir, e))?;
+        let what = if strict { Bad::Remove } else { Bad::PutAside };
+        let (days, bad) = read_all(&dir, what)?;
         s.unreadable_files = bad;
         s.load(days, now);
         Ok(Book {

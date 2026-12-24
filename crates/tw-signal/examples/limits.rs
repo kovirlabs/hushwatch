@@ -43,6 +43,7 @@ fn run(what: &str, hosts: u32, asks: u32, each_hour: u32, hours: i64) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let site = Site {
         internal: vec!["10.0.0.0/8".parse().unwrap()],
+        guests: Default::default(),
         failed_sign_in_groups: vec![],
         witnesses: vec![Witness {
             name: "zeek".into(),

@@ -114,6 +114,9 @@ fn devices(c: &str, only: &str) -> Result<(), String> {
 fn series(c: &str, only: &str) -> Result<(), String> {
     use std::io::Write;
     let c = Config::read(Path::new(c))?;
+    if !c.series.enabled && !hushwatch_engine::series::kept(&c) {
+        return Err("the series are switched off ([series] enabled), and there are none".into());
+    }
     let site = hushwatch_engine::series::site(&c);
     let list = tw_signal::list(&c.state, &c.series, &site, only)?;
     let _ = std::io::stdout().write_all(list.as_bytes());

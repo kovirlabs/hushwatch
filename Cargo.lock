@@ -2011,6 +2011,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tw-device",
  "tw-event",
  "tw-ingest",
  "tw-testgen",

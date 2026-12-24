@@ -23,6 +23,7 @@ fn site() -> Site {
     };
     Site {
         internal: vec!["10.0.0.0/8".parse().unwrap()],
+        guests: Default::default(),
         failed_sign_in_groups: vec!["authentication_failed".into()],
         witnesses: vec![
             w("zeek", Source::Zeek),
@@ -81,7 +82,13 @@ fn generated(seed: u64, days: i64) -> Inputs {
         let took: f64 = [0.1, 5.0, 4000.0, 200_000.0][r.range(0, 3) as usize];
         let took = took.min(secs(START + days * DAY - t));
         let h = *r.pick(&[&"ShADadFf", &"S", &"Sr"]);
-        conns.push(conn(t, took, &src, &dst, h));
+        let mut e = conn(t, took, &src, &dst, h);
+        // More VLANs than are remembered one by one.
+        e.link = Some(tw_event::Link {
+            vlan: Some(r.range(0, 40) as u16).filter(|v| *v > 0),
+            ..Default::default()
+        });
+        conns.push(e);
         let t = at(&mut r);
         dns.push(read(
             Format::ZeekDns,

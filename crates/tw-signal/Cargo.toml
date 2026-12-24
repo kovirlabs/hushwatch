@@ -11,6 +11,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+tw-device.workspace = true
 tw-event.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
