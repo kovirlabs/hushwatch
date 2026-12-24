@@ -18,6 +18,8 @@ fn open(dir: &Path, max: usize) -> Arc<Store> {
         min_free: 0,
         keep_days: 0,
         max_templates: max,
+        // One limit for all; for shares see `shares.rs`.
+        max_template_sources: 0,
         ..Config::new(dir)
     })
     .unwrap()
@@ -479,6 +481,7 @@ fn numbers_of_another_mask_version_stay_apart() {
         id: u64::MAX,
         text: text.clone(),
         cut: false,
+        source: Default::default(),
     });
     let src = Arc::new(old.to_string().into_bytes());
     // The log is not part of this test, but its numbers must go on.

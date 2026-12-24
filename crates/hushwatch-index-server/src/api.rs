@@ -5,6 +5,7 @@ use crate::http::{Call, Payload, Reply};
 use crate::{App, docs, search, security};
 use hushwatch_index_store::index::{Idx, flat_settings, nested_settings};
 use hushwatch_index_store::mapping::glob;
+use hushwatch_index_store::shares::Limits;
 use hushwatch_index_store::store::{Action, Lookup, now_ms};
 use hushwatch_index_store::templates::{Counts, MASK_VERSION};
 use hushwatch_index_store::{Error, Result, dates, query};
@@ -345,6 +346,7 @@ fn stats(app: &App) -> Value {
     let (log_bytes, syncs) = s.log_stats();
     // Added up over the indices there are now, since the program started.
     let mut t = Counts::default();
+    let limits = Limits::new(s.cfg.max_templates, s.cfg.max_template_sources);
     let list: Vec<Value> = s
         .all()
         .iter()
@@ -357,6 +359,14 @@ fn stats(app: &App) -> Value {
             if let Some(n) = c.distinct {
                 v["templates"] = json!(n);
             }
+            if let Some(h) = i.template_shares() {
+                v["template_sources"] = json!({
+                    "places_taken": h.sources,
+                    "ran_out": h.ran_out.iter().map(|r| json!({"agent": r.source.agent, "location": r.source.location, "templates": r.templates, "alerts_over_limit": r.over_limit})).collect::<Vec<_>>(),
+                    "ran_out_not_listed": h.ran_out_more,
+                    "all_others": {"templates": h.rest.templates, "alerts_over_limit": h.rest.over_limit},
+                });
+            }
             v
         })
         .collect();
@@ -365,7 +375,8 @@ fn stats(app: &App) -> Value {
         "log": {"bytes": log_bytes, "syncs": syncs, "failed": s.log_failed()},
         "documents": {"indexed": get(&k.indexed), "deleted": get(&k.deleted), "refused": get(&k.refused), "dropped_by_pipeline": get(&k.dropped), "values_not_searchable": get(&k.ignored)},
         "templates": {
-            "limit_per_index": s.cfg.max_templates, "mask_version": MASK_VERSION, "alerts_over_limit": t.over_limit,
+            "limit_per_index": limits.total, "places_for_sources": limits.places, "share_of_a_place": limits.share, "share_of_all_others": limits.rest,
+            "mask_version": MASK_VERSION, "alerts_over_limit": t.over_limit,
             "alerts_without_message": t.no_message, "texts_cut": t.text_cut,
         },
         "set_aside": {

@@ -7,6 +7,7 @@ use axum_server::accept::NoDelayAcceptor;
 use axum_server::tls_rustls::RustlsConfig;
 use hushwatch_index_server::auth::Users;
 use hushwatch_index_server::{App, http};
+use hushwatch_index_store::shares::Limits;
 use hushwatch_index_store::store::{Config, Store};
 use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -32,7 +33,9 @@ Environment (default):
   HUSHWATCH_INDEX_THREADS      indexing threads per index (2)
   HUSHWATCH_INDEX_THREAD_MB    memory of each before it writes a segment (64)
   HUSHWATCH_INDEX_ALL          0: do not index the words of every value for searches that name no field (1)
-  HUSHWATCH_INDEX_TEMPLATES    different message templates to keep in one index of alerts, 0 for none (10000)
+  HUSHWATCH_INDEX_TEMPLATES    different message templates to keep in one index of alerts, 0 for none (20000)
+  HUSHWATCH_INDEX_TEMPLATE_SOURCES  sources (agent and location) with a share of their own; together they get four
+                               fifths of TEMPLATES and all other sources the rest; 0: one limit for all (64)
 ";
 
 fn var(k: &str) -> Option<String> {
@@ -112,6 +115,11 @@ fn serve() -> Result<(), String> {
     }
     let tls = if plain { None } else { Some(tls()?) };
     let gb = 1u64 << 30;
+    let templates = num("TEMPLATES", 20_000)?.min(1_000_000) as usize;
+    let sources = num("TEMPLATE_SOURCES", 64)?.min(1000) as usize;
+    if templates > 0 && Limits::new(templates, sources).places < sources {
+        return Err("HUSHWATCH_INDEX_TEMPLATES is too small to give each of HUSHWATCH_INDEX_TEMPLATE_SOURCES a share".into());
+    }
     let cfg = Config {
         keep_days: num("KEEP_DAYS", 14)? as u32,
         max_bytes: num("MAX_GB", 20)? * gb,
@@ -119,7 +127,8 @@ fn serve() -> Result<(), String> {
         threads: num("THREADS", 2)?.clamp(1, 32) as usize,
         thread_bytes: num("THREAD_MB", 64)?.clamp(16, 2000) as usize * (1 << 20),
         all: num("ALL", 1)? != 0,
-        max_templates: num("TEMPLATES", 10_000)?.min(1_000_000) as usize,
+        max_templates: templates,
+        max_template_sources: sources,
         ..Config::new(var("DATA").unwrap_or("data".into()))
     };
     let start = std::time::Instant::now();

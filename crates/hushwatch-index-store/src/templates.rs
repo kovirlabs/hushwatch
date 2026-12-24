@@ -14,15 +14,18 @@
 //! not if it were worked out again from the message.
 
 use crate::mapping::{FieldDef, Kind};
+use crate::shares::Source;
 use serde_json::Value;
+use std::rc::Rc;
 use std::sync::LazyLock;
 pub use tw_template::MASK_VERSION;
+use tw_template::{MAX_NAME_BYTES, MIN_NAME_BYTES};
 
 /// The number: 64 bits, written as 16 hex digits.
 pub const FIELD: &str = "@hushwatch:template";
 /// The version of the masks the number was made with. Every alert that was
-/// given a template has it, also one whose number was dropped because the
-/// index had too many. Numbers of different versions are never the same.
+/// given a template has it, also one whose number was dropped because its
+/// source had used up its share ([`crate::shares`]). Numbers of different versions are never the same.
 pub const VERSION: &str = "@hushwatch:template_version";
 /// The template itself. It is text somebody else chose: escape it.
 pub const TEXT: &str = "@hushwatch:template_text";
@@ -30,6 +33,10 @@ pub const TEXT: &str = "@hushwatch:template_text";
 /// Longest text that is kept, in bytes, without the mark for "cut".
 pub const MAX_TEXT: usize = 1024;
 const CUT: &str = "<cut>";
+
+/// Longest path of a field, in bytes. No name that means something to the
+/// masks is near it.
+const MAX_PATH: usize = 256;
 
 /// The indices whose documents are Wazuh alerts.
 const ALERTS: &str = "wazuh-alerts-";
@@ -46,6 +53,8 @@ pub enum Tag {
         text: String,
         /// The text was too long to keep whole.
         cut: bool,
+        /// Whose share it counts towards.
+        source: Source,
     },
 }
 
@@ -54,7 +63,7 @@ pub enum Tag {
 pub struct Counts {
     /// Alerts without a message, so without a template.
     pub no_message: u64,
-    /// Alerts whose template was dropped because the index had too many.
+    /// Alerts whose template was dropped because there was no room for it.
     pub over_limit: u64,
     /// Alerts whose template was too long to be kept whole.
     pub text_cut: u64,
@@ -108,7 +117,7 @@ pub fn tag(alert: &Value) -> Tag {
     let mut fields = Vec::new();
     for part in ["data", "predecoder", "agent", "manager"] {
         if let Some(v) = alert.get(part) {
-            leaves(v, part.to_string(), &mut fields);
+            leaves(v, part.into(), &mut fields);
         }
     }
     let fields: Vec<tw_template::Field> = fields
@@ -122,19 +131,33 @@ pub fn tag(alert: &Value) -> Tag {
         id: t.id.0,
         text,
         cut,
+        source: Source::of(alert),
     }
 }
 
-/// Every text in `v` with its path. The depth of a document is limited.
-fn leaves<'a>(v: &'a Value, path: String, out: &mut Vec<(String, &'a str)>) {
+/// Every text in `v` that can be a name, with its path. The depth of a
+/// document is limited, and so is the length of a path: the values share it,
+/// so that a long key above many of them costs little.
+fn leaves<'a>(v: &'a Value, path: Rc<str>, out: &mut Vec<(Rc<str>, &'a str)>) {
     match v {
-        Value::String(s) => out.push((path, s)),
+        // Shorter or longer ones are never taken for names.
+        Value::String(s) if (MIN_NAME_BYTES..=MAX_NAME_BYTES).contains(&s.trim_ascii().len()) => {
+            out.push((path, s));
+        }
         Value::Array(a) => a.iter().for_each(|v| leaves(v, path.clone(), out)),
-        Value::Object(o) => o
-            .iter()
-            .for_each(|(k, v)| leaves(v, format!("{path}.{k}"), out)),
+        Value::Object(o) => o.iter().for_each(|(k, v)| leaves(v, below(&path, k), out)),
         _ => {}
     }
+}
+
+/// The path of `key` below `path`. The masks look at the whole and at the
+/// last part, and a long whole means nothing to them.
+fn below(path: &str, key: &str) -> Rc<str> {
+    if path.len() + 1 + key.len() <= MAX_PATH {
+        return format!("{path}.{key}").into();
+    }
+    let last = key.rsplit('.').next().unwrap_or(key);
+    if last.len() <= MAX_PATH { last } else { "" }.into()
 }
 
 /// Cuts between two characters and never inside a mask or a doubled `<`, so
@@ -194,6 +217,42 @@ mod tests {
         ] {
             assert_eq!(read(&bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn long_keys_are_not_copied_for_every_value() {
+        let long = "k".repeat(30_000);
+        let many = vec!["name-1"; 5_000];
+        let object: serde_json::Map<_, _> = (0..5_000)
+            .map(|i| (format!("k{i}"), json!("name-1")))
+            .collect();
+        for v in [
+            json!({&long: many}),
+            json!({&long: object}),
+            json!({"a": {long: many}}),
+        ] {
+            let mut out = Vec::new();
+            leaves(&v, "data".into(), &mut out);
+            assert_eq!(out.len(), 5_000);
+            let bytes: usize = out.iter().map(|(n, _)| n.len()).sum();
+            assert!(bytes <= 5_000 * MAX_PATH, "{bytes}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_found_below_a_long_path() {
+        let of = |path: &[&str], name: &str| {
+            let v = path.iter().rev().fold(json!(name), |v, k| json!({*k: v}));
+            tag(&json!({"full_log": format!("hello {name} there"), "data": v}))
+        };
+        let long = "x".repeat(MAX_PATH);
+        let short = of(&["srcuser"], "zebra-lamp");
+        for path in [&[&long[..], "srcuser"][..], &["a", &long, "b", "srcuser"]] {
+            assert_eq!(of(path, "zebra-lamp"), short);
+            assert_eq!(of(path, "other-thing"), short);
+        }
+        assert_eq!(of(&[&format!("{long}.srcuser")], "zebra-lamp"), short);
+        assert_ne!(of(&["x"], "zebra-lamp"), short);
     }
 
     #[test]
