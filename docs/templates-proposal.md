@@ -1,6 +1,6 @@
 # Proposal: message templates and shared time summaries
 
-Date: 2026-12-24   Status: **proposal, waiting for Evan's approval**. Nothing here is built.
+Date: 2026-12-24   Status: **approved by Evan, 2026-12-24**, as written.
 
 ## Why
 
@@ -100,8 +100,8 @@ need no extra bookkeeping.
 
 T1 can start at once. T2 and T4 wait for the search-speed branch.
 
-## Decisions for Evan
+## Decisions (Evan, 2026-12-24)
 
-1. Approve approach A and the order T1 to T4?
-2. Is a learning period of 14 days right?
-3. This comes before D4 (`tw-respond`). Is that the order wanted?
+1. Approach A, in the order T1 to T4.
+2. A learning period of 14 days for each source.
+3. This comes before D4 (`tw-respond`).
