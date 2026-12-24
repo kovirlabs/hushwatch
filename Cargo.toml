@@ -13,6 +13,7 @@ members = [
     "crates/hushwatch-index-server",
     "crates/hushwatch-index-bench",
     "crates/tw-template",
+    "crates/tw-device",
 ]
 
 [workspace.package]
@@ -24,6 +25,7 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 tw-event = { path = "crates/tw-event" }
+tw-device = { path = "crates/tw-device" }
 tw-key = { path = "crates/tw-key" }
 tw-window = { path = "crates/tw-window" }
 tw-rules = { path = "crates/tw-rules" }

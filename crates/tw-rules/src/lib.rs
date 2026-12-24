@@ -42,7 +42,7 @@ mod window;
 
 pub use config::Config;
 use config::Threshold;
-pub use signatures::{Settings as SignatureSettings, Stats as SignatureStats, clean};
+pub use signatures::{Settings as SignatureSettings, Stats as SignatureStats};
 
 use known::{Counted, Known, Report, Verdict};
 use serde::Serialize;
@@ -52,7 +52,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
-use tw_event::{Event, Flow, Source, proto};
+use tw_event::{Event, Flow, Source, clean, proto};
 use tw_key::EntityId;
 use tw_window::{Limits, Lost};
 use window::{Hit, Window};

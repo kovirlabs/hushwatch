@@ -653,6 +653,7 @@ dependencies = [
  "stagelanes-pipe",
  "tempfile",
  "toml",
+ "tw-device",
  "tw-event",
  "tw-ingest",
  "tw-rules",
@@ -1937,6 +1938,22 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-log",
+]
+
+[[package]]
+name = "tw-device"
+version = "0.1.0"
+dependencies = [
+ "fs4 1.1.1",
+ "ipnet",
+ "jiff",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "tw-event",
+ "tw-ingest",
+ "tw-testgen",
 ]
 
 [[package]]

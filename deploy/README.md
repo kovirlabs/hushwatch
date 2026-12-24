@@ -151,6 +151,52 @@ rm "$auth"
 `doc_count` is the number of reports, `messages` that of the messages in them.
 Detections are deleted after `HW_KEEP_DAYS`, so set it to more than 14 first.
 
+## Devices on the network
+
+The engine keeps a record of each device it learns of from the sensor and from
+UniFi's events. It raises no alarm.
+
+```
+e="docker compose --project-directory deploy exec engine hushwatch-engine devices /etc/hushwatch/engine.toml"
+$e                                        # all, one line each
+$e printer                                # everything about those with this in a name or address
+$e confirm 00:00:5e:00:53:01 "Printer"    # this one is known, and called so
+$e delete 00:00:5e:00:53:01               # forget it and everything about it
+```
+
+The last two work while the engine runs, and answer when it is on the disk. The
+lists are up to five minutes behind. What a device calls itself is its own
+choice and proves nothing.
+
+- The key is the hardware address. Behind a router all have the router's, so a
+  router is marked as `passes on traffic of others`, and what is behind it is
+  not taken for its own.
+- Two devices that talk directly within one network do not pass the mirror
+  port, so that is not in the record.
+- Destinations are kept for 30 days. Addresses that a device made up, as phones
+  do, are dropped after 7 days unseen, unless confirmed.
+- **Guests are described like everybody else until `guest_networks` is set**
+  under `[devices]` in `deploy/engine/engine.toml`. Then they are only counted,
+  and at the next start what was written down about them is forgotten: every
+  device that was never seen with an address of another network of `internal`,
+  unless it is confirmed. So check the networks before you restart.
+- With `guest_networks`, IPv6 is only recorded once the guests' IPv6 network is
+  among them, or `guest_vlans` is set. Until then nobody can tell whose it is.
+  `without_address` in the status counts what was left out for such reasons.
+- An address that more than one device may be using is `disputed`: a lease runs,
+  or it was seen there within a day. Names asked for from there are then written
+  down for nobody. `disputed_addresses` in the status says how many there are,
+  and `events_in_dispute` how many events were left out. That a device gave its
+  address back is not believed, so this can last until the old lease ends.
+- Set `routers` to the hardware addresses of your routers. Without it, what they
+  pass on is in dispute with the devices behind them.
+- Set `dhcp_servers` to the addresses of your DHCP servers (`$e ADDRESS` of any
+  device shows which one it used). Then leases of others are not believed, and
+  counted in `leases_from_other_servers`.
+- `delete` does not reach the logs and alerts that are stored elsewhere.
+- `devices` in `/data/status.json` has numbers only. `events_without_room` above
+  0 means that some devices found no place.
+
 ## Signature hits
 
 Suricata's alerts, and UniFi's own threat events, are evidence. Most mean

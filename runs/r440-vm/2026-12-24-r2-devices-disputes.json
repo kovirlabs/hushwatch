@@ -1,0 +1,32 @@
+{
+  "what": "the record of devices with every place taken and every device full",
+  "machine": "PowerEdge R440 (VM with 24 processors)",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-device --example limits -- MACHINE",
+  "settings": {
+    "devices": 500,
+    "made_up": 250,
+    "destinations": 100
+  },
+  "filled": {
+    "lines": 249000,
+    "devices": 750,
+    "devices_that_are_full": 749,
+    "resident_kib_before": 2796,
+    "resident_kib_after": 32832,
+    "nanoseconds_for_an_event": 2903.0,
+    "milliseconds_to_write_everything": 122
+  },
+  "files": {
+    "number": 752,
+    "bytes": 30312617,
+    "largest": 40484
+  },
+  "read_again_by_a_new_process": {
+    "milliseconds": 199,
+    "devices": 750,
+    "resident_kib_before": 2640,
+    "resident_kib_after": 32604
+  }
+}

@@ -36,7 +36,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
-use tw_event::{Event, Mac, Source, proto};
+use tw_event::{Event, Mac, Source, clean, proto};
 use tw_key::{EntityId, community_id};
 
 /// The rule for a signature that is reported by itself.
@@ -237,27 +237,6 @@ fn hash(x: impl Hash) -> u64 {
 pub fn connection(e: &Event) -> Option<u64> {
     let own = || community_id(e.flow.as_ref()?).ok();
     e.reported_community_id.clone().or_else(own).map(hash)
-}
-
-/// Text of a stranger made safe to show: no control characters, nothing that is
-/// invisible or changes the direction of writing, and not too long.
-pub fn clean(s: &str, max: usize) -> String {
-    let odd = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
-    };
-    let mut out = String::new();
-    for c in s.chars() {
-        let c = if odd(c) { '\u{fffd}' } else { c };
-        if out.len() + c.len_utf8() > max {
-            out.push_str("...");
-            break;
-        }
-        out.push(c);
-    }
-    out
 }
 
 impl Alert {

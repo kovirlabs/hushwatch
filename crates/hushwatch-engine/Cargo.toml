@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 tw-event.workspace = true
+tw-device.workspace = true
 tw-ingest.workspace = true
 tw-rules.workspace = true
 tw-template.workspace = true
