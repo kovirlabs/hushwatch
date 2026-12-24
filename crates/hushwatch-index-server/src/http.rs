@@ -42,6 +42,12 @@ impl Call {
         self.get(k).map_or(default, |v| v != "false")
     }
 
+    /// The answer has to be a tree: it is filtered or laid out before it is
+    /// sent.
+    pub fn wants_tree(&self) -> bool {
+        self.get("filter_path").is_some() || self.flag("pretty", false)
+    }
+
     pub fn json_body(&self) -> Result<Value, Error> {
         if self.body.iter().all(u8::is_ascii_whitespace) {
             return Ok(Value::Null);

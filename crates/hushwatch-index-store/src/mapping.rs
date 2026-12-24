@@ -281,6 +281,21 @@ impl Mapping {
         self.fields.get(path)
     }
 
+    /// Whether [`Mapping::parse`] takes every object, whatever is in it. If
+    /// so, a part of a document can be read without the rest.
+    pub fn takes_all(&self) -> bool {
+        let templates = self.json.get("dynamic_templates").and_then(Value::as_array);
+        // The definition a template makes could be one that is refused.
+        let simple = |t: &Value| {
+            t.as_object()
+                .and_then(|o| o.values().next())
+                .and_then(|t| t.get("mapping"))
+                .is_none_or(|m| m.as_object().is_some_and(|m| !m.contains_key("fields")))
+        };
+        self.objects.values().all(|o| o.dynamic != Dynamic::Strict)
+            && templates.into_iter().flatten().all(simple)
+    }
+
     /// Whether `path` lies inside a `nested` object, and which.
     pub fn nested_root(&self, path: &str) -> Option<&str> {
         let mut found = None;

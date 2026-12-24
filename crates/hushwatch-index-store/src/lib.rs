@@ -17,6 +17,7 @@ pub mod platform;
 pub mod qs;
 pub mod query;
 pub mod search;
+mod source;
 pub mod store;
 pub mod text;
 pub mod wal;
