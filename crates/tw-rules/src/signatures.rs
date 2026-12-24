@@ -1238,6 +1238,9 @@ impl Signatures {
         }
         if !told.followed {
             summary += "; no connection was followed, so the addresses may be forged";
+        } else if !worst.hit.followed {
+            summary +=
+                "; the worst is not from a followed connection, so its addresses can be made up";
         }
         if told.dropped > 0 {
             summary += "; there were more kinds than could be kept";

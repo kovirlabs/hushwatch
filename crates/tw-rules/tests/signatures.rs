@@ -369,6 +369,28 @@ fn what_can_be_forged_is_marked() {
     assert_eq!(hit(&|v| v["proto"] = json!("UDP")), weak);
 }
 
+/// A followed connection vouches for its own ends, not for those of a worse hit.
+#[test]
+fn a_worst_hit_that_can_be_forged_is_marked_beside_a_followed_one() {
+    let told = |followed| {
+        let worst = Sig {
+            severity: 1,
+            followed,
+            ..sig(1001, 8, "203.0.113.9", WHO)
+        };
+        let lines = [
+            sig(1000, 7, WHO, "10.0.0.9").line(),
+            worst.line(),
+            touch(1002, WHO),
+        ];
+        let all = Run::all("", &lines);
+        of(&all, "signature_and_canary")[0].summary.clone()
+    };
+    let mark = "its addresses can be made up";
+    assert!(told(false).contains(mark), "{}", told(false));
+    assert!(!told(true).contains(mark), "{}", told(true));
+}
+
 #[test]
 fn only_what_says_that_something_has_happened_is_reported_alone() {
     let line = |at, sid, severity, category, src: &str| {
