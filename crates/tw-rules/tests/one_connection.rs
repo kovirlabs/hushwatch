@@ -284,8 +284,10 @@ fn a_canary_name_is_touched_by_who_asked_not_by_who_answered() {
     r.see(eve("http", client, web, http.clone()));
     // The file goes from the server to the client.
     r.see(eve("fileinfo", web, client, http.clone()));
+    // The alert is no touch of its own, but goes with the one there is.
     r.see(eve("alert", web, client, http));
-    assert_eq!(r.fired(), [("canary", "addr:10.0.0.7")]);
+    let who = "addr:10.0.0.7";
+    assert_eq!(r.fired(), [("canary", who), ("signature_and_canary", who)]);
 }
 
 #[test]

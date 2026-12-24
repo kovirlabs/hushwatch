@@ -10,7 +10,9 @@
 //! lasts for one window. The first hit that fits makes a detection, dated like
 //! the finding and not like the hit, so the order in which they come does not
 //! matter. What fits later changes that detection, under the same id: when the
-//! signatures have doubled, when a worse one comes, and once at the end.
+//! signatures have doubled, when a worse one comes, and once at the end. It
+//! only gets stronger: what it has said once stays, also when the hits behind
+//! it have been forgotten since.
 //!
 //! **Forged senders.** A single packet can carry any sender. Only a TCP
 //! connection whose content Suricata followed shows that both ends are who they
@@ -29,7 +31,7 @@
 use crate::{Confidence, Detection, Found, MAX_SHOWN, Raw, SECOND, keep, parsed, text};
 use serde::{Deserialize, Serialize};
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -47,8 +49,8 @@ const EVENT: usize = 4 << 10;
 const OTHER_EVENTS: usize = 3;
 /// Connections remembered of one hit or finding.
 const CONNECTIONS: usize = 8;
-/// Findings that one host is tied to at once. With so many, another one that
-/// a hit would promote tells nothing new.
+/// Findings of one rule that a host is tied to at once. Beyond it the oldest
+/// is let go and counted; those of another rule are never touched.
 const TIES: usize = 16;
 /// Signatures counted by name, and how many of them the status shows.
 const OFTEN: usize = 200;
@@ -385,7 +387,7 @@ impl Held {
     /// make noise before or after what matters.
     fn least(&self, window: i64) -> Option<Key> {
         let old = self.newest.saturating_sub(window.saturating_mul(2));
-        let worth = |h: &Hit| (h.last > old, std::cmp::Reverse(h.severity));
+        let worth = |h: &Hit| (h.last > old, h.alone, std::cmp::Reverse(h.severity));
         let least = self.hits.values().map(worth).min()?;
         let mut same: Vec<(u64, &Key)> = (self.hits.iter())
             .filter(|(_, h)| worth(h) == least)
@@ -463,6 +465,12 @@ impl Pool {
             Some(old) => {
                 (old.first, old.last) = (old.first.min(ts), old.last.max(ts));
                 old.events += 1;
+                // The same signature can be rated otherwise by now.
+                let hit = hit();
+                if hit.severity < old.severity {
+                    (old.severity, old.category) = (hit.severity, hit.category);
+                }
+                old.alone |= hit.alone;
                 false
             }
             None => {
@@ -523,14 +531,25 @@ struct Episode {
     about: BTreeSet<Subject>,
     connections: Vec<u64>,
     evidence: Vec<Raw>,
+    /// The worst hit that belongs to it, whatever becomes of the others.
+    worst: Option<Match>,
     told: Option<Told>,
     /// When it is stored again, if it has grown.
     due: Option<i64>,
 }
 
+/// What the stored detection says. A later one says no less.
 struct Told {
+    /// Of one signature between two hosts each.
     signatures: usize,
+    kinds: usize,
+    events: u64,
+    dropped: u64,
     worst: u8,
+    confidence: Confidence,
+    followed: bool,
+    same: bool,
+    names: Vec<Arc<str>>,
     /// Signatures since then.
     more: usize,
 }
@@ -543,7 +562,8 @@ impl Episode {
     }
 
     fn bytes(&self) -> usize {
-        self.evidence.iter().map(|r| r.len()).sum()
+        let worst = self.worst.as_ref().map_or(0, |m| m.hit.bytes());
+        self.evidence.iter().map(|r| r.len()).sum::<usize>() + worst
     }
 }
 
@@ -558,6 +578,8 @@ struct Episodes {
     next: u64,
     bytes: usize,
     lost: u64,
+    /// Hosts that a finding is no longer, or never was, tied to.
+    untied: u64,
 }
 
 fn unlink<K: Eq + Hash>(map: &mut HashMap<K, Vec<u64>>, key: &K, id: u64) {
@@ -593,22 +615,46 @@ impl Episodes {
         let Some(e) = self.all.get_mut(&id) else {
             return;
         };
-        if e.about.contains(&s) || e.about.len() >= most {
+        if e.about.contains(&s) {
             return;
         }
+        if e.about.len() >= most {
+            self.untied += 1;
+            return;
+        }
+        let rule = e.rule;
+        e.about.insert(s);
         let ids = self.by_subject.entry(s).or_default();
-        if ids.len() >= TIES {
-            let old = (ids.iter()).position(|i| self.all.get(i).is_none_or(|e| e.to <= long_ago));
-            // It stays in that episode's own list, which does no harm.
-            match old {
-                Some(at) => ids.remove(at),
-                None => return,
-            };
+        let like = |i: &u64| self.all.get(i).filter(|e| e.rule == rule);
+        if ids.iter().filter(|i| like(i).is_some()).count() >= TIES
+            && let Some((to, old)) = ids.iter().filter_map(|i| Some((like(i)?.to, *i))).min()
+        {
+            ids.retain(|i| *i != old);
+            self.untied += u64::from(to > long_ago);
+            if let Some(e) = self.all.get_mut(&old) {
+                e.about.remove(&s);
+            }
         }
-        ids.push(id);
-        if let Some(e) = self.all.get_mut(&id) {
-            e.about.insert(s);
+        self.by_subject.entry(s).or_default().push(id);
+    }
+
+    /// Keeps the hit in the episode if it is the worst so far.
+    fn keep_worst(&mut self, id: u64, m: &Match, most: usize) {
+        let Some(e) = self.all.get_mut(&id) else {
+            return;
+        };
+        let rank = |m: &Match| (m.hit.severity, !m.hit.followed);
+        if e.worst.as_ref().is_some_and(|w| rank(w) <= rank(m)) {
+            return;
         }
+        let mut m = m.clone();
+        self.bytes -= e.bytes();
+        e.worst = None;
+        if self.bytes + e.bytes() + m.hit.bytes() > most {
+            m.hit.raw = None;
+        }
+        e.worst = Some(m);
+        self.bytes += e.bytes();
     }
 
     fn schedule(&mut self, id: u64, latest: i64, window: i64) {
@@ -624,6 +670,7 @@ impl Episodes {
 }
 
 /// Hits of one signature between two hosts, over all that is kept.
+#[derive(Clone)]
 struct Match {
     id: Id,
     from: End,
@@ -647,6 +694,14 @@ pub struct Signatures {
     stats: Stats,
     /// What was lost when [`Signatures::full`] was last asked.
     before: u64,
+}
+
+fn rank(c: Confidence) -> u8 {
+    match c {
+        Confidence::Low => 0,
+        Confidence::Medium => 1,
+        Confidence::High => 2,
+    }
 }
 
 fn end(e: End) -> String {
@@ -706,6 +761,7 @@ impl Signatures {
             ("events", sum(|l| l.events)),
             ("evidence", sum(|l| l.evidence)),
             ("findings", self.episodes.lost),
+            ("hosts_of_findings", self.episodes.untied),
             ("alone_over_limit", self.alone_full),
         ] {
             if n > 0 {
@@ -727,7 +783,7 @@ impl Signatures {
     /// to be forgotten since this was last asked.
     pub fn full(&mut self) -> Option<usize> {
         let hosts: u64 = self.pools.iter().map(|p| p.lost.hosts).sum();
-        let lost = hosts + self.episodes.lost + self.alone_full;
+        let lost = hosts + self.episodes.lost + self.episodes.untied + self.alone_full;
         (std::mem::replace(&mut self.before, lost) != lost).then(|| {
             self.pools.iter().map(|p| p.held.len()).sum::<usize>() + self.episodes.all.len()
         })
@@ -842,6 +898,24 @@ impl Signatures {
         }
         ids.sort_unstable();
         ids.dedup();
+        let this = LazyCell::new(|| Match {
+            id: a.id,
+            from: a.from,
+            to: a.to,
+            hit: Hit {
+                first: ts,
+                last: ts,
+                events: 1,
+                severity: a.severity,
+                followed: a.followed,
+                alone,
+                label: shared.0.clone(),
+                category: shared.1.clone(),
+                connections: a.connection.into_iter().collect(),
+                raw: Some(shared.2.clone()),
+                order: 0,
+            },
+        });
         let mut out = Vec::new();
         for id in ids {
             let Some(e) = self.episodes.all.get_mut(&id) else {
@@ -851,9 +925,18 @@ impl Signatures {
             if !(from..=to).contains(&ts) || (e.rule == ALONE && !alone) {
                 continue;
             }
-            if let Some(t) = e.told.as_mut() {
+            let rank = (a.severity, !a.followed);
+            let worse = (e.worst.as_ref()).is_none_or(|w| rank < (w.hit.severity, !w.hit.followed));
+            let e = if worse {
+                let most = self.set.max_evidence_bytes / 2;
+                self.episodes.keep_worst(id, &this, most);
+                self.episodes.all.get_mut(&id)
+            } else {
+                Some(e)
+            };
+            if let Some(t) = e.and_then(|e| e.told.as_mut()) {
                 t.more += usize::from(new);
-                if !new || (a.severity >= t.worst && t.more < t.signatures) {
+                if a.severity >= t.worst && (!new || t.more < t.signatures) {
                     self.episodes.schedule(id, latest, window);
                     continue;
                 }
@@ -917,6 +1000,7 @@ impl Signatures {
             about: BTreeSet::new(),
             connections: vec![],
             evidence: vec![],
+            worst: None,
             told: None,
             due: None,
         }
@@ -1021,9 +1105,26 @@ impl Signatures {
             };
             let m = &mut m.hit;
             (m.last, m.events) = (m.last.max(h.last), m.events + h.events);
-            m.severity = m.severity.min(h.severity);
+            if h.severity < m.severity {
+                (m.severity, m.category) = (h.severity, h.category.clone());
+            }
             m.followed |= h.followed;
             m.connections.extend(&h.connections);
+        }
+        if let Some(w) = &e.worst {
+            let same = |m: &&mut Match| (m.id, m.from, m.to) == (w.id, w.from, w.to);
+            match merged.iter_mut().find(same) {
+                Some(m) => {
+                    if w.hit.severity < m.hit.severity {
+                        m.hit.severity = w.hit.severity;
+                        m.hit.category = w.hit.category.clone();
+                    }
+                    m.hit.followed |= w.hit.followed;
+                    m.hit.connections.extend(&w.hit.connections);
+                    m.hit.raw = w.hit.raw.clone().or(m.hit.raw.take());
+                }
+                None => merged.push(w.clone()),
+            }
         }
         merged.sort_by(|a, b| {
             let of = |m: &Match| (m.hit.severity, !m.hit.followed, m.hit.first);
@@ -1053,30 +1154,67 @@ impl Signatures {
             self.episodes.schedule(id, latest, window);
             return None;
         }
-        let d = self.detection(e, &found, dropped);
-        let n = found.len();
-        let e = self.episodes.all.get_mut(&id)?;
+        let told = self.told(e, &found, dropped);
+        let d = self.detection(e, &found, &told);
         let first = e.told.is_none();
-        e.told = Some(Told {
-            signatures: n,
-            worst: severity,
-            more: 0,
-        });
+        let e = self.episodes.all.get_mut(&id)?;
+        e.told = Some(told);
+        self.episodes
+            .keep_worst(id, &found[0], self.set.max_evidence_bytes / 2);
         if !first {
             self.stats.updates += 1;
         }
         Some(d)
     }
 
-    fn detection(&self, e: &Episode, found: &[Match], dropped: u64) -> Detection {
-        let worst = &found[0];
-        let events: u64 = found.iter().map(|m| m.hit.events).sum::<u64>() + dropped;
-        let (n, secs) = (found.len(), self.set.window_secs);
-        let kinds = found.iter().map(|m| m.id);
-        let kinds = kinds.collect::<std::collections::HashSet<_>>().len();
-        let followed = found.iter().any(|m| m.hit.followed);
+    /// What there is to say now, and no less than was said before.
+    fn told(&self, e: &Episode, found: &[Match], dropped: u64) -> Told {
+        let kinds: HashSet<Id> = found.iter().map(|m| m.id).collect();
         let mut same = found.iter().flat_map(|m| &m.hit.connections);
-        let same = e.rule != ALONE && same.any(|c| e.connections.contains(c));
+        let strong = found.iter().any(|m| m.hit.followed && m.hit.severity <= 2);
+        let confidence = match (e.confidence, strong) {
+            (Confidence::High, true) => Confidence::High,
+            (_, true) | (Confidence::High, false) => Confidence::Medium,
+            _ => Confidence::Low,
+        };
+        let mut now = Told {
+            signatures: found.len(),
+            kinds: kinds.len(),
+            events: found.iter().map(|m| m.hit.events).sum::<u64>() + dropped,
+            dropped,
+            worst: found[0].hit.severity,
+            confidence,
+            followed: found.iter().any(|m| m.hit.followed),
+            same: e.rule != ALONE && same.any(|c| e.connections.contains(c)),
+            names: vec![],
+            more: 0,
+        };
+        // The worst, then what was named before, then the others.
+        let before = e.told.iter().flat_map(|t| &t.names);
+        let labels = found.iter().map(|m| &m.hit.label);
+        for l in labels.clone().take(1).chain(before).chain(labels) {
+            if now.names.len() < self.shown && !now.names.contains(l) {
+                now.names.push(l.clone());
+            }
+        }
+        if let Some(t) = &e.told {
+            now.signatures = now.signatures.max(t.signatures);
+            now.kinds = now.kinds.max(t.kinds);
+            now.events = now.events.max(t.events);
+            now.dropped = now.dropped.max(t.dropped);
+            now.worst = now.worst.min(t.worst);
+            now.followed |= t.followed;
+            now.same |= t.same;
+            if rank(t.confidence) > rank(now.confidence) {
+                now.confidence = t.confidence;
+            }
+        }
+        now
+    }
+
+    fn detection(&self, e: &Episode, found: &[Match], told: &Told) -> Detection {
+        let worst = &found[0];
+        let secs = self.set.window_secs;
         let category = match &*worst.hit.category {
             "" => String::new(),
             c => format!("{c}, "),
@@ -1087,32 +1225,22 @@ impl Signatures {
             format!("{}; within {secs} s of that ", e.summary)
         };
         summary += &format!(
-            "{events} hits of {kinds} signatures, the worst: {} ({category}severity {}) from {} to {}",
+            "{} hits of {} signatures, the worst: {} ({category}severity {}) from {} to {}",
+            told.events,
+            told.kinds,
             worst.hit.label,
             worst.hit.severity,
             end(worst.from),
             end(worst.to),
         );
-        if same {
+        if told.same {
             summary += ", in the same connection";
         }
-        if !followed {
+        if !told.followed {
             summary += "; no connection was followed, so the addresses may be forged";
         }
-        if dropped > 0 {
+        if told.dropped > 0 {
             summary += "; there were more kinds than could be kept";
-        }
-        let strong = found.iter().any(|m| m.hit.followed && m.hit.severity <= 2);
-        let confidence = match (e.confidence, strong) {
-            (Confidence::High, true) => Confidence::High,
-            (_, true) | (Confidence::High, false) => Confidence::Medium,
-            _ => Confidence::Low,
-        };
-        let mut values: Vec<String> = Vec::new();
-        for m in found {
-            if values.len() < self.shown && !values.iter().any(|v| **v == *m.hit.label) {
-                values.push(m.hit.label.to_string());
-            }
         }
         let mut bytes = 0;
         let hits = found.iter().filter_map(|m| m.hit.raw.as_ref());
@@ -1124,15 +1252,15 @@ impl Signatures {
             });
         Detection {
             rule: together(e.rule).unwrap_or(ALONE),
-            confidence,
+            confidence: told.confidence,
             entity: e.entity.clone(),
             ts_micros: e.anchor,
             summary,
             counted: "signatures between two hosts",
-            observed: n,
+            observed: told.signatures,
             threshold: 1,
             window_secs: secs,
-            values,
+            values: told.names.iter().map(|n| n.to_string()).collect(),
             evidence: evidence.map(parsed).collect(),
         }
     }

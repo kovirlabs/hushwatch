@@ -589,3 +589,179 @@ fn reading_again_from_any_place_makes_no_other_report() {
         assert_eq!(both, whole, "stopped at {stop}");
     }
 }
+
+/// The versions of a report as they are stored one after the other must only
+/// get stronger.
+fn only_grows(versions: &[&Detection]) {
+    let rank = |c| match c {
+        Confidence::High => 2,
+        Confidence::Medium => 1,
+        Confidence::Low => 0,
+    };
+    for v in versions.windows(2) {
+        assert!(rank(v[0].confidence) <= rank(v[1].confidence), "{v:#?}");
+        assert!(v[0].observed <= v[1].observed, "{v:#?}");
+        let named = |s: &String| v[1].values.contains(s);
+        assert!(v[0].values.iter().all(named), "{v:#?}");
+        let forged = |d: &Detection| d.summary.contains("may be forged");
+        assert!(forged(v[0]) || !forged(v[1]), "{v:#?}");
+    }
+}
+
+#[test]
+fn many_other_findings_do_not_hide_a_hit_that_counts_alone() {
+    for accounts in [16, 40] {
+        let mut lines = Vec::new();
+        for user in 0..accounts {
+            // WHO takes part in stuffing every one of these accounts.
+            for i in 0..8 {
+                let src = format!("10.0.0.{}", i + 1);
+                lines.push(failed(1000 + i, &src, &format!("account{user}")));
+            }
+        }
+        let s = sig(1900, 3, WHO, "203.0.113.9");
+        lines.push(
+            Sig {
+                severity: 1,
+                category: MALWARE,
+                ..s
+            }
+            .line(),
+        );
+        let all = Run::all("", &lines);
+        assert_eq!(of(&all, "stuffing").len(), accounts);
+        assert_eq!(of(&all, "signature").len(), 1, "{accounts}");
+        // Room for so many findings of a host there is not, and that is said.
+        assert_eq!(of(&all, "table_full").is_empty(), accounts <= 16);
+    }
+}
+
+#[test]
+fn a_flood_of_findings_of_one_rule_does_not_hide_another() {
+    let mut lines = Vec::new();
+    for user in 0..40 {
+        for i in 0..8 {
+            let src = format!("10.0.0.{}", i + 1);
+            lines.push(failed(1000 + i, &src, &format!("account{user}")));
+        }
+    }
+    lines.push(touch(1100, WHO));
+    lines.push(sig(1200, 7, WHO, "10.0.0.9").line());
+    let all = Run::all("", &lines);
+    assert_eq!(of(&all, "signature_and_canary").len(), 1);
+}
+
+#[test]
+fn a_host_full_of_worse_hits_still_reports_one_that_counts_alone() {
+    let cfg = "[signatures]\nalone_severity = 2";
+    // Also when it is told so late that it is the first to be let go of.
+    for at in [5001, 1000] {
+        let mut lines: Vec<Line> = (0..64)
+            .map(|i| {
+                Sig {
+                    severity: 1,
+                    ..sig(5000, 100 + i, WHO, "10.0.0.9")
+                }
+                .line()
+            })
+            .collect();
+        let s = sig(at, 3, WHO, "203.0.113.9");
+        lines.push(
+            Sig {
+                category: MALWARE,
+                ..s
+            }
+            .line(),
+        );
+        let all = Run::all(cfg, &lines);
+        assert_eq!(of(&all, "signature").len(), 1, "at {at}");
+        assert_eq!(of(&all, "signature")[0].values, ["1:3 invented 3"]);
+    }
+}
+
+#[test]
+fn a_report_does_not_get_weaker_when_its_hits_are_forgotten() {
+    // Two hosts have room in each part.
+    let cfg = "[signatures]\nmax_entities = 8";
+    let worst = |followed| {
+        let s = sig(1010, 7, WHO, "10.0.0.9");
+        Sig {
+            severity: 1,
+            category: MALWARE,
+            followed,
+            ..s
+        }
+        .line()
+    };
+    let others = |lines: &mut Vec<Line>| {
+        for i in 0..6 {
+            let (a, b) = (format!("10.0.5.{}", i + 1), format!("10.0.6.{}", i + 1));
+            for followed in [true, false] {
+                lines.push(
+                    Sig {
+                        followed,
+                        ..sig(1020, 50, &a, &b)
+                    }
+                    .line(),
+                );
+            }
+        }
+    };
+    for followed in [true, false] {
+        for mild in 1..5 {
+            let mut lines = vec![touch(1000, WHO), worst(followed)];
+            // Also a second one, that gives the confidence but is not the worst.
+            lines.push(sig(1011, 8, WHO, "10.0.0.9").line());
+            others(&mut lines);
+            for i in 0..mild {
+                let s = sig(1030, 60 + i, WHO, "10.0.0.8");
+                lines.push(
+                    Sig {
+                        severity: 3,
+                        followed: false,
+                        ..s
+                    }
+                    .line(),
+                );
+            }
+            others(&mut lines);
+            lines.push(
+                Sig {
+                    severity: 3,
+                    followed: false,
+                    ..sig(1040, 60, WHO, "10.0.0.8")
+                }
+                .line(),
+            );
+            lines.push(touch(9000, "10.0.0.66"));
+            let all = Run::all(cfg, &lines);
+            for rule in ["signature_and_canary", "signature"] {
+                let d = of(&all, rule);
+                assert!(!d.is_empty());
+                only_grows(&d);
+                let last = d.last().unwrap();
+                assert_eq!(last.values[0], "1:7 invented 7", "{last:#?}");
+                assert!(last.summary.contains("the worst: 1:7"), "{}", last.summary);
+                let shown = |e: &Value| e["alert"]["signature_id"] == 7;
+                assert!(last.evidence.iter().any(shown));
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_signature_can_come_back_worse() {
+    // The rule set was updated in between, or a gateway sees a higher risk.
+    let mild = sig(1010, 7, WHO, "203.0.113.9");
+    let s = sig(1020, 7, WHO, "203.0.113.9");
+    let worse = Sig {
+        severity: 1,
+        category: MALWARE,
+        ..s
+    };
+    let all = Run::all("", &[touch(1000, WHO), mild.line(), worse.line()]);
+    let d = of(&all, "signature_and_canary");
+    assert_eq!(d.len(), 2, "{d:#?}");
+    assert!(d[1].summary.contains("severity 1"), "{}", d[1].summary);
+    assert_eq!(of(&all, "signature").len(), 1);
+}
