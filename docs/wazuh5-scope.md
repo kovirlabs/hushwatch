@@ -1,6 +1,7 @@
 # Scope: hushwatch with Wazuh 5.0, without Java
 
-Date: 2026-12-24   Status: **proposal, waiting for Evan's approval**. Nothing here is built.
+Date: 2026-12-24   Status: **direction and W0 approved by Evan, 2026-12-24**. W1 to W5 are
+decided from what W0 shows. Nothing here is built.
 
 Read for this: the source and documentation of Wazuh's manager, indexer
 plugins, dashboard plugins and Docker files at tag `v5.0.0`. Nothing was run
@@ -176,12 +177,12 @@ has no place for what hushwatch knows. Three views to start with:
 The search page in `hushwatch-index` is the starting point, and D10 wraps the
 same pages in Tauri.
 
-## Decisions for Evan
+## Decisions (Evan, 2026-12-24)
 
-1. **Direction:** hushwatch as its own product with Wazuh as a supported
-   source (recommended), or a full drop-in for the indexer?
-2. **Start with W0 only**, then decide on W1 to W5 from what it shows?
-3. **4.14:** keep supporting it as it is now, with no new work (recommended),
-   or drop it?
-4. **Order:** W0 before D4 (recommended, because it settles which events D4
-   acts on), with W1 onward placed after that?
+1. **Direction:** hushwatch is its own product, with Wazuh as a supported source.
+2. **W0 only** for now. W1 to W5 are decided from what it shows.
+3. **4.14** stays supported as it is, with no new work.
+4. **Order:** W0 comes before D4.
+5. **UniFi on 5.0:** decoders and rules for Ubiquiti gear in 5.0's formats, as a
+   separate release, so that the 4.14 version stays available. They live with
+   the existing UniFi rules, not in this repo. W0's lab is where they are tested.
