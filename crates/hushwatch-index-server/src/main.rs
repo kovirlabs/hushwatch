@@ -21,7 +21,9 @@ const HELP: &str = "hushwatch-index: search and indexer for Wazuh
 
 Environment (default):
   HUSHWATCH_INDEX_DATA         folder for all data (./data)
-  HUSHWATCH_INDEX_USERS        file of name:role:password lines; role is admin or reader (required)
+  HUSHWATCH_INDEX_USERS        file of name:role:password lines (required). Roles: reader searches and sees
+                               devices; owner also names, confirms and deletes devices; admin writes to
+                               indices and sees no devices; engine is for hushwatch-engine
   HUSHWATCH_INDEX_LISTEN       address of the HTTPS API (127.0.0.1:9200)
   HUSHWATCH_INDEX_TLS_CERT     certificate chain, PEM (required unless PLAIN is set)
   HUSHWATCH_INDEX_TLS_KEY      private key, PEM (required unless PLAIN is set)

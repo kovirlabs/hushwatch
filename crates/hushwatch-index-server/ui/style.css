@@ -54,4 +54,36 @@ th, td { padding: .25rem .5rem; border-bottom: 1px solid var(--line); vertical-a
 .detail table button { padding: 0 .35rem; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 #more { margin: .8rem 0; }
+a { color: var(--accent); }
+nav { display: flex; gap: .8rem; }
+nav a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
+.devices main { display: block; max-width: 60rem; }
+.devices h2 { font-size: 1rem; margin: 1.4rem 0 .3rem; overflow-wrap: anywhere; }
+.devices p { margin: .3rem 0; }
+.devices ul { margin: .3rem 0; padding-left: 1.2rem; }
+.devices li, .devices dd { overflow-wrap: anywhere; }
+.devices #said:not(:empty) { margin: .6rem 1rem 0; color: var(--accent); }
+.devices #find { flex: 1; }
+.devices #text { width: 100%; max-width: 24rem; }
+.devices ul.rows { list-style: none; padding: 0; border-top: 1px solid var(--line); }
+.devices ul.rows li { padding: .5rem .2rem; border-bottom: 1px solid var(--line); }
+.devices ul.inline { display: flex; flex-wrap: wrap; gap: .1rem 1.2rem; list-style: none; padding: 0; }
+.devices dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .2rem 1rem; margin: .6rem 0; }
+.devices dt { color: var(--soft); }
+.devices dd { margin: 0; }
+.devices td:nth-child(n+2) { width: 9rem; font-variant-numeric: tabular-nums; }
+.devices fieldset { border: 1px solid var(--line); border-radius: 4px; margin: .5rem 0; }
+.devices #name { width: 20rem; max-width: 100%; }
+.soft { color: var(--soft); }
+.bad, .danger { color: var(--bad); }
+.danger, .warn { border: 1px solid var(--bad); }
+.warn { border-radius: 4px; padding: .5rem .7rem; }
+.sure { border: 1px solid var(--line); border-radius: 4px; margin: .5rem 0; padding: .3rem .7rem .7rem; }
+.badge { display: inline-block; border: 1px solid var(--line); border-radius: 4px; padding: 0 .35rem; margin-right: .2rem; font-size: .8rem; }
+.badge.good { border-color: var(--accent); color: var(--accent); }
+.badge.bad { border-color: var(--bad); }
+/* Text of a stranger. Whatever is piled up in it stays in its line. */
+.said { overflow: hidden; overflow-wrap: anywhere; }
+.odd { color: var(--bad); font: .8em ui-monospace, monospace; }
+@media (max-width: 45rem) { .devices td:nth-child(n+2) { width: 6.5rem; } .devices input, .devices button { padding: .5rem .6rem; } }
 @media (max-width: 45rem) { main { grid-template-columns: minmax(0, 1fr); } .detail table td:first-child { width: 8rem; } }

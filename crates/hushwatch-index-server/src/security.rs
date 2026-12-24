@@ -1,14 +1,13 @@
 //! The calls the dashboard's security plug-in makes. There is one tenant
 //! and two roles; users are managed in the users file, not here.
 
-use crate::auth::Role;
 use crate::http::{Call, Reply};
 use hushwatch_index_store::{Error, Result};
 use serde_json::json;
 
 pub fn route(c: &Call, path: &[&str]) -> Result<Reply> {
     let u = &c.user;
-    let admin = u.role == Role::Admin;
+    let admin = u.role.writes();
     let backend = if admin { "admin" } else { "readall" };
     let roles = if admin {
         json!(["own_index", "all_access"])

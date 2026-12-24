@@ -1,5 +1,5 @@
-//! The search page. Its files are part of the program and it loads nothing
-//! from anywhere else.
+//! The search page and the page about devices. Their files are part of the
+//! program, and they load nothing from anywhere else.
 
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
@@ -23,6 +23,14 @@ pub fn serve(path: &[String], accept: &str) -> Option<Response> {
         ["_ui", "app.js"] => (
             "text/javascript; charset=UTF-8",
             include_str!("../ui/app.js"),
+        ),
+        ["_ui", "devices"] => (
+            "text/html; charset=UTF-8",
+            include_str!("../ui/devices.html"),
+        ),
+        ["_ui", "devices.js"] => (
+            "text/javascript; charset=UTF-8",
+            include_str!("../ui/devices.js"),
         ),
         ["_ui", "style.css"] => ("text/css; charset=UTF-8", include_str!("../ui/style.css")),
         ["_ui", "icon.svg"] | ["favicon.ico"] => ("image/svg+xml", include_str!("../ui/icon.svg")),
