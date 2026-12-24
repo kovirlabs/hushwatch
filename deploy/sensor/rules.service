@@ -1,0 +1,8 @@
+[Unit]
+Description=Update Suricata's signatures
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/sbin/hushwatch-rules /home/sensor/hushwatch
