@@ -15,6 +15,7 @@ use crate::mapping::{FieldDef, Kind, bool_of, float_of, int_of};
 use crate::query::{self, Q};
 use crate::search::{Fetch, Scope, SortBy, parse_sort};
 use crate::tally;
+use crate::templates;
 use jiff::tz::TimeZone;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -792,7 +793,7 @@ pub(crate) fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
             desc,
             missing,
         } => {
-            let d = s.field(field)?;
+            let d = s.quantity(field)?;
             let fmt = format.clone().unwrap_or_else(|| {
                 d.as_ref()
                     .map_or(dates::DEFAULT_FORMAT.into(), |d| d.format.clone())
@@ -842,7 +843,7 @@ pub(crate) fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
             bounds,
             keyed,
         } => {
-            let d = s.field(field)?;
+            let d = s.quantity(field)?;
             let floor = |v: f64| ((v - offset) / interval).floor() as i64;
             let mut parts = match &d {
                 None => BTreeMap::new(),
@@ -940,7 +941,7 @@ pub(crate) fn one(s: &Scope, a: &Agg, docs: &Docs) -> Result<Value> {
             format,
             tz,
         } => {
-            let d = s.field(field)?;
+            let d = s.quantity(field)?;
             spend(s, ranges.len())?;
             let is_date = *date || d.as_ref().is_some_and(|d| d.kind == Kind::Date);
             let fmt = format.clone().unwrap_or_else(|| {
@@ -1169,6 +1170,7 @@ pub(crate) fn date_rows<T>(
 pub(crate) fn term_head(k: &Key, kind: Kind, fmt: &str) -> Map<String, Value> {
     let mut b = Map::new();
     let key = match k {
+        Key::I(v) if kind == Kind::Template => json!(templates::show(*v)),
         Key::I(v) => json!(v),
         Key::F(v) => json!(key_f(*v)),
         Key::S(v) => json!(v),
@@ -1254,7 +1256,10 @@ fn numbers(s: &Scope, docs: &Docs, field: &str, missing: Option<f64>) -> Result<
     let Some(d) = s.field(field)? else {
         return Ok(missing.map_or(vec![], |m| vec![m; total(docs) as usize]));
     };
-    if matches!(d.kind, Kind::Keyword | Kind::Ip | Kind::GeoPoint) {
+    if matches!(
+        d.kind,
+        Kind::Keyword | Kind::Ip | Kind::GeoPoint | Kind::Template
+    ) {
         return Err(Error::illegal(format!(
             "Field [{field}] of type [{}] is not supported for this aggregation",
             d.ty
@@ -1496,6 +1501,7 @@ fn terms(
     );
     let show = |k: &Key| match k {
         Key::S(s) => s.clone(),
+        Key::I(i) if kind == Kind::Template => templates::show(*i),
         Key::I(i) => i.to_string(),
         Key::F(b) => java_double(key_f(*b)),
     };
@@ -1505,6 +1511,9 @@ fn terms(
             Kind::Keyword | Kind::Ip => Key::S(plain(v)),
             Kind::Float => f_key(float_of(v).ok_or_else(|| Error::parsing("bad [missing]"))?),
             Kind::Date => Key::I(dates::math(&plain(v), &fmt, &TimeZone::UTC, s.now, false)?),
+            Kind::Template => {
+                Key::I(templates::read(v).ok_or_else(|| Error::parsing("bad [missing]"))?)
+            }
             _ => Key::I(
                 int_of(v)
                     .or(bool_of(v).map(i64::from))
@@ -1658,7 +1667,12 @@ fn terms(
         for ((by, desc), m) in order.iter().zip(&by_sub) {
             let o = match by {
                 By::Count => x.1.cmp(&y.1),
-                By::Key => x.0.cmp(&y.0),
+                By::Key => match (&x.0, &y.0) {
+                    (Key::I(a), Key::I(b)) if kind == Kind::Template => {
+                        (*a as u64).cmp(&(*b as u64))
+                    }
+                    (a, b) => a.cmp(b),
+                },
                 By::Sub(..) => cmp_f64(m[&x.0], m[&y.0]),
             };
             let o = if *desc { o.reverse() } else { o };

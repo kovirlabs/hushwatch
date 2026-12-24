@@ -11,6 +11,7 @@ use crate::index::{Fields, Idx, id_of, source_of};
 use crate::mapping::{FieldDef, Kind, Mapping, Parsed, Val, bool_of, glob, int_of};
 use crate::query::{self, Q};
 use crate::source;
+use crate::templates;
 use jiff::tz::TimeZone;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
@@ -410,6 +411,18 @@ impl<'a> Scope<'a> {
         Ok(Some(d))
     }
 
+    /// The same for what counts with the values. A template number is not a
+    /// quantity.
+    pub fn quantity(&self, name: &str) -> Result<Option<FieldDef>> {
+        let d = self.field(name)?;
+        if d.as_ref().is_some_and(|d| d.kind == Kind::Template) {
+            return Err(Error::illegal(format!(
+                "[{name}] is a template number: it can be counted, grouped by and filtered by, not calculated with or sorted on"
+            )));
+        }
+        Ok(d)
+    }
+
     pub fn col(&self, i: usize, path: &str, d: &FieldDef) -> Result<Col> {
         let t = &self.targets[self.segs[i].0];
         let name = path
@@ -461,7 +474,7 @@ impl<'a> Scope<'a> {
         for s in order {
             defs.push(match &s.key {
                 SortKey::Field(f) => {
-                    let d = self.field(f)?;
+                    let d = self.quantity(f)?;
                     if d.is_none() && !s.unmapped_ok && !self.targets.is_empty() {
                         return Err(Error::new(
                             400,
@@ -702,7 +715,15 @@ impl<'a> Scope<'a> {
             let fast = t.searcher.segment_reader(s as u32).fast_fields();
             Ok(if on { Some(fast.u64(name)?) } else { None })
         };
+        let mut own = Vec::new();
+        for (name, _) in &f.docvalues {
+            if let Some(d) = templates::def(name) {
+                let r = t.searcher.segment_reader(s as u32);
+                own.push((&name[..], d.kind, Col::open(r, name, d)?));
+            }
+        }
         Ok(HitReader {
+            own,
             target: t,
             seg: s as u32,
             fetch: f,
@@ -725,6 +746,8 @@ struct HitReader<'a, 'b> {
     version: Option<Column<u64>>,
     seq: Option<Column<u64>>,
     find: Option<(highlight::Find, &'b highlight::Options)>,
+    /// Fields asked for that `_source` does not have ([`templates`]).
+    own: Vec<(&'b str, Kind, Col)>,
     /// The values asked for can be had without reading the whole document.
     partly: bool,
 }
@@ -757,7 +780,11 @@ impl HitReader<'_, '_> {
         let m = &self.target.mapping;
         if !self.fetch.docvalues.is_empty() || self.find.is_some() {
             let p = m.parse(src).unwrap_or_default();
-            let fields = doc_values(m, &p, &self.fetch.docvalues);
+            let mut fields = doc_values(m, &p, &self.fetch.docvalues);
+            for (name, kind, col) in &self.own {
+                let v = own_value(*kind, col, h.doc);
+                fields.extend(v.map(|v| (name.to_string(), json!([v]))));
+            }
             if !fields.is_empty() {
                 out.insert("fields".into(), Value::Object(fields));
             }
@@ -1171,6 +1198,21 @@ impl Part<'_> {
             _ => Sv::Int(int),
         })
     }
+}
+
+/// The value of a field of [`templates`]; a document has one at most.
+fn own_value(kind: Kind, col: &Col, doc: u32) -> Option<Value> {
+    if let Col::Str(c) = col {
+        let mut s = String::new();
+        let ord = c.term_ords(doc).next()?;
+        return (c.ord_to_str(ord, &mut s).ok()?).then(|| json!(s));
+    }
+    let mut v = None;
+    col.ints(doc, |n| v = Some(n));
+    v.map(|n| match kind {
+        Kind::Template => json!(templates::show(n)),
+        _ => json!(n),
+    })
 }
 
 fn doc_values(m: &Mapping, p: &Parsed, want: &[(String, Option<String>)]) -> Map<String, Value> {

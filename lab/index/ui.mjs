@@ -14,6 +14,8 @@ const EVIL = [
   '<script>window.hit=1</script>', '<img src=x onerror="window.hit=1">', '"><svg onload=window.hit=1>',
   "javascript:window.hit=1", '</td></tr></table><iframe src="https://evil.example/"></iframe>', '\u202Eevil\u0000<b>x</b>', '{{constructor.constructor("window.hit=1")()}}',
 ];
+// Not the same as the agent's name, which a template would replace.
+const inLog = (e) => e.replace('hit=1', 'hit=true').replace('evil', 'bad');
 const now = Date.now();
 const day = new Date(now).toISOString().slice(0, 10).replaceAll('-', '.');
 const docs = [];
@@ -21,7 +23,7 @@ for (let i = 0; i < 120; i += 1) {
   const e = i < EVIL.length ? EVIL[i] : null;
   docs.push({
     '@timestamp': new Date(now - i * 20000).toISOString(), agent: { name: e || `host-${i % 3}` }, data: { srcip: `192.0.2.${i % 9}` },
-    rule: { level: 1 + (i % 12), description: e || `rule ${i % 5}`, groups: ['generated', e || 'plain'] }, location: 'generated', full_log: e || `line ${i}`,
+    rule: { level: 1 + (i % 12), description: e || `rule ${i % 5}`, groups: ['generated', e || 'plain'] }, location: 'generated', full_log: e ? inLog(e) : `line ${i}`,
     ...(e ? { [`odd ${e.replaceAll('.', '')}`.slice(0, 40)]: e } : {}),
   });
 }
@@ -75,6 +77,28 @@ const want = docs.filter((d) => d.rule.level >= 11 && d.data.srcip !== '192.0.2.
 check((await status()).startsWith(`${want} events`), 'a typed query finds what it should', `${want}: ${await page.textContent('#status')}`);
 await page.goBack();
 check((await status()).startsWith('120 events'), 'the back button goes back', await page.textContent('#status'));
+// Grouping. The plain lines are one template, and each hostile one its own.
+const rows = page.locator('#events tbody tr.group');
+await page.selectOption('#view', 'templates');
+const groups = await status();
+check(groups.startsWith('120 events') && await rows.count() === EVIL.length + 1, 'alerts are grouped by message', `${await rows.count()}: ${groups}`);
+const top = await rows.first().locator('td').allTextContents();
+const at = (d) => { const p = (n) => String(n).padStart(2, '0'); const t = new Date(d['@timestamp']); return `${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}`; };
+check(top[0] === '113' && top[3] === 'generated' && top[4] === 'line <n>', 'the biggest group is first', JSON.stringify(top));
+check(top[1].endsWith(at(docs[119])) && top[2].endsWith(at(docs[EVIL.length])), 'with the times it was first and last seen', JSON.stringify(top));
+check((await page.textContent('#events tbody')).includes('<<script>window.hit='), 'a hostile message is shown as text');
+check(await page.evaluate(() => window.hit) === undefined && await page.locator('main script, main iframe, main img, main b, main svg svg').count() === 0, 'and none became an element or ran');
+if (process.env.OUT) await page.screenshot({ path: `${process.env.OUT}/groups.png`, fullPage: true });
+await rows.first().click();
+check((await status()).startsWith('113 events') && await page.inputValue('#view') === 'events', 'a group leads to its alerts', await page.textContent('#status'));
+check((await page.textContent('#filters')).includes('@hushwatch:template: '), 'by a filter that can be removed');
+await page.goBack();
+check((await status()).startsWith('120 events') && await rows.count() === EVIL.length + 1, 'and back');
+await page.goBack();
+check((await status()).startsWith('120 events') && await rows.count() === 0, 'and back to single events');
+await page.selectOption('#index', 'hushwatch-detections-*'); await status();
+check(await page.isHidden('#view'), 'only Wazuh alerts can be grouped');
+await page.selectOption('#index', 'wazuh-alerts-*'); await status();
 await page.fill('#query', 'rule.level:['); await page.press('#query', 'Enter'); await page.waitForTimeout(600);
 check(await page.isVisible('#error'), 'a query with a mistake shows an error', await page.textContent('#status'));
 await page.fill('#query', ''); await page.press('#query', 'Enter'); await status();

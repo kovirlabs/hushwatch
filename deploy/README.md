@@ -31,6 +31,12 @@ cannot open. The search page takes the user `reader` and the password in
 ssh -L 5680:127.0.0.1:5680 USER@THIS-MACHINE     # then http://127.0.0.1:5680/_ui/
 ```
 
+"Grouped by message" next to the choice of index folds alerts whose messages
+differ only in names, addresses and numbers into one row for each log file or
+sender, with a count and the first and last time; a click shows the alerts.
+Alerts stored before this was added have no group. In a template, `<ip>` and
+the like stand for what was left out, and `<<` is a plain `<`.
+
 Indices: `wazuh-alerts-4.x-*` (alerts), `hushwatch-detections-*` (what the
 engine found, with the evidence), `hushwatch-engine-status` (its counters).
 

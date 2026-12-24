@@ -13,6 +13,7 @@ use crate::mapping::{
     int_of,
 };
 use crate::query::{ALL, Bool, Leaf, Q, Range};
+use crate::templates;
 use crate::text::{words, words_at};
 use crate::zones;
 use jiff::tz::TimeZone;
@@ -272,6 +273,15 @@ impl M {
                 let at = |up| dates::math(&plain(v), &d.format, &TimeZone::UTC, now, up);
                 M::Ints(vec![at(false)?..=at(true)?])
             }
+            Kind::Template => {
+                let n = templates::read(v).ok_or_else(|| {
+                    shard(
+                        field,
+                        format!("a template number has 16 hex digits, not [{}]", plain(v)),
+                    )
+                })?;
+                M::Ints(vec![n..=n])
+            }
             Kind::GeoPoint | Kind::Stored => {
                 return Err(shard(
                     field,
@@ -398,7 +408,7 @@ impl M {
                     }),
                 )
             }
-            Kind::GeoPoint | Kind::Stored => {
+            Kind::Template | Kind::GeoPoint | Kind::Stored => {
                 return Err(shard(
                     field,
                     format!(

@@ -110,3 +110,29 @@ cargo run --release -p hushwatch-index-bench -- smoke
 
 runs all of the above on 3000 alerts in under ten minutes, on a busy machine too.
 It proves that the tool works. Its times mean nothing and are not kept.
+
+## The cost of template numbers
+
+hushwatch-index stores a template number, its version and the template text
+with every Wazuh alert (`docs/status/T2.md`). The same tool measures what that
+costs, with one image run twice: as delivered, and with
+`HUSHWATCH_INDEX_TEMPLATES=0`. **It has not been run on a quiet machine yet,
+so there are no figures here.**
+
+```
+docker compose --project-directory deploy build index
+cargo run --release -p hushwatch-index-bench -- prepare
+cargo run --release -p hushwatch-index-bench -- run --machine NAME --compare templates
+```
+
+It writes `runs/NAME/<date>-t2-template-column.json` and a `.txt` next to it,
+with the same preflight and figures as above; writing speed, disk and memory
+are the ones to look at. The ninety searches are compared as well and must
+be the same. The container and volume are named `hushwatch-bench-templates`,
+so this run does not remove those of the other benchmark; the two should
+still not run at the same time. The full run has 12 measurements;
+`--repeats` and `--sizes` make it shorter. `smoke --compare templates` proves
+that it works.
+
+The generated alerts have few different templates, as real ones do. The cost
+of an index filled up to its limit of different templates is not part of this.
