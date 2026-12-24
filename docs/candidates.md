@@ -104,11 +104,7 @@ release candidate. It changes what hushwatch builds on:
   an alerting monitor.
 - Filebeat is gone; the manager writes to the indexer itself.
 
-So `hushwatch-index` replaces the 4.14 indexer, but with 5.0 it would store
-events and detect nothing. Options: stay on 4.14 for as long as it is
-supported (end date not found yet); evaluate Sigma rules in
-`hushwatch-engine` (already planned for `tw-rules`); or replace the manager's
-part as well. Decide before D4.
+Plan and decisions: [wazuh5-scope.md](wazuh5-scope.md).
 
 Source: Wazuh's 5.0.0 announcement and `docs/guide/migration/rules-4x-to-5x.md`
 in `wazuh/wazuh`, read on 2026-12-24.
