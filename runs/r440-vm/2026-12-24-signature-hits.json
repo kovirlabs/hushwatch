@@ -1,0 +1,57 @@
+{
+  "what": "cost of a signature hit in the rules, on generated events",
+  "machine": "PowerEdge R440 (VM with 24 processors)",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-rules --example signatures -- MACHINE",
+  "events": 50000,
+  "reading_a_hit_ns": 10852,
+  "the_same_signature_again": {
+    "ns_per_event": 7183.0,
+    "fastest": 7031.0,
+    "slowest": 7418.0,
+    "reports_stored": 0
+  },
+  "always_another_signature_between_two_hosts": {
+    "ns_per_event": 15485.0,
+    "fastest": 15352.0,
+    "slowest": 15638.0,
+    "reports_stored": 0
+  },
+  "always_another_signature_and_a_canary_touched": {
+    "ns_per_event": 16401.0,
+    "fastest": 15987.0,
+    "slowest": 16525.0,
+    "reports_stored": 7
+  },
+  "always_another_forged_sender": {
+    "ns_per_event": 14166.0,
+    "fastest": 14024.0,
+    "slowest": 15496.0,
+    "reports_stored": 1
+  },
+  "connections_without_hits": {
+    "ns_per_event": 6630.0,
+    "fastest": 6261.0,
+    "slowest": 8399.0,
+    "reports_stored": 0
+  },
+  "connections_after_the_forged_senders": {
+    "ns_per_event": 6298.0,
+    "fastest": 6188.0,
+    "slowest": 6569.0,
+    "reports_stored": 0
+  },
+  "status_after_a_flood_ns": 10906,
+  "memory_after_a_flood": {
+    "hosts": 3188,
+    "hits": 31988,
+    "lost": {
+      "events": 399872,
+      "evidence": 514575,
+      "hosts": 36814
+    },
+    "kib_before": 40356,
+    "kib_after": 66932
+  }
+}
