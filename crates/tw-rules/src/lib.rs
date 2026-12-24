@@ -20,7 +20,8 @@
 //! makes something an answer: a tool that saw the other side begin, the other
 //! direction seen earlier, or a broadcast that asked for it. Ports are no
 //! evidence, since whoever scans chooses his own; what only looks like an
-//! answer waits for evidence, and without any is counted by itself. No source
+//! answer waits for evidence, and without any is counted by itself, as is a
+//! connection that was under way when it was first seen. No source
 //! is ahead of the others, so that the rest still count when one falls silent.
 //!
 //! A connection is told when it ends, so events can be hours late. They are
@@ -135,6 +136,7 @@ struct Waiting {
     until: i64,
     ts: i64,
     report: Report,
+    under_way: bool,
     raw: Raw,
 }
 
@@ -188,7 +190,7 @@ enum Began {
     /// one that was heard first.
     Unknown,
     /// Data went both ways, but nobody saw the beginning: a connection from
-    /// before the sensor was started. Nobody gets that far by knocking.
+    /// before the sensor was started.
     UnderWay,
 }
 
@@ -199,13 +201,21 @@ fn sides(e: &Event, mut f: Flow) -> (Flow, Began) {
     let flags = |p| text(r, p).and_then(|x| u8::from_str_radix(x, 16).ok());
     let began = match (e.source, f.proto, r["history"].as_str()) {
         (Source::Zeek, _, None) => Began::First,
-        // Capital letters are the first side's: S is its opening packet, and
-        // h the answer to that. D and d are data.
-        (Source::Zeek, proto::TCP, Some(h)) if h.contains(['S', 'h']) => Began::First,
+        // Capital letters are the first side's: S is its opening packet, H one
+        // that answers such a packet, D data. Small ones are the other's.
+        (Source::Zeek, proto::TCP, Some(h)) if h.contains('S') => Began::First,
+        // Data both ways, which nobody sends who was only knocked at. If the
+        // other side has accepted, this one had asked.
         (Source::Zeek, proto::TCP, Some(h)) if h.contains('D') && h.contains('d') => {
-            Began::UnderWay
+            if h.contains('h') {
+                Began::First
+            } else {
+                Began::UnderWay
+            }
         }
-        // Zeek has turned it around, only because of the ports.
+        // Zeek has turned it around, only because of the ports. The small
+        // letters are from who was heard first, and h proves nothing: anyone
+        // can send a SYN-ACK.
         (Source::Zeek, _, Some(h)) if h.contains('^') => {
             std::mem::swap(&mut f.src_ip, &mut f.dst_ip);
             std::mem::swap(&mut f.src_port, &mut f.dst_port);
@@ -234,20 +244,35 @@ fn sides(e: &Event, mut f: Flow) -> (Flow, Began) {
     (f, began)
 }
 
-/// Whether this ICMP message is no request. Only requests reach out: echo,
-/// timestamp, information and mask. The rest are answers, errors, and routers
-/// that look for neighbours. This is what the message is, not a guess.
+/// Whether this ICMP message neither asks a host nor answers one: errors, which
+/// nobody answers, and looking for neighbours, which routers do all the time
+/// and which is what ARP is for IPv4. This is what the message is, not a guess.
+/// Requests are echo, router solicitation, timestamp, information, mask and
+/// extended echo; for IPv6 echo, node information and extended echo.
 fn no_request(f: &Flow) -> bool {
     let requests: &[u8] = if f.proto == proto::ICMP6 {
-        &[128]
+        &[128, 139, 160]
     } else {
-        &[8, 13, 15, 17]
+        &[8, 10, 13, 15, 17, 42]
     };
-    f.icmp.is_some_and(|i| !requests.contains(&i.icmp_type))
+    f.icmp.is_some_and(|i| !requests.contains(&i.icmp_type)) && !known::icmp_answer(f)
+}
+
+/// Packets of the first side, as far as told.
+fn packets(e: &Event) -> u64 {
+    let n = match e.source {
+        Source::Zeek => &e.raw["orig_pkts"],
+        Source::Suricata => &e.raw["flow"]["pkts_toserver"],
+        _ => &e.raw["fields"]["packetDeltaCount"],
+    };
+    n.as_u64().unwrap_or(1).max(1)
 }
 
 /// Whether the ports are those of a server that answers a client.
 fn looks_like_answer(f: &Flow) -> bool {
+    if f.icmp.is_some() {
+        return known::icmp_answer(f);
+    }
     match (f.proto, f.src_port, f.dst_port) {
         // DHCP.
         (proto::UDP, Some(67), Some(68)) | (proto::UDP, Some(547), Some(546)) => true,
@@ -263,7 +288,10 @@ fn looks_like_question(f: &Flow) -> bool {
         dst_port: f.src_port,
         ..*f
     };
-    f.src_port.is_none() || looks_like_answer(&turned)
+    match f.icmp {
+        Some(_) => !looks_like_answer(f),
+        None => f.src_port.is_none() || looks_like_answer(&turned),
+    }
 }
 
 /// Whether the event is somebody using a name. Others only repeat it: an alert
@@ -279,7 +307,7 @@ fn uses_name(e: &Event) -> bool {
 impl Rules {
     pub fn new(cfg: Config) -> Rules {
         let l = &cfg.limits;
-        fn window<K, V>(cfg: &Config, t: Threshold, factor: usize) -> Window<K, V>
+        fn window<K, V>(cfg: &Config, t: Threshold, factor: usize, share: usize) -> Window<K, V>
         where
             K: Clone + Eq + Hash + Ord,
             V: Clone + Eq + Hash + Ord,
@@ -291,21 +319,23 @@ impl Rules {
                 keys: l.max_entities,
                 close: threshold.div_ceil(2).max(2),
                 values: l.max_values,
-                total: l.max_total_values,
+                total: (l.max_total_values / share).max(threshold),
                 evidence: cfg.evidence_max,
-                bytes: l.max_evidence_bytes,
+                bytes: l.max_evidence_bytes / share,
             };
             Window::new(threshold, t.window_secs * SECOND, max)
         }
+        // Normally there is little that nobody asked for, so it gets a quarter
+        // of the room.
         let more = cfg.unasked_factor;
         Rules {
-            spraying: window(&cfg, cfg.spraying, 1),
-            stuffing: window(&cfg, cfg.stuffing, 1),
-            hosts: window(&cfg, cfg.host_sweep, 1),
-            ports: window(&cfg, cfg.port_sweep, 1),
-            unasked_hosts_port: window(&cfg, cfg.host_sweep, 1),
-            unasked_hosts: window(&cfg, cfg.host_sweep, more),
-            unasked_ports: window(&cfg, cfg.port_sweep, more),
+            spraying: window(&cfg, cfg.spraying, 1, 1),
+            stuffing: window(&cfg, cfg.stuffing, 1, 1),
+            hosts: window(&cfg, cfg.host_sweep, 1, 1),
+            ports: window(&cfg, cfg.port_sweep, 1, 1),
+            unasked_hosts_port: window(&cfg, cfg.host_sweep, 1, 4),
+            unasked_hosts: window(&cfg, cfg.host_sweep, more, 4),
+            unasked_ports: window(&cfg, cfg.port_sweep, more, 4),
             known: Known::new(l.max_connections),
             waiting: VecDeque::new(),
             latest: i64::MIN,
@@ -663,7 +693,7 @@ impl Rules {
         };
         if group {
             if f.proto == proto::UDP {
-                self.known.note_ask(&f, ts, end);
+                self.known.note_ask(&f, e.source, packets(e), ts, end);
             }
             return Err("multicast_or_broadcast");
         }
@@ -682,22 +712,21 @@ impl Rules {
         if !self.cfg.internal.iter().any(|n| n.contains(&f.src_ip)) {
             return Err("source_not_internal");
         }
-        if began == Began::UnderWay {
-            return Err("under_way");
-        }
         // Whoever looks like asking is counted, so there is nothing to wait
         // for. That can be wrong, but it hides nobody.
-        if report.sure || looks_like_question(&f) {
+        let under_way = began == Began::UnderWay;
+        if report.sure || (looks_like_question(&f) && !under_way) {
             if !report.sure && self.known.verdict(&report) == Verdict::Answered {
                 return Err("reply");
             }
             let raw = self.raw(e);
-            return self.reaches(&report, ts, raw, Counted::Yes, found);
+            return self.reaches(&report, ts, raw, Counted::Yes, false, found);
         }
         self.waiting.push_back(Waiting {
             until: self.latest + self.cfg.unasked_wait_secs * SECOND,
             ts,
             report,
+            under_way,
             raw: self.raw(e),
         });
         Ok(())
@@ -718,13 +747,15 @@ impl Rules {
             let how = match self.known.verdict(&w.report) {
                 Verdict::Answered => None,
                 Verdict::Began => Some(Counted::Yes),
-                Verdict::Unknown if looks_like_answer(&w.report.flow) => Some(Counted::Unasked),
+                Verdict::Unknown if w.under_way || looks_like_answer(&w.report.flow) => {
+                    Some(Counted::Unasked)
+                }
                 Verdict::Unknown => Some(Counted::Yes),
             };
             let mut found = Vec::new();
             let r = match how {
                 None => Err("reply"),
-                Some(how) => self.reaches(&w.report, w.ts, w.raw, how, &mut found),
+                Some(how) => self.reaches(&w.report, w.ts, w.raw, how, w.under_way, &mut found),
             };
             if let Err(why) = r {
                 self.skip(why);
@@ -735,12 +766,14 @@ impl Rules {
     }
 
     /// Counts that somebody inside reached out to a host and a port.
+    #[allow(clippy::too_many_arguments)]
     fn reaches(
         &mut self,
         r: &Report,
         ts: i64,
         raw: Raw,
         how: Counted,
+        under_way: bool,
         found: &mut Vec<Found>,
     ) -> Result<(), &'static str> {
         if !self.known.count(r, how) {
@@ -750,7 +783,7 @@ impl Rules {
         let who = EntityId::address(src).to_string();
         let unasked = how == Counted::Unasked;
         let from = match r.flow.src_port.filter(|_| unasked) {
-            Some(p) => format!(" from port {p}, unasked,"),
+            Some(p) => format!(" from port {p}, with no question or beginning seen,"),
             None => String::new(),
         };
         let (clock, max) = (self.latest, self.cfg.evidence_max);
@@ -761,7 +794,13 @@ impl Rules {
             let mut t = self.cfg.host_sweep;
             let hit = if unasked {
                 let port = (src, proto, r.flow.dst_port.unwrap_or(0));
-                let one = (self.unasked_hosts_port).add(&port, ts, clock, dst, raw.clone());
+                // After a restart of the sensor a hub is seen in the middle of
+                // talking to all its devices, on one port.
+                let one = if under_way {
+                    None
+                } else {
+                    (self.unasked_hosts_port).add(&port, ts, clock, dst, raw.clone())
+                };
                 let any = (self.unasked_hosts).add(&src, ts, clock, dst, raw.clone());
                 if one.is_none() {
                     t.threshold = self.unasked_hosts.threshold();

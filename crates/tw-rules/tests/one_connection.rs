@@ -213,9 +213,8 @@ fn a_dns_server_or_gateway_that_answers_is_no_sweeper() {
     let web = (0..150).map(|i| zeek(i / 10, (gw, 443), (&client(i), port(i)), "tcp", "HAda"));
     assert_eq!(Run::all(web).fired(), []);
     // Connections from before the sensor was started, with data both ways.
-    let hub = (0..200).map(|i| zeek(0, (gw, 40000), (&client(i), 6053), "tcp", "DdAa"));
-    let r = Run::all(hub);
-    assert_eq!((r.fired().len(), r.not_used("under_way")), (0, 200));
+    let hub = (0..150).map(|i| zeek(0, (gw, 40000), (&client(i), 6053), "tcp", "DdAa"));
+    assert_eq!(Run::all(hub).fired(), []);
 }
 
 #[test]

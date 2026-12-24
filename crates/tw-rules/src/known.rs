@@ -3,10 +3,10 @@
 //! times and not always from the same side. Community ID is the same for all of
 //! them and for both directions.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::net::IpAddr;
-use tw_event::{Flow, Source};
+use std::net::{IpAddr, Ipv4Addr};
+use tw_event::{Flow, Source, proto};
 use tw_key::community_id;
 
 /// Clocks of the tools differ a little, and so do their ideas of when a
@@ -14,6 +14,11 @@ use tw_key::community_id;
 const SLACK: i64 = 5_000_000;
 /// An answer to a broadcast comes within this time.
 const ANSWER: i64 = 60_000_000;
+
+/// Requests are added up for no longer than this.
+const ASKING: i64 = 10 * ANSWER;
+/// Hosts that a request can excuse answers to, however often it was sent.
+const MAX_EXCUSED: usize = 1000;
 
 /// The entries used last. Bounded: the older half is forgotten when the newer
 /// is full.
@@ -34,6 +39,10 @@ impl<K: Eq + Hash, V> Recent<K, V> {
 
     fn get(&self, k: &K) -> Option<&V> {
         self.new.get(k).or_else(|| self.old.get(k))
+    }
+
+    fn get_mut(&mut self, k: &K) -> Option<&mut V> {
+        self.new.get_mut(k).or_else(|| self.old.get_mut(k))
     }
 
     fn put(&mut self, k: K, v: V) {
@@ -90,10 +99,32 @@ pub enum Verdict {
 
 type Ask = (IpAddr, Option<u16>, Option<u16>);
 
+/// A question to everybody, sent once or more.
+#[derive(Clone)]
+struct Asked {
+    begin: i64,
+    end: i64,
+    /// How often, as each source tells.
+    packets: [u64; 3],
+    /// Who has got an answer.
+    excused: HashSet<IpAddr>,
+}
+
 pub struct Known {
     seen: Recent<String, Seen>,
     /// Who has asked everybody, from which port and to which.
-    asks: Recent<Ask, (i64, i64)>,
+    /// The latest, and the one before: answers to that may still wait.
+    asks: Recent<Ask, [Option<Asked>; 2]>,
+}
+
+/// Whether this ICMP message answers a request.
+pub fn icmp_answer(f: &Flow) -> bool {
+    let answers: &[u8] = if f.proto == proto::ICMP6 {
+        &[129, 140, 161]
+    } else {
+        &[0, 14, 16, 18, 43]
+    };
+    f.icmp.is_some_and(|i| answers.contains(&i.icmp_type))
 }
 
 fn direction(f: &Flow) -> usize {
@@ -147,37 +178,70 @@ impl Known {
         self.seen.put(id, s);
     }
 
-    /// Somebody asked everybody (a broadcast or multicast).
-    pub fn note_ask(&mut self, f: &Flow, begin: i64, end: i64) {
+    /// Somebody asked everybody over UDP (a broadcast or multicast).
+    pub fn note_ask(&mut self, f: &Flow, source: Source, packets: u64, begin: i64, end: i64) {
         let ask = (f.src_ip, f.src_port, f.dst_port);
         // Questions in quick succession are one long one.
-        let begin = match self.asks.get(&ask) {
-            Some((b, e)) if begin <= e.saturating_add(ANSWER) => begin.min(*b),
-            _ => begin,
+        let same = |a: &Asked| {
+            begin <= a.end.saturating_add(ANSWER)
+                && end >= a.begin.saturating_sub(ANSWER)
+                && begin <= a.begin.saturating_add(ASKING)
         };
-        self.asks.put(ask, (begin, end.max(begin)));
+        let [last, before] = self.asks.get(&ask).cloned().unwrap_or_default();
+        let (mut a, before) = match last {
+            Some(a) if same(&a) => (a, before),
+            last => {
+                let new = Asked {
+                    begin,
+                    end,
+                    packets: [0; 3],
+                    excused: HashSet::new(),
+                };
+                (new, last)
+            }
+        };
+        a.begin = a.begin.min(begin);
+        a.end = a.end.max(end).max(begin);
+        let n = &mut a.packets[column(source)];
+        *n = n.saturating_add(packets);
+        self.asks.put(ask, [Some(a), before]);
     }
 
     /// Whether the flow answers such a question. Who has no address yet asks
-    /// for one from `0.0.0.0` (DHCP).
-    fn answers_ask(&self, r: &Report) -> bool {
+    /// for one from `0.0.0.0` (DHCP), so then it is not known who asked, and
+    /// each request excuses an answer to one host.
+    fn answers_ask(&mut self, r: &Report) -> bool {
         let f = &r.flow;
-        let nobody = match f.dst_ip {
-            IpAddr::V4(_) => IpAddr::from([0u8; 4]),
-            IpAddr::V6(_) => IpAddr::from([0u8; 16]),
+        if f.proto != proto::UDP {
+            return false;
+        }
+        let in_time = |a: &Asked| {
+            r.begin >= a.begin.saturating_sub(SLACK) && r.begin <= a.end.saturating_add(ANSWER)
         };
-        let dhcp = f.src_port == Some(67) && f.dst_port == Some(68);
-        [(f.dst_ip, true), (nobody, dhcp)].iter().any(|(who, may)| {
-            let ask = self.asks.get(&(*who, f.dst_port, f.src_port));
-            *may && ask.is_some_and(|(begin, end)| {
-                r.begin >= begin.saturating_sub(SLACK) && r.begin <= end.saturating_add(ANSWER)
-            })
+        let ask = (f.dst_ip, f.dst_port, f.src_port);
+        if (self.asks.get(&ask)).is_some_and(|a| a.iter().flatten().any(in_time)) {
+            return true;
+        }
+        if (f.src_port, f.dst_port) != (Some(67), Some(68)) {
+            return false;
+        }
+        let nobody = (Ipv4Addr::UNSPECIFIED.into(), f.dst_port, f.src_port);
+        let Some(asked) = self.asks.get_mut(&nobody) else {
+            return false;
+        };
+        asked.iter_mut().flatten().any(|a| {
+            // Several sources tell of the same requests.
+            let sent = a.packets.iter().max().map_or(0, |n| *n);
+            let max = usize::try_from(sent).map_or(MAX_EXCUSED, |n| n.min(MAX_EXCUSED));
+            in_time(a)
+                && (a.excused.contains(&f.dst_ip)
+                    || (a.excused.len() < max && a.excused.insert(f.dst_ip)))
         })
     }
 
     /// Who began it, by evidence alone. Times are only compared when one
     /// source saw both directions: clocks differ.
-    pub fn verdict(&self, r: &Report) -> Verdict {
+    pub fn verdict(&mut self, r: &Report) -> Verdict {
         let side = direction(&r.flow);
         let seen = community_id(&r.flow).ok();
         if let Some(s) = seen.as_ref().and_then(|id| self.find(id, r)) {
@@ -187,6 +251,11 @@ impl Known {
                 } else {
                     Verdict::Answered
                 };
+            }
+            // Nobody answers an answer, so what came back was the request. The
+            // times would not do: both are often in the same millisecond.
+            if icmp_answer(&r.flow) && s.begins[1 - side].iter().any(|t| *t != UNSEEN) {
+                return Verdict::Answered;
             }
             for (mine, other) in s.begins[side].iter().zip(&s.begins[1 - side]) {
                 if *mine != UNSEEN && *other != UNSEEN && mine != other {

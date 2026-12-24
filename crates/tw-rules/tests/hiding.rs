@@ -215,6 +215,140 @@ fn a_host_scan_from_a_servers_port_is_seen() {
     }
 }
 
+/// A line of Zeek's `conn.log`, in Zeek's own order.
+fn zeek_line(at: f64, a: End, b: End, proto: &str, history: &str, packets: u32) -> Line {
+    (
+        Format::ZeekConn,
+        json!({"ts": T0 as f64 + at, "uid": "C", "id.orig_h": a.0, "id.orig_p": a.1, "id.resp_h": b.0,
+            "id.resp_p": b.1, "proto": proto, "duration": 0.1, "history": history, "orig_pkts": packets}),
+    )
+}
+
+#[test]
+fn scans_with_odd_packets_are_seen_though_zeek_turns_them_around() {
+    // What the pinned Zeek wrote for one probe from port 443 to a high port:
+    // SYN-ACK, ACK, FIN, no flags, RST and data, answered or not. The one
+    // who was probed comes first.
+    let hosts = names(60);
+    for h in [
+        "^h", "^hR", "^a", "^aR", "^f", "^fR", "^R", "^r", "^d", "^dR",
+    ] {
+        let host = |i: usize| zeek_line(i as f64 / 2.0, (&hosts[i], 5000), (BAD, 443), "tcp", h, 1);
+        let f = fired((0..60).map(host));
+        assert_eq!(f, [("host_sweep", format!("addr:{BAD}"))], "{h}");
+        let port = |i: u16| {
+            let to = ("10.0.0.9", 40000 + i);
+            zeek_line(f64::from(i) / 10.0, to, (BAD, 443), "tcp", h, 1)
+        };
+        let f = fired((0..400).map(port));
+        assert_eq!(f, [("port_sweep", format!("addr:{BAD}"))], "{h}");
+    }
+    // From a port that is no server's it is not turned around.
+    for h in ["H", "Hr", "A", "Ar", "F", "Fr", "R", "r", "D", "Dr"] {
+        let host =
+            |i: usize| zeek_line(i as f64 / 2.0, (BAD, 40000), (&hosts[i], 5000), "tcp", h, 1);
+        let f = fired((0..60).map(host));
+        assert_eq!(f, [("host_sweep", format!("addr:{BAD}"))], "{h}");
+    }
+}
+
+#[test]
+fn a_server_whose_clients_opening_packets_were_lost_is_no_sweeper() {
+    // SYN-ACK and then data both ways: that was a real connection.
+    let hosts = names(300);
+    let line = |i: usize| {
+        let client = (hosts[i].as_str(), 40000 + (i as u16 * 37) % 9000);
+        zeek_line(
+            i as f64 / 10.0,
+            client,
+            ("10.0.0.2", 443),
+            "tcp",
+            "^hADadFf",
+            5,
+        )
+    };
+    assert_eq!(fired((0..300).map(line)), []);
+}
+
+#[test]
+fn connections_without_a_beginning_are_not_let_pass_without_limit() {
+    let hosts = names(400);
+    let line = |i: usize| {
+        zeek_line(
+            i as f64 / 10.0,
+            (BAD, 40000),
+            (&hosts[i], 6053),
+            "tcp",
+            "DdAa",
+            5,
+        )
+    };
+    assert_eq!(fired((0..150).map(line)), []);
+    assert_eq!(
+        fired((0..400).map(line)),
+        [("host_sweep", format!("addr:{BAD}"))]
+    );
+}
+
+#[test]
+fn less_usual_pings_are_pings() {
+    // Extended echo (RFC 8335) and node information (RFC 4620).
+    let v6: Vec<String> = (0..50).map(|i| format!("fd00::1:{i}")).collect();
+    let v4 = names(50);
+    for (from, to, kind) in [
+        ("fd00::66", &v6, 160),
+        ("fd00::66", &v6, 139),
+        (BAD, &v4, 42),
+    ] {
+        let f = fired(
+            (0..50).map(|i| zeek_line(i as f64 / 2.0, (from, kind), (&to[i], 0), "icmp", "", 1)),
+        );
+        assert_eq!(f, [("host_sweep", format!("addr:{from}"))], "{kind}");
+    }
+}
+
+/// A flow record of the gateway, for one ICMP type.
+fn icmp_flow(at: f64, a: &str, b: &str, kind: u32) -> Line {
+    let ms = (T0 as f64 + at) * 1000.0;
+    (
+        Format::Flowlanes,
+        json!({"event": "flow", "exporter": "192.0.2.1", "fields": {
+            "sourceIPv4Address": a, "destinationIPv4Address": b, "protocolIdentifier": 1,
+            "icmpTypeCodeIPv4": kind * 256, "packetDeltaCount": 1,
+            "flowStartMilliseconds": ms as i64, "flowEndMilliseconds": ms as i64}}),
+    )
+}
+
+#[test]
+fn answers_to_pings_that_nobody_sent_are_seen() {
+    // Routers tell which of the hosts do not exist.
+    let hosts = names(60);
+    for kind in [0, 14, 16, 18] {
+        let z = |i: usize| zeek_line(i as f64 / 2.0, (BAD, kind), (&hosts[i], 0), "icmp", "", 1);
+        let bad = [("host_sweep", format!("addr:{BAD}"))];
+        assert_eq!(fired((0..60).map(z)), bad, "{kind}");
+        let g = |i: usize| icmp_flow(i as f64 / 2.0, BAD, &hosts[i], kind.into());
+        assert_eq!(fired((0..60).map(g)), bad, "{kind}");
+    }
+}
+
+#[test]
+fn a_host_that_answers_the_pings_of_many_is_no_sweeper() {
+    // The gateway's records have the same millisecond for both, in any order.
+    let hosts = names(300);
+    let pings = |i: usize| {
+        let at = i as f64 / 10.0;
+        let ask = icmp_flow(at, &hosts[i], "10.0.0.1", 8);
+        let answer = icmp_flow(at, "10.0.0.1", &hosts[i], 0);
+        if i.is_multiple_of(2) {
+            [ask, answer]
+        } else {
+            [answer, ask]
+        }
+    };
+    assert_eq!(fired((0..300).flat_map(pings)), []);
+}
+
 #[test]
 fn busy_servers_and_clients_are_no_sweepers() {
     let hosts = names(300);
@@ -265,6 +399,39 @@ fn addresses_given_out_after_a_power_cut_are_no_sweep() {
         fired(lines(false)),
         [("host_sweep", "addr:10.0.0.1".into())]
     );
+}
+
+#[test]
+fn a_request_for_an_address_excuses_one_answer_and_not_a_scan() {
+    let hosts = names(200);
+    let all = ("255.255.255.255", 67);
+    let ask = |at: f64, packets| zeek_line(at, ("0.0.0.0", 68), all, "udp", "D", packets);
+    let to = |i: usize, proto| zeek_line(i as f64 / 4.0, (BAD, 67), (&hosts[i], 68), proto, "D", 1);
+    let bad = [("host_sweep", format!("addr:{BAD}"))];
+    let scan = |n, proto| (0..200).map(move |i| to(i, proto)).chain([ask(1.0, n)]);
+    assert_eq!(fired(scan(1, "udp")), bad);
+    assert_eq!(fired(scan(20, "udp")), bad);
+    assert_eq!(fired(scan(400, "tcp")), bad, "TCP is no DHCP");
+    // Zeek makes one record of all requests, since nobody has an address yet.
+    assert_eq!(fired(scan(400, "udp")), []);
+    // Other tools report the same requests, which are not more for that.
+    let eve = |n: u32| {
+        json!({"timestamp": time(60.0), "event_type": "flow", "src_ip": "0.0.0.0", "src_port": 68,
+            "dest_ip": all.0, "dest_port": 67, "proto": "UDP",
+            "flow": {"pkts_toserver": n, "pkts_toclient": 0, "start": time(1.0), "end": time(50.0)}})
+    };
+    let twice = scan(90, "udp").chain([(Format::SuricataEve, eve(90))]);
+    assert_eq!(fired(twice), bad);
+    // A busy network: a request and an answer every second, for hours.
+    let busy = (0..5000).flat_map(|i| {
+        let at = f64::from(i);
+        let to = (hosts[i as usize % 200].as_str(), 68);
+        [
+            ask(at, 2),
+            zeek_line(at, ("10.0.0.1", 67), to, "udp", "D", 1),
+        ]
+    });
+    assert_eq!(fired(busy), []);
 }
 
 // ---- 2: reports that disagree about the direction ----
