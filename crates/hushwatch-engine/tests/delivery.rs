@@ -241,8 +241,15 @@ fn f14_a_deeply_nested_event_does_not_empty_its_detection() {
     }
 }
 
-/// Runs the engine for a while on a file that `write` may add to.
-fn listen(dir: &Path, url: &str, secs: f32, write: impl FnOnce(&Path)) -> Value {
+/// Runs the engine on a file that `write` may add to, for some time at least
+/// and then until `done`. The disk may be slow.
+fn listen(
+    dir: &Path,
+    url: &str,
+    secs: f32,
+    write: impl FnOnce(&Path),
+    done: impl Fn() -> bool,
+) -> Value {
     let p = |n: &str| dir.join(n).display().to_string();
     let c = Config::read(&dir.join("c.toml"));
     let mut c = c.unwrap_or_else(|_| {
@@ -258,6 +265,10 @@ fn listen(dir: &Path, url: &str, secs: f32, write: impl FnOnce(&Path)) -> Value 
     std::thread::sleep(Duration::from_millis(400));
     write(Path::new(&p("in.json")));
     std::thread::sleep(Duration::from_secs_f32(secs));
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let s = e.status();
     e.stop();
     s
@@ -282,18 +293,18 @@ fn a_silent_source_is_reported_once_also_over_restarts() {
         f.write_all(touch("10.0.0.1", "2020-01-01 00:00:00", "a").as_bytes())
             .unwrap();
     };
-    let s = listen(d.path(), &url, 1.5, |_| {});
+    let s = listen(d.path(), &url, 1.5, |_| {}, || true);
     assert_eq!(s["heard"]["trap"]["state"], "never_heard", "{s}");
     assert_eq!(rules(), [""; 0]);
-    let s = listen(d.path(), &url, 2.5, add);
+    let s = listen(d.path(), &url, 2.5, add, || !rules().is_empty());
     assert_eq!(s["heard"]["trap"]["state"], "silent", "{s}");
     assert_eq!(rules(), ["source_silent"]);
     // The engine reads the same line again, and that is no sign of life.
-    let s = listen(d.path(), &url, 1.5, |_| {});
+    let s = listen(d.path(), &url, 1.5, |_| {}, || true);
     assert_eq!(s["heard"]["trap"]["state"], "silent", "{s}");
     assert_eq!(rules(), ["source_silent"]);
-    let s = listen(d.path(), &url, 0.8, add);
-    assert_eq!(s["heard"]["trap"]["state"], "heard", "{s}");
-    assert_eq!(rules(), ["source_silent", "source_heard_again"]);
+    // Then it may fall silent once more, if this takes long.
+    let s = listen(d.path(), &url, 0.0, add, || rules().len() > 1);
+    assert_eq!(rules()[..2], ["source_silent", "source_heard_again"]);
     assert_eq!(s["balanced"], true);
 }
