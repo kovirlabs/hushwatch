@@ -1,7 +1,7 @@
 //! `_search`, `_msearch`, `_count`, `scroll` and `_field_caps`.
 
 use crate::App;
-use crate::http::{Call, Reply};
+use crate::http::{Call, Payload, Reply};
 use hushwatch_index_store::mapping::glob;
 use hushwatch_index_store::search as run;
 use hushwatch_index_store::store::{Lookup, now_ms};
@@ -152,6 +152,60 @@ fn total_as_int(v: &mut Value) {
     }
 }
 
+/// The answer to a search: a tree, or text if nothing is done with it after.
+enum Out {
+    Tree(Value),
+    Text(run::Answer),
+}
+
+impl Out {
+    fn of(targets: &[run::Target], b: &Value, tree: bool) -> Result<Out> {
+        Ok(if tree {
+            Out::Tree(run::search(targets, b, now_ms())?)
+        } else {
+            Out::Text(run::search_text(targets, b, now_ms())?)
+        })
+    }
+
+    fn part(cur: &mut run::Cursor, tree: bool) -> Result<Out> {
+        Ok(if tree {
+            Out::Tree(cur.next_part()?)
+        } else {
+            Out::Text(cur.next_text()?)
+        })
+    }
+
+    /// Everything but the hits, which may be missing here.
+    fn rest(&mut self) -> &mut Value {
+        match self {
+            Out::Tree(v) => v,
+            Out::Text(a) => &mut a.rest,
+        }
+    }
+
+    fn write(&self, out: &mut Vec<u8>) -> Result<()> {
+        match self {
+            Out::Tree(v) => {
+                out.extend_from_slice(v.to_string().as_bytes());
+                Ok(())
+            }
+            Out::Text(a) => a.write(out),
+        }
+    }
+
+    fn reply(self) -> Result<Reply> {
+        let body = match self {
+            Out::Tree(v) => Payload::Json(v),
+            Out::Text(a) => {
+                let mut out = Vec::new();
+                a.write(&mut out)?;
+                Payload::Written(out)
+            }
+        };
+        Ok(Reply { status: 200, body })
+    }
+}
+
 pub fn search(app: &App, c: &Call, expr: &str) -> Result<Reply> {
     let mut b = body_of(c)?;
     let as_int = c.flag("rest_total_hits_as_int", false);
@@ -160,11 +214,11 @@ pub fn search(app: &App, c: &Call, expr: &str) -> Result<Reply> {
     }
     let targets = app.store.targets(expr, lookup(c))?;
     let mut out = match c.get("scroll") {
-        None => run::search(&targets, &b, now_ms())?,
+        None => Out::of(&targets, &b, c.wants_tree())?,
         Some(keep) => {
             let keep = keep_alive(keep)?;
             let mut cur = run::Cursor::open(targets, &b, now_ms())?;
-            let mut r = cur.next_part()?;
+            let mut r = Out::part(&mut cur, c.wants_tree())?;
             let mut l = app.cursors.lock().unwrap_or_else(|e| e.into_inner());
             let all = l.sweep();
             let own = l.open.values().filter(|o| o.owner == c.user.name);
@@ -186,14 +240,14 @@ pub fn search(app: &App, c: &Call, expr: &str) -> Result<Reply> {
                 cursor: Arc::new(Mutex::new(cur)),
             };
             l.open.insert(id.clone(), open);
-            r["_scroll_id"] = json!(id);
+            r.rest()["_scroll_id"] = json!(id);
             r
         }
     };
     if as_int {
-        total_as_int(&mut out);
+        total_as_int(out.rest());
     }
-    Ok(Reply::ok(out))
+    out.reply()
 }
 
 fn keep_alive(s: &str) -> Result<Duration> {
@@ -242,15 +296,15 @@ pub fn scroll(app: &App, c: &Call, in_path: Option<&str>) -> Result<Reply> {
     // The search itself must not keep other users' scrolls waiting.
     let cursor = open.cursor.clone();
     drop(l);
-    let mut r = cursor
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .next_part()?;
-    r["_scroll_id"] = json!(id);
+    let mut r = {
+        let mut cur = cursor.lock().unwrap_or_else(|e| e.into_inner());
+        Out::part(&mut cur, c.wants_tree())?
+    };
+    r.rest()["_scroll_id"] = json!(id);
     if c.flag("rest_total_hits_as_int", false) {
-        total_as_int(&mut r);
+        total_as_int(r.rest());
     }
-    Ok(Reply::ok(r))
+    r.reply()
 }
 
 pub fn msearch(app: &App, c: &Call, expr: Option<&str>) -> Result<Reply> {
@@ -268,10 +322,11 @@ pub fn msearch(app: &App, c: &Call, expr: Option<&str>) -> Result<Reply> {
     if lines.is_empty() || !lines.len().is_multiple_of(2) {
         return Err(Error::illegal("a multi-search needs pairs of lines"));
     }
-    let out: Vec<Value> = lines
+    let tree = c.wants_tree();
+    let out: Vec<Out> = lines
         .chunks(2)
         .map(|p| {
-            let one = || -> Result<Value> {
+            let one = || -> Result<Out> {
                 let (h, mut b) = (&p[0], p[1].clone());
                 let name = match &h["index"] {
                     Value::String(s) => s.clone(),
@@ -289,19 +344,39 @@ pub fn msearch(app: &App, c: &Call, expr: Option<&str>) -> Result<Reply> {
                 if as_int {
                     b["track_total_hits"] = json!(true);
                 }
-                let mut r = run::search(&app.store.targets(&name, how)?, &b, now_ms())?;
+                let mut r = Out::of(&app.store.targets(&name, how)?, &b, tree)?;
                 if as_int {
-                    total_as_int(&mut r);
+                    total_as_int(r.rest());
                 }
-                r["status"] = json!(200);
+                r.rest()["status"] = json!(200);
                 Ok(r)
             };
-            one().unwrap_or_else(|e| e.body())
+            one().unwrap_or_else(|e| Out::Tree(e.body()))
         })
         .collect();
-    Ok(Reply::ok(
-        json!({"took": start.elapsed().as_millis() as u64, "responses": out}),
-    ))
+    let took = start.elapsed().as_millis() as u64;
+    if tree {
+        let list: Vec<Value> = out
+            .into_iter()
+            .map(|o| match o {
+                Out::Tree(v) => Ok(v),
+                Out::Text(_) => Err(Error::internal("a tree was asked for")),
+            })
+            .collect::<Result<_>>()?;
+        return Ok(Reply::ok(json!({"took": took, "responses": list})));
+    }
+    let mut text = format!("{{\"took\":{took},\"responses\":[").into_bytes();
+    for (i, o) in out.iter().enumerate() {
+        if i > 0 {
+            text.push(b',');
+        }
+        o.write(&mut text)?;
+    }
+    text.extend_from_slice(b"]}");
+    Ok(Reply {
+        status: 200,
+        body: Payload::Written(text),
+    })
 }
 
 pub fn count(app: &App, c: &Call, expr: &str) -> Result<Reply> {

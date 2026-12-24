@@ -1,1 +1,1 @@
-# No signatures yet: Suricata only writes what it sees (flows, DNS, TLS, HTTP, SSH).
+# Our own signatures; suricata-update adds them to Emerging Threats Open.

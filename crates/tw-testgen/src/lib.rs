@@ -11,9 +11,13 @@
 //! `198.51.100.0/24`, `203.0.113.0/24`; RFC 3849 `2001:db8::/32`), names
 //! are under `example.com`/`.net`/`.org` (RFC 2606), MACs are locally
 //! administered. No real network data.
+//!
+//! [`message`] generates single log messages of many kinds for the
+//! message-template tests (step T1).
 
 #![forbid(unsafe_code)]
 
+pub mod message;
 pub mod mirror;
 pub mod packet;
 pub mod payload;

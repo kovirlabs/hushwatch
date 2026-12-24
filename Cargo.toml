@@ -12,6 +12,7 @@ members = [
     "crates/hushwatch-index-store",
     "crates/hushwatch-index-server",
     "crates/hushwatch-index-bench",
+    "crates/tw-template",
 ]
 
 [workspace.package]
@@ -28,12 +29,14 @@ tw-window = { path = "crates/tw-window" }
 tw-rules = { path = "crates/tw-rules" }
 hushwatch-index-store = { path = "crates/hushwatch-index-store" }
 tw-ingest = { path = "crates/tw-ingest" }
+tw-template = { path = "crates/tw-template" }
 tw-testgen = { path = "crates/tw-testgen" }
 # MIT OR Apache-2.0.
 serde = { version = "1.0.229", features = ["derive"] }
 # MIT OR Apache-2.0.
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
-# MIT OR Apache-2.0 (RustCrypto). SHA-1 is what Community ID v1 specifies.
+# MIT OR Apache-2.0 (RustCrypto). SHA-1 is what Community ID v1 specifies;
+# tw-template cuts it to 64 bits for template numbers.
 sha1 = "0.11.0"
 # MIT OR Apache-2.0.
 base64 = "0.23.1"

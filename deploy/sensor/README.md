@@ -47,6 +47,20 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now mirror-port.service clean-logs.timer
 ```
 
+Signatures: Emerging Threats Open, fetched on the sensor and never kept in this
+repo. Suricata does not start without them, so fetch them before the first `up`:
+
+```
+sudo docker compose run --rm suricata-rules
+sudo cp rules.sh /usr/local/sbin/hushwatch-rules
+sudo cp rules.service /etc/systemd/system/hushwatch-rules.service
+sudo cp rules.timer /etc/systemd/system/hushwatch-rules.timer
+sudo systemctl daemon-reload && sudo systemctl enable --now hushwatch-rules.timer
+```
+
+The timer updates them every day; a set that Suricata refuses is not used. Our
+own go in `suricata.rules`, unwanted numbers with a reason in `disable.conf`.
+
 The log folders belong to root: the containers run as root without the right
 to write to other users' folders.
 
@@ -95,7 +109,18 @@ sudo tail -n1 logs/zeek/capture_loss.log              # percent_lost
 sudo sh -c 'cat logs/suricata/eve*.json' | grep -o '"kernel_drops":[0-9]*' | tail -n1
 ```
 
+To see an alert, run this on a device whose internet traffic crosses the
+mirrored port: `curl -A BlackSun http://example.com/` (signature 2008983).
+
+## What the mirror does not show
+
+- Devices whose cable does not lead through the mirrored port, such as those
+  plugged into the gateway or another switch. Test each network once.
+- Two devices that talk directly on the same network.
+- The content of encrypted traffic.
+
+The gateway's own flow records cover the first case in part.
+
 ## Not here yet
 
-- Signatures for Suricata: `suricata.rules` is empty on purpose.
 - HASSH in Zeek (Suricata writes it).

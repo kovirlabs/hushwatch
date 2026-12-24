@@ -460,3 +460,32 @@ fn f11_an_index_named_after_the_future_is_not_kept_for_ever() {
     left.sort();
     assert_eq!(left, [today, tomorrow]);
 }
+
+/// Two servers on one data folder would both write its log.
+#[test]
+fn a_data_folder_has_one_store_at_a_time() {
+    let d = tempfile::tempdir().unwrap();
+    let cfg = || Config {
+        lock_wait: std::time::Duration::from_millis(200),
+        threads: 1,
+        thread_bytes: 16 << 20,
+        min_free: 0,
+        ..Config::new(d.path())
+    };
+    let first = Store::open(cfg()).unwrap();
+    assert!(write(&first, "a", "1", json!({"x": 1})).result.is_ok());
+    let e = Store::open(cfg()).err().expect("a second store was let in");
+    assert!(e.reason.contains("in use"), "{}", e.reason);
+
+    // A server that is still stopping is waited for.
+    let waits = std::thread::spawn({
+        let c = Config {
+            lock_wait: std::time::Duration::from_secs(20),
+            ..cfg()
+        };
+        move || Store::open(c).map(|s| s.targets("a", Lookup::default()).unwrap().len())
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    first.close().unwrap();
+    assert_eq!(waits.join().unwrap().unwrap(), 1);
+}
