@@ -2,6 +2,7 @@
 
 use crate::platform::{file_id, free_before};
 use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,10 @@ pub struct Place {
     /// is not known: the place was recorded before lines were counted.
     #[serde(default)]
     pub line: u64,
+    /// Tells the file from another one in its place: a hash of its beginning.
+    /// The numbers of deleted files are used again. 0 if not known.
+    #[serde(default)]
+    pub head: u32,
 }
 
 pub struct Tail {
@@ -33,12 +38,33 @@ pub struct Tail {
     max_line: usize,
     /// Lines handed over so far.
     lines: u64,
+    /// The highest number that anybody remembers from before.
+    known: u64,
+    head: u32,
     /// Inside a line that was too long: drop up to its end.
     skipping: bool,
     /// Times the file shrank, so what was between is unknown.
     pub truncated: u64,
     /// Set when the file of the recorded place could not be found again.
     pub lost_place: bool,
+}
+
+/// Hash of the first line, or of its first 256 bytes. 0 if there is none yet,
+/// or if its space was given back.
+fn head_of(f: &mut File) -> io::Result<u32> {
+    f.seek(SeekFrom::Start(0))?;
+    let mut b = Vec::new();
+    f.take(256).read_to_end(&mut b)?;
+    match b.iter().position(|b| *b == b'\n') {
+        Some(end) => b.truncate(end + 1),
+        None if b.len() < 256 => return Ok(0),
+        None => (),
+    }
+    if b[0] == 0 {
+        return Ok(0);
+    }
+    let h = Sha1::digest(&b);
+    Ok(u32::from_be_bytes([h[0], h[1], h[2], h[3]]).max(1))
 }
 
 fn find(dir: &Path, id: u64, depth: u32) -> Option<File> {
@@ -68,6 +94,8 @@ impl Tail {
             buf: Vec::new(),
             max_line: MAX_LINE,
             lines: 0,
+            known: 0,
+            head: 0,
             skipping: false,
             truncated: 0,
             lost_place: false,
@@ -80,10 +108,20 @@ impl Tail {
                 t.path.parent().and_then(|d| find(d, p.file, 3))
             };
             match f {
-                Some(f) if f.metadata().is_ok_and(|m| m.len() >= p.offset) => {
+                Some(mut f) if f.metadata().is_ok_and(|m| m.len() >= p.offset) => {
+                    let head = head_of(&mut f).unwrap_or(0);
+                    if head != 0 && p.head != 0 && head != p.head {
+                        t.lost_place = true;
+                        return t;
+                    }
                     t.file = Some((f, p.file));
-                    t.offset = p.offset;
-                    t.lines = p.line;
+                    (t.offset, t.head) = (p.offset, head);
+                    // Without proof that it is the same file, no number.
+                    t.lines = if head == p.head && head != 0 {
+                        p.line
+                    } else {
+                        0
+                    };
                 }
                 _ => t.lost_place = true,
             }
@@ -96,11 +134,13 @@ impl Tail {
         self
     }
 
-    /// Where it goes on from has no number that can be trusted, so go on after
-    /// `known`, the highest one that anybody remembers. Then no new line is taken
-    /// for an old one, but old ones may be taken for new.
+    /// Sets the highest number that anybody remembers. Only in the file of the
+    /// recorded place do lines have the numbers they had before. From where that
+    /// is not sure they go on after this one: then no new line is taken for an
+    /// old one, but old ones may be taken for new.
     pub fn number_after(mut self, known: u64) -> Tail {
-        if self.lost_place || self.lines == 0 {
+        self.known = known;
+        if self.lines == 0 {
             self.lines = known;
         }
         self
@@ -114,6 +154,9 @@ impl Tail {
                 self.offset = 0;
                 self.buf.clear();
                 self.skipping = false;
+                self.head = 0;
+                // Files may have come and gone in between.
+                self.lines = self.lines.max(self.known);
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -134,10 +177,15 @@ impl Tail {
         let at = self.offset + self.buf.len() as u64;
         f.seek(SeekFrom::Start(at))?;
         let got = f.take(256 << 10).read_to_end(&mut self.buf)?;
+        if self.head == 0 && got > 0 {
+            self.head = head_of(f)?;
+        }
         if got == 0 {
             let len = f.metadata()?.len();
             if len < at {
                 self.truncated += 1;
+                self.head = 0;
+                self.lines = self.lines.max(self.known);
                 self.offset = 0;
                 self.buf.clear();
                 return Ok(0);
@@ -153,6 +201,7 @@ impl Tail {
                         file: id,
                         offset: at,
                         line: self.lines,
+                        head: self.head,
                     };
                     line(rest, place);
                 }
@@ -173,6 +222,7 @@ impl Tail {
                     file: id,
                     offset,
                     line: self.lines,
+                    head: self.head,
                 };
                 line(self.buf[from..keep].to_vec(), place);
                 n += 1;
@@ -191,6 +241,7 @@ impl Tail {
                     file: id,
                     offset,
                     line: self.lines,
+                    head: self.head,
                 };
                 line(cut, place);
                 n += 1;
@@ -295,10 +346,17 @@ mod tests {
         first.extend(numbered(&mut t));
         let numbers: Vec<_> = first.iter().map(|x| (x.0, x.1.as_str())).collect();
         assert_eq!(numbers, [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")]);
-        for i in 0..5 {
+        // In the file it was in, a line keeps its number.
+        for i in [3, 4] {
             let mut t = Tail::new(p.clone(), Some(first[i].2)).number_after(99);
             assert_eq!(numbered(&mut t), first[i + 1..]);
         }
+        // Whether nothing was missed between two files cannot be known, so in the
+        // next one no line may look as if it had been seen.
+        let mut t = Tail::new(p.clone(), Some(first[0].2)).number_after(99);
+        let v = numbered(&mut t);
+        let numbers: Vec<_> = v.iter().map(|x| (x.0, x.1.as_str())).collect();
+        assert_eq!(numbers, [(2, "b"), (3, "c"), (100, "d"), (101, "e")]);
         // Recorded by a version that did not count, or lost: nothing may look
         // as if it had been seen.
         let old: Place =
@@ -309,6 +367,27 @@ mod tests {
         let mut t = Tail::new(p, Some(Place { line: 7, ..gone })).number_after(99);
         assert!(t.lost_place);
         assert_eq!(numbered(&mut t)[0].0, 100);
+    }
+
+    #[test]
+    fn another_file_in_the_same_place_is_not_taken_for_the_old_one() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.json");
+        append(&p, "first\n2\n3\n");
+        let mut places = vec![];
+        Tail::new(p.clone(), None)
+            .read(|_, x| places.push(x))
+            .unwrap();
+        // Emptied and written again, longer than before, with the same number on
+        // disk. So it is with a new file that gets the number of a deleted one.
+        std::fs::write(&p, "other\nb\nc\nd\n").unwrap();
+        let mut t = Tail::new(p, Some(places[1])).number_after(50);
+        assert!(t.lost_place);
+        let mut v = vec![];
+        t.read(|l, x| v.push((String::from_utf8(l).unwrap(), x.line)))
+            .unwrap();
+        assert_eq!(v[0], ("other".into(), 51));
+        assert_eq!(v.len(), 4);
     }
 
     #[test]

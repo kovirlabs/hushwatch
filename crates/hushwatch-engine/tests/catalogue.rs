@@ -423,8 +423,9 @@ fn a_crash_at_any_moment_neither_loses_nor_repeats_a_report() {
         }
         s.wait(10 * MINUTE);
         s.store();
-        let counts = |l| (s.state(l)["templates"].clone(), s.state(l)["new"].clone());
-        (s.stored.clone(), counts(A), counts(B))
+        s.c.collect(s.now(), true).write(&s.c.dir());
+        // With the count of each template: nothing is counted twice.
+        (s.stored, list(s.dir.path(), &s.set, "").unwrap())
     };
     let whole = run(None);
     assert!(whole.0.len() >= 4, "{}", whole.0.len());

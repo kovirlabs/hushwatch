@@ -47,13 +47,43 @@ struct Message {
     found: Option<Found>,
     /// The alert, if it did not become an event that has it.
     unread: Option<Event>,
+    /// The start of a line that is no alert at all.
+    broken: Option<String>,
 }
 
-/// An alert the rules cannot use, because of an address that is none, say. Its
-/// message may be new all the same, or whoever wants to hide one would only
-/// have to add such an address.
+/// Bytes kept of such a line.
+const BROKEN: usize = 4 << 10;
+
+impl Message {
+    /// `event` is what the line became, or why it became none.
+    fn new(event: Result<&Event, &Reject>, line: &[u8]) -> Message {
+        let mut m = Message {
+            found: None,
+            unread: None,
+            broken: None,
+        };
+        match event {
+            Ok(e) => m.found = alert::read(&e.raw),
+            Err(Reject::Empty) => {}
+            Err(_) => match unread(&String::from_utf8_lossy(line)) {
+                Some(e) => {
+                    m.found = alert::read(&e.raw);
+                    m.unread = Some(e);
+                }
+                None => {
+                    let start = &line[..line.len().min(BROKEN)];
+                    m.broken = Some(String::from_utf8_lossy(start).into_owned());
+                }
+            },
+        }
+        m
+    }
+}
+
+/// An alert the reader has refused, because of its time, say. It may be a canary
+/// or have a new message all the same.
 fn unread(line: &str) -> Option<Event> {
-    let v: Value = serde_json::from_str(line).ok()?;
+    let v = tw_ingest::object(line).ok()?;
     let ts = v["timestamp"].as_str().and_then(tw_event::parse_timestamp);
     let mut e = Event::new(Source::Wazuh, "alert", v);
     e.ts_micros = ts;
@@ -62,6 +92,9 @@ fn unread(line: &str) -> Option<Event> {
 
 fn learn(c: &mut Catalogue, rules: &Rules, input: &str, p: &Parsed, now: Instant) {
     let Some(m) = &p.message else { return };
+    if let Some(start) = &m.broken {
+        return c.unreadable((input, p.place.line), start, now_micros(), now);
+    }
     let Some(e) = p.event.as_deref().or(m.unread.as_ref()) else {
         return;
     };
@@ -286,6 +319,8 @@ impl Engine {
                     let c = counts.entry(l.input).or_default();
                     c.lines_in += 1;
                     let r = read_bytes(formats[l.input], &l.text);
+                    let message = (formats[l.input] == Format::WazuhAlerts)
+                        .then(|| Box::new(Message::new(r.as_ref(), &l.text)));
                     let event = match r {
                         Ok(e) => {
                             c.events_out += 1;
@@ -304,17 +339,6 @@ impl Engine {
                             None
                         }
                     };
-                    let wanted = s.catalogue.is_some() && formats[l.input] == Format::WazuhAlerts;
-                    let message = wanted.then(|| {
-                        let text = || std::str::from_utf8(&l.text).ok();
-                        let unread = match event {
-                            Some(_) => None,
-                            None => text().and_then(unread),
-                        };
-                        let e = event.as_deref().or(unread.as_ref());
-                        let found = e.and_then(|e| alert::read(&e.raw));
-                        Box::new(Message { found, unread })
-                    });
                     event_tx.send(Parsed {
                         input: l.input,
                         event,
@@ -341,7 +365,15 @@ impl Engine {
                 let mut done = BTreeMap::new();
                 let now = now_micros();
                 let began = Instant::now();
-                let got = event_rx.recv_with(256, |p| {
+                let got = event_rx.recv_with(256, |mut p| {
+                    // The rules have not seen it yet, and a canary is worth more
+                    // than the right time.
+                    let unread = p.message.as_mut().and_then(|m| m.unread.as_mut());
+                    if let Some(e) = unread.filter(|e| rules.is_canary(e)) {
+                        e.ts_micros.get_or_insert(now);
+                        let found = rules.see(e, now).into_iter();
+                        out_tx.send_all(found.map(|d| Out::Found(Box::new(Doc::new(&d)))));
+                    }
                     if let Some(c) = &s.catalogue {
                         learn(&mut lock(c), &rules, &s.names[p.input], &p, began);
                     }

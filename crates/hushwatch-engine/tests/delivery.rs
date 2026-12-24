@@ -423,6 +423,69 @@ fn an_engine_that_is_killed_reports_every_new_message_once() {
 }
 
 #[test]
+fn a_canary_cannot_be_hidden_with_odd_text_or_a_bad_address() {
+    let (url, stored) = index(|_, ops| Ok(vec![201; ops.len()]));
+    let d = tempfile::tempdir().unwrap();
+    let config = message_config(d.path(), &url);
+    let mut f = std::fs::File::create(d.path().join("alerts.json")).unwrap();
+    let odd = alert(
+        "100102",
+        "gw",
+        "x",
+        json!({"srcip": "none", "unifi_client_hostname": "h1"}),
+    );
+    let one = alert(
+        "100102",
+        "gw",
+        "NAME",
+        json!({"unifi_client_hostname": "h2"}),
+    );
+    let (before, after) = one.split_once("NAME").unwrap();
+    f.write_all(odd.as_bytes()).unwrap();
+    f.write_all(&[before.as_bytes(), b"a\xffb", after.as_bytes()].concat())
+        .unwrap();
+    f.write_all(
+        one.replace("NAME", "a\\ud800b")
+            .replace("h2", "h3")
+            .as_bytes(),
+    )
+    .unwrap();
+    let e = Engine::start(Config::read(&config).unwrap()).unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    while reports(&stored, "canary").len() < 3 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let s = e.status();
+    e.stop();
+    assert_eq!(reports(&stored, "canary").len(), 3, "{s}");
+    assert_eq!(s["messages"]["canary_not_learned"], 3, "{s}");
+}
+
+#[test]
+fn an_alert_nobody_can_read_is_reported_and_a_canary_in_it_too() {
+    let (url, stored) = index(|_, ops| Ok(vec![201; ops.len()]));
+    let d = tempfile::tempdir().unwrap();
+    let config = message_config(d.path(), &url);
+    let mut dated: Value = serde_json::from_str(&alert("100102", "gw", "x", json!({}))).unwrap();
+    dated["timestamp"] = json!("yesterday");
+    let deep = format!("{}1{}", "[".repeat(200), "]".repeat(200));
+    let deep = alert("1", "gw", "too deep", json!("DEEP")).replace("\"DEEP\"", &deep);
+    append(d.path(), &format!("{dated}\n{deep}[1]\n\n"));
+    let e = Engine::start(Config::read(&config).unwrap()).unwrap();
+    let end = Instant::now() + Duration::from_secs(15);
+    while stored.lock().unwrap().len() < 2 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let s = e.status();
+    e.stop();
+    assert_eq!(reports(&stored, "canary").len(), 1, "{s}");
+    let r = reports(&stored, "unreadable_message");
+    assert_eq!((r.len(), r[0].0), (1, 2), "{s}");
+    assert!(r[0].1[0].contains("too deep"), "{r:?}");
+    assert_eq!(s["messages"]["unreadable"], 2, "{s}");
+}
+
+#[test]
 fn canaries_are_not_learned_and_unusable_alerts_are() {
     let (url, stored) = index(|_, ops| Ok(vec![201; ops.len()]));
     let d = tempfile::tempdir().unwrap();

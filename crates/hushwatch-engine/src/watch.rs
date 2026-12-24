@@ -391,6 +391,7 @@ mod tests {
                     file: 1,
                     offset: u64::from(secs),
                     line: 0,
+                    head: 0,
                 };
                 (
                     *i,
@@ -509,6 +510,7 @@ mod tests {
             file,
             offset,
             line: 0,
+            head: 0,
         };
         let mut n = News::new(Some(p(2, 50)));
         // From an older file, up to the last one heard, and on.

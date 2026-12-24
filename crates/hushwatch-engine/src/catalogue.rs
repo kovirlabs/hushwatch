@@ -205,6 +205,7 @@ enum Kind {
     New,
     Rare,
     Full,
+    Unread,
 }
 
 impl Kind {
@@ -213,7 +214,7 @@ impl Kind {
         match self {
             Kind::New | Kind::Rare => HOUR,
             // It can last for days and says the same all the time.
-            Kind::Full => 12 * HOUR,
+            Kind::Full | Kind::Unread => 12 * HOUR,
         }
     }
 }
@@ -267,7 +268,7 @@ struct Kept {
     watched_first: i64,
     watched_last: i64,
     total: Fading,
-    /// Alerts whose template found no room.
+    /// Alerts whose template found no room, or lines that could not be read.
     no_room: u64,
     new: u64,
     rare: u64,
@@ -308,6 +309,9 @@ pub struct Catalogue {
     slots: HashMap<Source, Slot>,
     /// All sources without a place. It has no templates.
     others: Slot,
+    /// For each input the lines that could not be read. No templates either.
+    inputs: BTreeMap<String, Slot>,
+    seen_before: u64,
     remove: Vec<String>,
     /// Save everything that is unsaved since this moment.
     hurry: Option<Instant>,
@@ -321,6 +325,8 @@ pub struct Catalogue {
 
 const OTHERS: &str = "others";
 const CLOCK: &str = "clock";
+/// Begins the names of the files of inputs.
+const INPUT: &str = "input-";
 
 /// Text of a stranger made safe to show: no control characters, nothing that is
 /// invisible or changes the direction of writing, and not too long.
@@ -438,6 +444,14 @@ impl Kept {
                     "{label}: {n} kinds of message hardly seen there lately, the first: {first}"
                 ),
             ),
+            Kind::Unread => (
+                "unreadable_message",
+                "lines",
+                1,
+                format!(
+                    "{label}: {n} lines are no alerts that can be read; what they say was not looked at"
+                ),
+            ),
             Kind::Full if label == others_label() => (
                 "catalogue_full",
                 "messages of sources without a place",
@@ -478,6 +492,16 @@ fn others_label() -> &'static str {
 }
 
 impl Slot {
+    /// What is kept of an input has its path as the location.
+    fn input(kept: Kept) -> Slot {
+        Slot {
+            label: format!("input:{}", clean(&kept.location, 2 * NAME)),
+            file: format!("{INPUT}{}", file_of(&kept.source())),
+            kept,
+            ..Slot::default()
+        }
+    }
+
     fn new(kept: Kept) -> Slot {
         let s = kept.source();
         Slot {
@@ -533,11 +557,21 @@ impl Slot {
     }
 }
 
+/// What the files hold.
+#[derive(Default)]
+struct Files {
+    sources: Vec<Kept>,
+    others: Kept,
+    inputs: Vec<Kept>,
+    watched: i64,
+    bad: u64,
+}
+
 /// Reads all files of the folder. What cannot be understood is put aside: that
 /// source is then learned from the start.
-fn read_all(dir: &Path) -> Result<(Vec<Kept>, Option<Kept>, i64, u64), String> {
+fn read_all(dir: &Path) -> Result<Files, String> {
     let says = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let (mut kept, mut others, mut watched, mut bad) = (vec![], None, 0, 0);
+    let mut all = Files::default();
     for f in std::fs::read_dir(dir).map_err(|e| says(dir, e))? {
         let p = f.map_err(|e| says(dir, e))?.path();
         let Some(name) = p
@@ -556,20 +590,27 @@ fn read_all(dir: &Path) -> Result<(Vec<Kept>, Option<Kept>, i64, u64), String> {
         if name == CLOCK
             && let Ok(w) = serde_json::from_slice::<i64>(&b)
         {
-            watched = watched.max(w);
+            all.watched = all.watched.max(w);
             continue;
         }
         match serde_json::from_slice::<Kept>(&b) {
-            Ok(k) if name == OTHERS || name == file_of(&k.source()) => {
-                watched = watched.max(k.watched);
+            Ok(k) => {
+                let hash = file_of(&k.source());
+                let watched = k.watched;
                 if name == OTHERS {
-                    others = Some(k);
+                    all.others = k;
+                } else if name == hash {
+                    all.sources.push(k);
+                } else if name.strip_prefix(INPUT) == Some(&hash) {
+                    all.inputs.push(k);
                 } else {
-                    kept.push(k);
+                    // A copy somebody made, say.
+                    continue;
                 }
+                all.watched = all.watched.max(watched);
             }
-            _ => {
-                bad += 1;
+            Err(_) => {
+                all.bad += 1;
                 eprintln!(
                     "hushwatch-engine: cannot understand {}, putting it aside; what it held is learned again",
                     p.display()
@@ -578,7 +619,7 @@ fn read_all(dir: &Path) -> Result<(Vec<Kept>, Option<Kept>, i64, u64), String> {
             }
         }
     }
-    Ok((kept, others, watched, bad))
+    Ok(all)
 }
 
 impl Catalogue {
@@ -592,8 +633,9 @@ impl Catalogue {
     ) -> Result<Catalogue, String> {
         let dir = state.join("templates");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let (mut kept, others, watched, bad) = read_all(&dir)?;
-        let mut others = Slot::new(others.unwrap_or_default());
+        let files = read_all(&dir)?;
+        let (mut kept, watched) = (files.sources, files.watched);
+        let mut others = Slot::new(files.others);
         (others.label, others.file) = (others_label().into(), OTHERS.into());
         let mut c = Catalogue {
             dir,
@@ -603,13 +645,19 @@ impl Catalogue {
             clock_saved: now,
             slots: HashMap::new(),
             others,
+            inputs: files
+                .inputs
+                .into_iter()
+                .map(|k| (k.location.clone(), Slot::input(k)))
+                .collect(),
+            seen_before: 0,
             remove: vec![],
             hurry: None,
             canary: 0,
             no_message: 0,
             odd_time: 0,
             forgotten_sources: 0,
-            unreadable_files: bad,
+            unreadable_files: files.bad,
             save_errors: 0,
             set,
         };
@@ -655,10 +703,15 @@ impl Catalogue {
 
     /// The highest number of a line of this input that any source has counted.
     pub fn last_line(&self, input: &str) -> u64 {
-        let all = self.slots.values().chain([&self.others]);
-        all.filter_map(|s| s.kept.lines.get(input))
+        self.all()
+            .filter_map(|s| s.kept.lines.get(input))
             .max()
             .map_or(0, |l| *l)
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Slot> {
+        let rest = self.inputs.values().chain([&self.others]);
+        self.slots.values().chain(rest)
     }
 
     fn has_place_for(&self, agent: &str) -> bool {
@@ -712,6 +765,25 @@ impl Catalogue {
         self.no_message += 1;
     }
 
+    /// A line that is no alert. `start` is what it begins with.
+    pub fn unreadable(&mut self, (input, line): (&str, u64), start: &str, wall: i64, now: Instant) {
+        let slot = self.inputs.entry(input.into()).or_insert_with(|| {
+            Slot::input(Kept {
+                location: input.into(),
+                ..Kept::default()
+            })
+        });
+        if slot.seen(input, line) {
+            self.seen_before += 1;
+            return;
+        }
+        slot.touch(now);
+        slot.kept.no_room += 1;
+        let example = clean(start, TEXT);
+        let raw = start.into();
+        (slot.kept).report(Kind::Unread, wall, self.set.examples, example, &raw);
+    }
+
     /// Takes in one alert: line number `line` of `input`, dated `ts`. `wall` is
     /// the time by this machine's clock, and `now` must not be later than this
     /// call.
@@ -730,7 +802,9 @@ impl Catalogue {
         if !self.slots.contains_key(&f.source) {
             if !self.place(&f.source) {
                 let o = &mut self.others;
-                if !o.seen(input, line) {
+                if o.seen(input, line) {
+                    self.seen_before += 1;
+                } else {
                     self.odd_time += u64::from(believed.is_none());
                     o.touch(now);
                     o.kept.no_room += 1;
@@ -756,6 +830,7 @@ impl Catalogue {
             return;
         };
         if slot.seen(input, line) {
+            self.seen_before += 1;
             return;
         }
         self.odd_time += u64::from(believed.is_none());
@@ -834,7 +909,8 @@ impl Catalogue {
         };
         let hurry = self.hurry;
         let mut left = false;
-        for s in self.slots.values_mut().chain([&mut self.others]) {
+        let rest = self.inputs.values_mut().chain([&mut self.others]);
+        for s in self.slots.values_mut().chain(rest) {
             s.collect(&self.set, now, all, &mut due.reports);
             let pressed = hurry.is_some_and(|t| s.unsaved_since(t));
             let old = s
@@ -873,7 +949,8 @@ impl Catalogue {
     /// Takes note of what became of the files.
     pub fn written(&mut self, failed: &[String]) {
         self.save_errors += failed.len() as u64;
-        for s in self.slots.values_mut().chain([&mut self.others]) {
+        let rest = self.inputs.values_mut().chain([&mut self.others]);
+        for s in self.slots.values_mut().chain(rest) {
             let since = s.writing.take();
             if failed.contains(&s.file) {
                 // The older of the two is the one that was being written.
@@ -885,8 +962,7 @@ impl Catalogue {
     /// Whether everything that was taken in up to `t` is in the files. If not,
     /// it will be written next.
     pub fn saved_up_to(&mut self, t: Instant) -> bool {
-        let mut all = self.slots.values().chain([&self.others]);
-        let open = all.any(|s| s.unsaved_since(t));
+        let open = self.all().any(|s| s.unsaved_since(t));
         if open {
             self.hurry = self.hurry.max(Some(t));
         }
@@ -924,6 +1000,8 @@ impl Catalogue {
             "templates_per_source": self.set.per_source,
             "sources": sources,
             "messages_without_place": self.others.kept.no_room,
+            "unreadable": self.inputs.values().map(|s| s.kept.no_room).sum::<u64>(),
+            "lines_seen_before": self.seen_before,
             "canary_not_learned": self.canary,
             "without_message": self.no_message,
             "odd_time": self.odd_time,
@@ -999,7 +1077,11 @@ pub fn list(state_dir: &Path, set: &Settings, only: &str) -> Result<String, Stri
         let is = |n: &str| p.file_stem().is_some_and(|s| s == n);
         if is(CLOCK) {
             watched = watched.max(serde_json::from_slice(&b).unwrap_or(0));
-        } else if !is(OTHERS) {
+        } else if !is(OTHERS)
+            && !p
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().starts_with(INPUT))
+        {
             let k: Kept =
                 serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display()))?;
             watched = watched.max(k.watched);

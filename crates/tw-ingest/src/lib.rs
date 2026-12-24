@@ -265,8 +265,8 @@ fn mend(line: &str) -> Option<String> {
     mended.then_some(out)
 }
 
-/// Reads one line.
-pub fn read_line(format: Format, line: &str) -> Result<Event, Reject> {
+/// The JSON object in a line, whatever it is about.
+pub fn object(line: &str) -> Result<Value, Reject> {
     let line = line.trim_end_matches(['\r', '\n']);
     if line.trim().is_empty() {
         return Err(Reject::Empty);
@@ -277,6 +277,12 @@ pub fn read_line(format: Format, line: &str) -> Result<Event, Reject> {
     if !v.is_object() {
         return Err(Reject::NotObject);
     }
+    Ok(v)
+}
+
+/// Reads one line.
+pub fn read_line(format: Format, line: &str) -> Result<Event, Reject> {
+    let v = object(line)?;
     match format {
         Format::ZeekConn => zeek::conn(v),
         Format::ZeekDns => zeek::dns(v),
