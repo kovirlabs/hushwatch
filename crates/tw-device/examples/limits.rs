@@ -72,7 +72,9 @@ impl Feed {
             self.say_in(i, Format::ZeekConn, &c);
             self.say_in(i, Format::ZeekSsl, &tls(ip, "first.example"));
         }
-        self.book.work(self.now, self.wall, self.now, false);
+        // Nothing is written yet.
+        let mut r = self.book.register();
+        r.tick(self.now, self.wall, self.now);
     }
 }
 
@@ -111,8 +113,10 @@ fn fill(dir: &Path, set: &Settings) -> Value {
     let router = mac(false, 9);
     for (i, m) in all.iter().enumerate() {
         f.say(Format::ZeekDhcp, &dhcp(*m, &of(i, 1), "first"));
-        let r = f.book.register().single(*m, true, f.now);
-        r.expect("it is there");
+        let mut r = f.book.register();
+        // Confirmed, so that it keeps its place while the others are learned.
+        r.confirm(*m, None, f.wall, f.now).expect("it is there");
+        r.single(*m, true, f.now).expect("it is there");
     }
     for _ in 0..4 * 15 {
         f.later();
