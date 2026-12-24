@@ -66,6 +66,44 @@ Lomb-Scargle and the spread of gaps by how many beacons each finds at the same
 number of false alarms. Include backups, time sync and update checks, which
 are regular and harmless.
 
+## A knowledge layer on the entity graph
+
+Status: candidate, look at it with D5. The spec's entity graph (`tw-graph`)
+records what was **seen**: who connected to, signed in to or started what. It
+has no place for what things **are**. A small typed layer would add:
+
+- **Identity:** this address, MAC address, host name and Wazuh agent are one
+  device, from this time to that time. Addresses change hands, so every such
+  link has a start, an end and a source.
+- **Role:** camera, printer, server, admin laptop, guest; which network; who
+  owns it; how much it matters.
+- **Expectation:** a camera talks to its recorder; only admin machines reach the
+  gateway's admin page.
+- **Attack knowledge:** which technique a detection points to, and which
+  usually come before and after it (MITRE ATT&CK, whose terms ask for
+  attribution).
+
+What a detector gains: a new path is judged by role ("a camera signed in to a
+server"), a new device borrows its group's baseline, detections about one device
+under several names join into one incident, and the console can say why.
+
+What it does not do: find anything by itself. It gives context to the first-seen,
+counting and template detectors.
+
+Limits to keep:
+
+- A fixed set of types and relations in Rust, stored in `tw-graph`. No RDF or
+  OWL reasoner and no graph database, until a question needs one.
+- Facts come from inventory, the controller, configuration or a person. A
+  language model may propose one; a person accepts it. Host names and log text
+  are chosen by whoever sends them, so they never set a role on their own.
+- A role may lower a score only when a person confirmed it. Otherwise an attacker
+  who looks like a printer is trusted like one.
+
+First step, inside D5: identity links with times, and roles from a file. Gate:
+on the lab's scripted lateral move, compare detections and false alarms with and
+without the roles. If they are the same, leave the rest out.
+
 ## Proposed changes to SPEC-signal.md
 
 Found on 2026-12-24 while going over the Fourier part. **Not applied**; they
