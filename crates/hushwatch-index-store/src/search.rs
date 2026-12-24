@@ -1,0 +1,1202 @@
+//! Runs a search over one or more indices.
+
+use crate::aggs::{self, Docs};
+use crate::bits::Bits;
+use crate::column::{Col, usable};
+use crate::dates;
+use crate::error::{Error, Result};
+use crate::eval::{Ctx, Seg, cmp_f64};
+use crate::highlight;
+use crate::index::{Fields, Idx, id_of, source_of};
+use crate::mapping::{FieldDef, Kind, Mapping, Parsed, Val, bool_of, glob, int_of};
+use crate::query::{self, Q};
+use jiff::tz::TimeZone;
+use rayon::prelude::*;
+use serde_json::{Map, Value, json};
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use tantivy::{Searcher, TantivyDocument};
+
+/// An index as it was when the search began.
+pub struct Target {
+    pub name: String,
+    pub mapping: Arc<Mapping>,
+    pub searcher: Searcher,
+    pub fields: Fields,
+    pub default_fields: Vec<String>,
+    /// Added by the alias the index was reached through.
+    pub filter: Option<Q>,
+}
+
+impl Target {
+    pub fn new(idx: &Idx, filter: Option<Q>) -> Target {
+        let meta = idx.meta();
+        let default_fields = match meta.settings.get("index.query.default_field") {
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(|v| Some(v.as_str()?.to_string()))
+                .collect(),
+            Some(Value::String(s)) => vec![s.clone()],
+            _ => vec![],
+        };
+        Target {
+            name: meta.name,
+            mapping: idx.mapping(),
+            searcher: idx.searcher(),
+            fields: idx.fields,
+            default_fields,
+            filter,
+        }
+    }
+}
+
+/// Every segment of every index in one search.
+pub struct Scope<'a> {
+    pub targets: &'a [Target],
+    /// Index and segment number.
+    pub segs: Vec<(usize, usize)>,
+    pub now: i64,
+    /// Buckets made for this response so far.
+    pub buckets: AtomicUsize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SortKey {
+    Score,
+    Doc,
+    Field(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SortBy {
+    key: SortKey,
+    desc: bool,
+    missing_first: bool,
+    /// `mode`: take the largest of several values.
+    max: Option<bool>,
+    unmapped_ok: bool,
+    format: Option<String>,
+}
+
+pub fn parse_sort(v: &Value) -> Result<Vec<SortBy>> {
+    let list = match v {
+        Value::Array(a) => a.iter().collect(),
+        v => vec![v],
+    };
+    let mut out = Vec::new();
+    for v in list {
+        match v {
+            Value::String(s) => {
+                let (f, dir) = s.split_once(':').unwrap_or((s, ""));
+                out.push(sort_by(
+                    f,
+                    if dir.is_empty() { None } else { Some(dir) },
+                    &Map::new(),
+                )?);
+            }
+            Value::Object(o) => {
+                for (f, p) in o {
+                    let empty = Map::new();
+                    let (dir, p) = match p {
+                        Value::String(s) => (Some(s.as_str()), &empty),
+                        Value::Object(p) => (p.get("order").and_then(Value::as_str), p),
+                        _ => return Err(Error::parsing(format!("bad sort on [{f}]"))),
+                    };
+                    out.push(sort_by(f, dir, p)?);
+                }
+            }
+            _ => return Err(Error::parsing("malformed sort format")),
+        }
+    }
+    Ok(out)
+}
+
+fn sort_by(f: &str, dir: Option<&str>, p: &Map<String, Value>) -> Result<SortBy> {
+    let known = [
+        "order",
+        "missing",
+        "unmapped_type",
+        "mode",
+        "format",
+        "ignore_unmapped",
+        "numeric_type",
+    ];
+    if let Some(k) = p.keys().find(|k| !known.contains(&k.as_str())) {
+        return Err(Error::unsupported(format!("[{k}] in [sort]")));
+    }
+    let key = match f {
+        "_score" => SortKey::Score,
+        "_doc" | "_shard_doc" => SortKey::Doc,
+        "_id" | "_index" | "_script" | "_geo_distance" => {
+            return Err(Error::unsupported(format!("sorting on [{f}]")));
+        }
+        f => SortKey::Field(f.into()),
+    };
+    let desc = match dir {
+        None => key == SortKey::Score,
+        Some("asc") => false,
+        Some("desc") => true,
+        Some(d) => return Err(Error::parsing(format!("unknown sort order [{d}]"))),
+    };
+    Ok(SortBy {
+        key,
+        desc,
+        missing_first: match p.get("missing").map(|m| m.as_str().unwrap_or("?")) {
+            None | Some("_last") => false,
+            Some("_first") => true,
+            Some(_) => return Err(Error::unsupported("[missing] with a value in [sort]")),
+        },
+        max: match p.get("mode").map(|m| m.as_str().unwrap_or("?")) {
+            None => None,
+            Some("min") => Some(false),
+            Some("max") => Some(true),
+            Some(_) => {
+                return Err(Error::unsupported(
+                    "[mode] other than min and max in [sort]",
+                ));
+            }
+        },
+        unmapped_ok: p.contains_key("unmapped_type")
+            || p.get("ignore_unmapped") == Some(&json!(true)),
+        format: p.get("format").and_then(Value::as_str).map(Into::into),
+    })
+}
+
+/// A sort value, in the form it is compared across segments.
+#[derive(Clone, Debug, PartialEq)]
+enum Sv {
+    Missing,
+    Int(i64),
+    Float(f64),
+    Str(String),
+}
+
+pub struct Hit {
+    seg: usize,
+    doc: u32,
+    score: Option<f32>,
+    sort: Vec<Sv>,
+    shown: Vec<Value>,
+}
+
+pub struct Top {
+    pub hits: Vec<Hit>,
+    pub max_score: Value,
+}
+
+/// What to return of each hit.
+pub struct Fetch {
+    source: SourceFilter,
+    docvalues: Vec<(String, Option<String>)>,
+    version: bool,
+    seq: bool,
+    highlight: Option<highlight::Options>,
+    /// The query, for highlighting.
+    pub query: Option<Q>,
+}
+
+enum SourceFilter {
+    Off,
+    On(Vec<String>, Vec<String>),
+}
+
+fn strings(v: &Value) -> Result<Vec<String>> {
+    match v {
+        Value::Null => Ok(vec![]),
+        Value::String(s) => Ok(s
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()),
+        Value::Array(a) => a
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(Into::into)
+                    .ok_or_else(|| Error::parsing("expected a list of strings"))
+            })
+            .collect(),
+        _ => Err(Error::parsing("expected a list of strings")),
+    }
+}
+
+impl Fetch {
+    pub fn parse(o: &Map<String, Value>) -> Result<Fetch> {
+        let source = match o.get("_source") {
+            None => {
+                // Asking for stored fields turns `_source` off.
+                let stored = o
+                    .get("stored_fields")
+                    .map_or(Ok(vec!["_source".into()]), strings)?;
+                if stored.iter().any(|s| s == "_source") {
+                    SourceFilter::On(vec![], vec![])
+                } else {
+                    SourceFilter::Off
+                }
+            }
+            Some(Value::Bool(false)) => SourceFilter::Off,
+            Some(Value::Bool(true)) => SourceFilter::On(vec![], vec![]),
+            Some(Value::Object(f)) => {
+                let get =
+                    |a: &str, b: &str| f.get(a).or_else(|| f.get(b)).map_or(Ok(vec![]), strings);
+                SourceFilter::On(get("includes", "include")?, get("excludes", "exclude")?)
+            }
+            Some(v) => SourceFilter::On(strings(v)?, vec![]),
+        };
+        if o.get("script_fields")
+            .is_some_and(|s| s.as_object().is_none_or(|m| !m.is_empty()))
+        {
+            return Err(Error::unsupported("[script_fields]"));
+        }
+        let mut docvalues = Vec::new();
+        for k in ["docvalue_fields", "fields"] {
+            for v in o.get(k).and_then(Value::as_array).into_iter().flatten() {
+                let f = v
+                    .as_str()
+                    .or_else(|| v["field"].as_str())
+                    .ok_or_else(|| Error::parsing(format!("bad [{k}]")))?;
+                docvalues.push((f.to_string(), v["format"].as_str().map(Into::into)));
+            }
+        }
+        let on = |k: &str| o.get(k).and_then(bool_of).unwrap_or(false);
+        Ok(Fetch {
+            source,
+            docvalues,
+            version: on("version"),
+            seq: on("seq_no_primary_term"),
+            highlight: o
+                .get("highlight")
+                .map(highlight::Options::parse)
+                .transpose()?,
+            query: None,
+        })
+    }
+}
+
+/// Keeps the parts of a document that the lists name.
+pub fn filter_source(v: &Value, inc: &[String], exc: &[String]) -> Value {
+    fn walk(
+        o: &Map<String, Value>,
+        at: &str,
+        inc: &[String],
+        exc: &[String],
+    ) -> Map<String, Value> {
+        let mut out = Map::new();
+        for (k, v) in o {
+            let path = if at.is_empty() {
+                k.clone()
+            } else {
+                format!("{at}.{k}")
+            };
+            // A name also stands for everything below it.
+            let hit = |l: &[String]| {
+                l.iter()
+                    .any(|p| glob(p, &path) || path.starts_with(&format!("{p}.")))
+            };
+            if hit(exc) {
+                continue;
+            }
+            let whole = inc.is_empty() || hit(inc);
+            let below = |v: &Value| -> Option<Value> {
+                match v {
+                    Value::Object(o) => {
+                        let m = walk(o, &path, if whole { &[] } else { inc }, exc);
+                        (whole || !m.is_empty()).then_some(Value::Object(m))
+                    }
+                    _ => whole.then(|| v.clone()),
+                }
+            };
+            let kept = match v {
+                Value::Array(a) if a.iter().any(Value::is_object) => {
+                    let l: Vec<Value> = a.iter().filter_map(below).collect();
+                    (whole || !l.is_empty()).then_some(Value::Array(l))
+                }
+                v => below(v),
+            };
+            if let Some(x) = kept {
+                out.insert(k.clone(), x);
+            }
+        }
+        out
+    }
+    match v {
+        Value::Object(o) if !inc.is_empty() || !exc.is_empty() => {
+            Value::Object(walk(o, "", inc, exc))
+        }
+        _ => v.clone(),
+    }
+}
+
+impl<'a> Scope<'a> {
+    pub fn new(targets: &'a [Target], now: i64) -> Scope<'a> {
+        let segs = targets
+            .iter()
+            .enumerate()
+            .flat_map(|(t, x)| (0..x.searcher.segment_readers().len()).map(move |s| (t, s)))
+            .collect();
+        Scope {
+            targets,
+            segs,
+            now,
+            buckets: AtomicUsize::new(0),
+        }
+    }
+
+    fn seg(&self, i: usize) -> Seg<'a> {
+        let (t, s) = self.segs[i];
+        let t = &self.targets[t];
+        Seg {
+            ctx: self.ctx(t),
+            searcher: &t.searcher,
+            reader: t.searcher.segment_reader(s as u32),
+        }
+    }
+
+    fn ctx(&self, t: &'a Target) -> Ctx<'a> {
+        Ctx {
+            index: &t.name,
+            mapping: &t.mapping,
+            fields: t.fields,
+            default_fields: &t.default_fields,
+            now: self.now,
+        }
+    }
+
+    /// A query is refused if it makes no sense for an index, even when the
+    /// index holds nothing yet.
+    pub fn matches(&self, q: &Q) -> Result<Vec<Bits>> {
+        (0..self.segs.len())
+            .into_par_iter()
+            .map(|i| {
+                let s = self.seg(i);
+                let mut b = s.matches(q)?;
+                if let Some(f) = &self.targets[self.segs[i].0].filter {
+                    b.and(&s.bits(f)?);
+                }
+                Ok(b)
+            })
+            .collect()
+    }
+
+    pub fn narrow(&self, q: &Q, docs: &Docs) -> Result<Docs> {
+        docs.par_iter()
+            .enumerate()
+            .map(|(i, d)| {
+                if d.is_empty() {
+                    return Ok(vec![]);
+                }
+                let b = self.seg(i).bits(q)?;
+                Ok(d.iter().copied().filter(|x| b.get(*x)).collect())
+            })
+            .collect()
+    }
+
+    /// A field's definition in the first index that has it.
+    pub fn field_raw(&self, name: &str) -> Option<FieldDef> {
+        self.targets
+            .iter()
+            .filter(|t| t.mapping.nested_root(name).is_none())
+            .find_map(|t| t.mapping.field(name))
+            .cloned()
+    }
+
+    /// The same, refused if it cannot be aggregated or sorted on.
+    pub fn field(&self, name: &str) -> Result<Option<FieldDef>> {
+        if name.starts_with('_') && self.field_raw(name).is_none() {
+            return Err(Error::unsupported(format!(
+                "aggregating or sorting on [{name}]"
+            )));
+        }
+        let Some(d) = self.field_raw(name) else {
+            return Ok(None);
+        };
+        for t in self.targets {
+            if let Some(d) = t.mapping.field(name) {
+                usable(name, d)?;
+            }
+        }
+        Ok(Some(d))
+    }
+
+    pub fn col(&self, i: usize, path: &str, d: &FieldDef) -> Result<Col> {
+        let t = &self.targets[self.segs[i].0];
+        let name = path
+            .split('@')
+            .next()
+            .filter(|p| !p.is_empty())
+            .unwrap_or(path);
+        let stringy = |k: Kind| matches!(k, Kind::Keyword | Kind::Ip);
+        match t.mapping.field(name) {
+            None => Ok(Col::None),
+            Some(own)
+                if stringy(own.kind) != stringy(d.kind)
+                    || (own.kind == Kind::Date) != (d.kind == Kind::Date) =>
+            {
+                Err(Error::illegal(format!(
+                    "[{name}] is of type [{}] in one index and [{}] in another",
+                    d.ty, own.ty
+                )))
+            }
+            Some(own) => Col::open(self.seg(i).reader, path, own),
+        }
+    }
+
+    /// The first `want` documents in sort order.
+    pub fn top(
+        &self,
+        docs: &Docs,
+        q: Option<&Q>,
+        sort: &[SortBy],
+        after: Option<&[Value]>,
+        want: usize,
+    ) -> Result<Top> {
+        let by_score = [SortBy {
+            key: SortKey::Score,
+            desc: true,
+            missing_first: false,
+            max: None,
+            unmapped_ok: true,
+            format: None,
+        }];
+        let order = if sort.is_empty() { &by_score[..] } else { sort };
+        let scoring = order.iter().any(|s| s.key == SortKey::Score);
+        let scores = if scoring {
+            Some(self.scores(q, docs)?)
+        } else {
+            None
+        };
+        let mut defs = Vec::new();
+        for s in order {
+            defs.push(match &s.key {
+                SortKey::Field(f) => {
+                    let d = self.field(f)?;
+                    if d.is_none() && !s.unmapped_ok && !self.targets.is_empty() {
+                        return Err(Error::new(
+                            400,
+                            "query_shard_exception",
+                            format!("No mapping found for [{f}] in order to sort on"),
+                        ));
+                    }
+                    d
+                }
+                _ => None,
+            });
+        }
+        let after = after.map(|a| self.after(a, order, &defs)).transpose()?;
+        let max_score = scores.as_ref().map_or(Value::Null, |s| {
+            s.iter()
+                .flatten()
+                .copied()
+                .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))))
+                .map_or(Value::Null, |m| json!(m))
+        });
+        let parts: Vec<Vec<Hit>> = docs
+            .par_iter()
+            .enumerate()
+            .map(|(i, d)| {
+                self.top_of(
+                    i,
+                    d,
+                    scores.as_ref().map(|s| &s[i][..]),
+                    order,
+                    &defs,
+                    after.as_deref(),
+                    want,
+                )
+            })
+            .collect::<Result<_>>()?;
+        let mut hits: Vec<Hit> = parts.into_iter().flatten().collect();
+        hits.sort_by(|a, b| {
+            compare(order, &a.sort, &b.sort).then((a.seg, a.doc).cmp(&(b.seg, b.doc)))
+        });
+        hits.truncate(want);
+        for h in &mut hits {
+            h.shown = h
+                .sort
+                .iter()
+                .zip(order)
+                .zip(&defs)
+                .map(|((v, s), d)| show(v, s, d.as_ref()))
+                .collect();
+        }
+        Ok(Top { hits, max_score })
+    }
+
+    fn after(&self, a: &[Value], order: &[SortBy], defs: &[Option<FieldDef>]) -> Result<Vec<Sv>> {
+        if a.len() != order.len() {
+            return Err(Error::illegal(format!(
+                "search_after has {} value(s) but sort has {}.",
+                a.len(),
+                order.len()
+            )));
+        }
+        a.iter()
+            .zip(order)
+            .zip(defs)
+            .map(|((v, s), d)| {
+                let bad = || Error::parsing(format!("bad search_after value [{v}]"));
+                Ok(match (&s.key, d.as_ref().map(|d| d.kind)) {
+                    _ if v.is_null() => Sv::Missing,
+                    (SortKey::Score, _) | (_, Some(Kind::Float)) => {
+                        Sv::Float(v.as_f64().ok_or_else(bad)?)
+                    }
+                    (_, Some(Kind::Keyword | Kind::Ip)) => {
+                        Sv::Str(v.as_str().ok_or_else(bad)?.into())
+                    }
+                    (_, Some(Kind::Date)) if v.is_string() => {
+                        let f = s.format.as_deref().unwrap_or(dates::DEFAULT_FORMAT);
+                        Sv::Int(dates::parse(
+                            v.as_str().unwrap_or(""),
+                            f,
+                            &TimeZone::UTC,
+                            false,
+                        )?)
+                    }
+                    (_, None) if s.key != SortKey::Doc => Sv::Missing,
+                    _ => Sv::Int(int_of(v).ok_or_else(bad)?),
+                })
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn top_of(
+        &self,
+        i: usize,
+        docs: &[u32],
+        scores: Option<&[f32]>,
+        order: &[SortBy],
+        defs: &[Option<FieldDef>],
+        after: Option<&[Sv]>,
+        want: usize,
+    ) -> Result<Vec<Hit>> {
+        if docs.is_empty() || want == 0 {
+            return Ok(vec![]);
+        }
+        let cols = order
+            .iter()
+            .zip(defs)
+            .map(|(s, d)| match (&s.key, d) {
+                (SortKey::Field(f), Some(d)) => self.col(i, f, d),
+                _ => Ok(Col::None),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // Within a segment every value has a rank as a number: strings by
+        // their place in the dictionary. Smaller is always earlier.
+        let rank = |s: &SortBy, v: Option<u64>| match v {
+            None => (if s.missing_first { 0u8 } else { 2 }, 0),
+            Some(v) => (1, if s.desc { !v } else { v }),
+        };
+        let float = |f: f64| {
+            let b = f.to_bits();
+            if b >> 63 == 1 { !b } else { b | 1 << 63 }
+        };
+        let int = |v: i64| (v as u64) ^ (1 << 63);
+        let mut bound = Vec::new();
+        if let Some(a) = after {
+            for ((v, s), c) in a.iter().zip(order).zip(&cols) {
+                let v = match v {
+                    Sv::Missing => None,
+                    Sv::Int(v) => Some(int(*v)),
+                    Sv::Float(v) => Some(float(*v)),
+                    Sv::Str(t) => Some(match c {
+                        Col::Str(c) => {
+                            let d = c.dictionary();
+                            match d.term_ord(t.as_bytes())? {
+                                Some(o) => o * 2 + 1,
+                                // Between its neighbours.
+                                None => {
+                                    let mut n = 0;
+                                    let mut st = d.stream()?;
+                                    while st.advance() && st.key() < t.as_bytes() {
+                                        n += 1;
+                                    }
+                                    n * 2
+                                }
+                            }
+                        }
+                        _ => 0,
+                    }),
+                };
+                bound.push(rank(s, v));
+            }
+        }
+        type Ranked = (Vec<(u8, u64)>, u32, usize);
+        let mut heap: BinaryHeap<Ranked> = BinaryHeap::with_capacity(want.min(docs.len()) + 1);
+        for (n, &doc) in docs.iter().enumerate() {
+            let mut key = Vec::with_capacity(order.len());
+            for ((s, c), d) in order.iter().zip(&cols).zip(defs) {
+                let mut best: Option<u64> = None;
+                let max = s.max.unwrap_or(s.desc);
+                let mut take =
+                    |v: u64| best = Some(best.map_or(v, |b| if max { b.max(v) } else { b.min(v) }));
+                match (&s.key, c) {
+                    (SortKey::Score, _) => take(float(f64::from(scores.map_or(0.0, |s| s[n])))),
+                    (SortKey::Doc, _) => take(int(((i as i64) << 32) | i64::from(doc))),
+                    (_, Col::Str(c)) => c.term_ords(doc).for_each(|o| take(o * 2 + 1)),
+                    (_, c) if d.as_ref().is_some_and(|d| d.kind == Kind::Float) => {
+                        c.numbers(doc, |v| take(float(v)))
+                    }
+                    (_, c) => c.ints(doc, |v| take(int(v))),
+                }
+                key.push(rank(s, best));
+            }
+            if after.is_some() && key <= bound {
+                continue;
+            }
+            if heap.len() == want && heap.peek().is_some_and(|w| (&key, doc) >= (&w.0, w.1)) {
+                continue;
+            }
+            heap.push((key, doc, n));
+            if heap.len() > want {
+                heap.pop();
+            }
+        }
+        heap.into_sorted_vec()
+            .into_iter()
+            .map(|(key, doc, n)| {
+                let sort = key
+                    .iter()
+                    .zip(order)
+                    .zip(&cols)
+                    .zip(defs)
+                    .map(|((((k, v), s), c), d)| {
+                        if *k != 1 {
+                            return Ok(Sv::Missing);
+                        }
+                        let v = if s.desc { !*v } else { *v };
+                        Ok(match (&s.key, c) {
+                            (SortKey::Score, _) => {
+                                Sv::Float(f64::from(scores.map_or(0.0, |s| s[n])))
+                            }
+                            (SortKey::Doc, _) => Sv::Int((v ^ (1 << 63)) as i64),
+                            (_, Col::Str(c)) => {
+                                let mut t = String::new();
+                                c.ord_to_str(v / 2, &mut t)?;
+                                Sv::Str(t)
+                            }
+                            _ if d.as_ref().is_some_and(|d| d.kind == Kind::Float) => {
+                                Sv::Float(f64::from_bits(if v >> 63 == 1 {
+                                    v & !(1 << 63)
+                                } else {
+                                    !v
+                                }))
+                            }
+                            _ => Sv::Int((v ^ (1 << 63)) as i64),
+                        })
+                    })
+                    .collect::<Result<_>>()?;
+                Ok(Hit {
+                    seg: i,
+                    doc,
+                    score: scores.map(|s| s[n]),
+                    sort,
+                    shown: vec![],
+                })
+            })
+            .collect()
+    }
+
+    fn scores(&self, q: Option<&Q>, docs: &Docs) -> Result<Vec<Vec<f32>>> {
+        let Some(q) = q else {
+            return Ok(docs.iter().map(|d| vec![1.0; d.len()]).collect());
+        };
+        let parts: Vec<Vec<(Bits, f32, bool)>> = (0..self.segs.len())
+            .into_par_iter()
+            .map(|i| {
+                let s = self.seg(i);
+                let mut v = Vec::new();
+                s.score_parts(q, &Bits::all(s.reader.max_doc()), 1.0, &mut v)?;
+                Ok(v)
+            })
+            .collect::<Result<_>>()?;
+        let total: f64 = self
+            .targets
+            .iter()
+            .map(|t| t.searcher.num_docs() as f64)
+            .sum();
+        let n = parts.first().map_or(0, Vec::len);
+        let idf: Vec<f32> = (0..n)
+            .map(|p| {
+                let df: u64 = parts
+                    .iter()
+                    .filter_map(|s| s.get(p))
+                    .map(|x| x.0.count())
+                    .sum();
+                (1.0 + (total - df as f64 + 0.5).max(0.0) / (df as f64 + 0.5)).ln() as f32
+            })
+            .collect();
+        Ok(docs
+            .iter()
+            .zip(&parts)
+            .map(|(d, parts)| {
+                d.iter()
+                    .map(|doc| {
+                        parts
+                            .iter()
+                            .zip(&idf)
+                            .filter(|((b, ..), _)| b.get(*doc))
+                            .map(|((_, boost, by_rarity), idf)| {
+                                boost * if *by_rarity { *idf } else { 1.0 }
+                            })
+                            .sum()
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
+    /// One hit as it appears in the response.
+    pub fn fetch(&self, h: &Hit, f: &Fetch, sorted: bool) -> Result<Value> {
+        let (t, s) = self.segs[h.seg];
+        let t = &self.targets[t];
+        let doc: TantivyDocument = t.searcher.doc(tantivy::DocAddress::new(s as u32, h.doc))?;
+        let mut out = Map::new();
+        out.insert("_index".into(), json!(t.name));
+        out.insert("_id".into(), json!(id_of(&doc, t.fields)));
+        let col = |name: &str| -> Result<u64> {
+            let r = t.searcher.segment_reader(s as u32);
+            Ok(r.fast_fields().u64(name)?.first(h.doc).unwrap_or(0))
+        };
+        if f.version {
+            out.insert("_version".into(), json!(col("ver")?));
+        }
+        if f.seq {
+            out.insert("_seq_no".into(), json!(col("seq")?));
+            out.insert("_primary_term".into(), json!(1));
+        }
+        out.insert("_score".into(), h.score.map_or(Value::Null, |s| json!(s)));
+        // One damaged document must not hide the others.
+        let raw = source_of(&doc, t.fields);
+        let src: Value = serde_json::from_slice(raw).unwrap_or_else(|e| {
+            json!({"hushwatch_index_error": format!("this document cannot be read: {e}"),
+                "raw": String::from_utf8_lossy(raw)})
+        });
+        if let SourceFilter::On(inc, exc) = &f.source {
+            out.insert("_source".into(), filter_source(&src, inc, exc));
+        }
+        if !f.docvalues.is_empty() || f.highlight.is_some() {
+            let p = t.mapping.parse(&src).unwrap_or_default();
+            let fields = doc_values(&t.mapping, &p, &f.docvalues);
+            if !fields.is_empty() {
+                out.insert("fields".into(), Value::Object(fields));
+            }
+            if let (Some(o), Some(q)) = (&f.highlight, &f.query) {
+                let m = highlight::run(&self.ctx(t), q, &p, o)?;
+                if !m.is_empty() {
+                    out.insert("highlight".into(), Value::Object(m));
+                }
+            }
+        }
+        if sorted {
+            out.insert("sort".into(), Value::Array(h.shown.clone()));
+        }
+        Ok(Value::Object(out))
+    }
+}
+
+fn doc_values(m: &Mapping, p: &Parsed, want: &[(String, Option<String>)]) -> Map<String, Value> {
+    let mut out: Map<String, Value> = Map::new();
+    for (pattern, format) in want {
+        for (path, v) in &p.vals {
+            if !glob(pattern, path) {
+                continue;
+            }
+            let Some(d) = m.field(path).filter(|d| d.aggregatable) else {
+                continue;
+            };
+            let v = match (v, d.kind) {
+                (Val::Int(ms), Kind::Date) => json!(dates::format(
+                    *ms,
+                    format.as_deref().unwrap_or(&d.format),
+                    &TimeZone::UTC
+                )),
+                (Val::Int(b), Kind::Bool) => json!(*b == 1),
+                (Val::Int(i), _) => json!(i),
+                (Val::Float(f), _) => json!(f),
+                (Val::Kw(s), _) => json!(s),
+                (Val::Text(_), _) => continue,
+            };
+            let e = out.entry(path.clone()).or_insert_with(|| json!([]));
+            if let Some(a) = e.as_array_mut() {
+                a.push(v);
+            }
+        }
+    }
+    // Columns give values in order, strings without repeats.
+    for v in out.values_mut().filter_map(Value::as_array_mut) {
+        v.sort_by(|a, b| match (a.as_f64(), b.as_f64()) {
+            (Some(a), Some(b)) => cmp_f64(a, b),
+            _ => a.as_str().cmp(&b.as_str()),
+        });
+        if v.first().is_some_and(Value::is_string) {
+            v.dedup();
+        }
+    }
+    out
+}
+
+fn show(v: &Sv, s: &SortBy, d: Option<&FieldDef>) -> Value {
+    match v {
+        Sv::Missing if matches!(d.map(|d| d.kind), Some(Kind::Int | Kind::Date | Kind::Bool)) => {
+            // OpenSearch shows the extreme it sorted a missing number as.
+            json!(if s.desc == s.missing_first {
+                i64::MAX
+            } else {
+                i64::MIN
+            })
+        }
+        Sv::Missing => Value::Null,
+        Sv::Int(i) => match (&s.format, d) {
+            (Some(f), Some(d)) if d.kind == Kind::Date => {
+                json!(dates::format(*i, f, &TimeZone::UTC))
+            }
+            _ => json!(i),
+        },
+        Sv::Float(f) => json!(f),
+        Sv::Str(s) => json!(s),
+    }
+}
+
+fn compare(order: &[SortBy], a: &[Sv], b: &[Sv]) -> Ordering {
+    for ((s, a), b) in order.iter().zip(a).zip(b) {
+        let o = match (a, b) {
+            (Sv::Missing, Sv::Missing) => Ordering::Equal,
+            (Sv::Missing, _) => {
+                return if s.missing_first {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                };
+            }
+            (_, Sv::Missing) => {
+                return if s.missing_first {
+                    Ordering::Greater
+                } else {
+                    Ordering::Less
+                };
+            }
+            (Sv::Int(a), Sv::Int(b)) => a.cmp(b),
+            (Sv::Float(a), Sv::Float(b)) => cmp_f64(*a, *b),
+            (Sv::Str(a), Sv::Str(b)) => a.cmp(b),
+            _ => Ordering::Equal,
+        };
+        let o = if s.desc { o.reverse() } else { o };
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
+    Ordering::Equal
+}
+
+/// Keys of a search body that are used.
+const USED: [&str; 17] = [
+    "query",
+    "from",
+    "size",
+    "sort",
+    "search_after",
+    "track_total_hits",
+    "aggs",
+    "aggregations",
+    "_source",
+    "stored_fields",
+    "docvalue_fields",
+    "fields",
+    "script_fields",
+    "highlight",
+    "version",
+    "seq_no_primary_term",
+    "post_filter",
+];
+/// Keys that only affect speed or logging.
+const HARMLESS: [&str; 5] = [
+    "timeout",
+    "terminate_after",
+    "stats",
+    "preference",
+    "batched_reduce_size",
+];
+
+/// Largest `from + size` (OpenSearch's `index.max_result_window`).
+pub const MAX_WINDOW: usize = 10_000;
+
+/// Runs a search body. The caller has moved URL parameters into it.
+pub fn search(targets: &[Target], body: &Value, now: i64) -> Result<Value> {
+    let start = std::time::Instant::now();
+    let empty = Map::new();
+    let o = match body {
+        Value::Null => &empty,
+        Value::Object(o) => o,
+        _ => return Err(Error::parsing("the search body must be an object")),
+    };
+    for (k, v) in o {
+        let inert = v.is_null()
+            || v.as_object().is_some_and(Map::is_empty)
+            || v.as_array().is_some_and(Vec::is_empty)
+            || *v == json!(false);
+        if !USED.contains(&k.as_str()) && !HARMLESS.contains(&k.as_str()) && !inert {
+            return Err(Error::unsupported(format!("[{k}] in a search")));
+        }
+    }
+    let q = o
+        .get("query")
+        .filter(|q| !q.is_null())
+        .map_or(Ok(Q::All), query::parse)?;
+    let post = o.get("post_filter").map(query::parse).transpose()?;
+    let aggs = o
+        .get("aggs")
+        .or_else(|| o.get("aggregations"))
+        .map_or(Ok(vec![]), |a| aggs::parse(a, 0))?;
+    let sort = o.get("sort").map_or(Ok(vec![]), parse_sort)?;
+    let num = |k: &str, d: usize| -> Result<usize> {
+        o.get(k).map_or(Ok(d), |v| {
+            int_of(v)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| Error::illegal(format!("[{k}] parameter cannot be negative")))
+        })
+    };
+    let (from, size) = (num("from", 0)?, num("size", 10)?);
+    if from + size > MAX_WINDOW {
+        return Err(Error::illegal(format!(
+            "Result window is too large, from + size must be less than or equal to: [{MAX_WINDOW}] but was [{}]. See the scroll api for a more efficient way to request large data sets.",
+            from + size
+        )));
+    }
+    let mut fetch = Fetch::parse(o)?;
+    if fetch.highlight.is_some() {
+        fetch.query = Some(q.clone());
+    }
+    let after = o
+        .get("search_after")
+        .map(|v| {
+            v.as_array()
+                .map(Vec::as_slice)
+                .ok_or_else(|| Error::parsing("search_after must be a list"))
+        })
+        .transpose()?;
+    if after.is_some() && sort.is_empty() {
+        return Err(Error::illegal(
+            "Sort must contain at least one field when using search_after",
+        ));
+    }
+
+    let scope = Scope::new(targets, now);
+    let docs: Docs = scope.matches(&q)?.par_iter().map(Bits::to_vec).collect();
+    let agg = if aggs.is_empty() || targets.is_empty() {
+        None
+    } else {
+        Some(aggs::run(&scope, &aggs, &docs)?)
+    };
+    let docs = match &post {
+        Some(p) => scope.narrow(p, &docs)?,
+        None => docs,
+    };
+    let total: u64 = docs.iter().map(|d| d.len() as u64).sum();
+    let top = scope.top(
+        &docs,
+        Some(&q),
+        &sort,
+        after,
+        if size == 0 { 0 } else { from + size },
+    )?;
+    let hits = top
+        .hits
+        .iter()
+        .skip(from)
+        .map(|h| scope.fetch(h, &fetch, !sort.is_empty()))
+        .collect::<Result<Vec<_>>>()?;
+    let cap = match o.get("track_total_hits") {
+        None => Some(10_000),
+        Some(Value::Bool(true)) => Some(u64::MAX),
+        Some(Value::Bool(false)) => None,
+        Some(v) => Some(int_of(v).map_or(u64::MAX, |n| if n < 0 { u64::MAX } else { n as u64 })),
+    };
+    let mut h = Map::new();
+    if let Some(cap) = cap {
+        h.insert(
+            "total".into(),
+            if total > cap {
+                json!({"value": cap, "relation": "gte"})
+            } else {
+                json!({"value": total, "relation": "eq"})
+            },
+        );
+    }
+    h.insert(
+        "max_score".into(),
+        if size == 0 {
+            Value::Null
+        } else {
+            top.max_score
+        },
+    );
+    h.insert("hits".into(), Value::Array(hits));
+    let n = targets.len();
+    let mut out = json!({
+        "took": start.elapsed().as_millis() as u64,
+        "timed_out": false,
+        "_shards": {"total": n, "successful": n, "skipped": 0, "failed": 0},
+        "hits": h,
+    });
+    if let Some(a) = agg {
+        out["aggregations"] = Value::Object(a);
+    }
+    Ok(out)
+}
+
+/// A search whose hits are handed out in parts (`scroll`). It keeps the
+/// state of the indices at the time it was opened.
+pub struct Cursor {
+    targets: Vec<Target>,
+    hits: Vec<Hit>,
+    fetch: Fetch,
+    sorted: bool,
+    at: usize,
+    size: usize,
+    now: i64,
+    /// Everything but the hits.
+    head: Value,
+}
+
+/// Most documents one cursor may cover.
+const MAX_CURSOR_HITS: u64 = 2_000_000;
+
+impl Cursor {
+    pub fn open(targets: Vec<Target>, body: &Value, now: i64) -> Result<Cursor> {
+        let size = body
+            .get("size")
+            .map_or(Some(10), int_of)
+            .filter(|n| (1..=MAX_WINDOW as i64).contains(n));
+        let size = size.ok_or_else(|| {
+            Error::illegal(format!(
+                "[size] of a scroll must be between 1 and {MAX_WINDOW}"
+            ))
+        })? as usize;
+        if body.get("from").is_some_and(|f| *f != 0) || body.get("search_after").is_some() {
+            return Err(Error::illegal(
+                "[from] and [search_after] cannot be used with a scroll",
+            ));
+        }
+        let mut first = body.clone();
+        if first.is_null() {
+            first = json!({});
+        }
+        first["size"] = json!(0);
+        first["track_total_hits"] = json!(true);
+        let head = search(&targets, &first, now)?;
+        let total = head["hits"]["total"]["value"].as_u64().unwrap_or(0);
+        if total > MAX_CURSOR_HITS {
+            return Err(Error::illegal(format!(
+                "a scroll can cover at most {MAX_CURSOR_HITS} documents; this search matches {total}"
+            )));
+        }
+        let o = body.as_object().cloned().unwrap_or_default();
+        let q = o.get("query").map_or(Ok(Q::All), query::parse)?;
+        let sort = o.get("sort").map_or(Ok(vec![]), parse_sort)?;
+        let post = o.get("post_filter").map(query::parse).transpose()?;
+        let mut fetch = Fetch::parse(&o)?;
+        if fetch.highlight.is_some() {
+            fetch.query = Some(q.clone());
+        }
+        let hits = {
+            let scope = Scope::new(&targets, now);
+            let mut docs: Docs = scope.matches(&q)?.par_iter().map(Bits::to_vec).collect();
+            if let Some(p) = &post {
+                docs = scope.narrow(p, &docs)?;
+            }
+            scope
+                .top(&docs, Some(&q), &sort, None, total as usize)?
+                .hits
+        };
+        Ok(Cursor {
+            targets,
+            hits,
+            fetch,
+            sorted: !sort.is_empty(),
+            at: 0,
+            size,
+            now,
+            head,
+        })
+    }
+
+    /// The next part; no hits when all were given.
+    pub fn next_part(&mut self) -> Result<Value> {
+        let scope = Scope::new(&self.targets, self.now);
+        let end = (self.at + self.size).min(self.hits.len());
+        let hits = self.hits[self.at..end]
+            .iter()
+            .map(|h| scope.fetch(h, &self.fetch, self.sorted))
+            .collect::<Result<Vec<_>>>()?;
+        self.at = end;
+        let mut r = self.head.clone();
+        r["hits"]["hits"] = Value::Array(hits);
+        Ok(r)
+    }
+}
+
+/// How many documents match.
+pub fn count(targets: &[Target], q: &Q, now: i64) -> Result<u64> {
+    Ok(Scope::new(targets, now)
+        .matches(q)?
+        .iter()
+        .map(Bits::count)
+        .sum())
+}
+
+/// The ids of every matching document, by index position in `targets`.
+pub fn ids(targets: &[Target], q: &Q, now: i64) -> Result<Vec<(usize, String)>> {
+    let scope = Scope::new(targets, now);
+    let mut out = Vec::new();
+    for (i, b) in scope.matches(q)?.iter().enumerate() {
+        let (t, s) = scope.segs[i];
+        for d in b.iter() {
+            let doc: TantivyDocument = targets[t]
+                .searcher
+                .doc(tantivy::DocAddress::new(s as u32, d))?;
+            out.push((t, id_of(&doc, targets[t].fields).to_string()));
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_filters() {
+        let v = json!({"a": {"b": 1, "c": 2}, "d": [{"e": 1, "f": 2}], "g": 3});
+        let s = |x: &[&str]| x.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            filter_source(&v, &s(&["a"]), &[]),
+            json!({"a": {"b": 1, "c": 2}})
+        );
+        assert_eq!(
+            filter_source(&v, &s(&["a.b", "d.e"]), &[]),
+            json!({"a": {"b": 1}, "d": [{"e": 1}]})
+        );
+        assert_eq!(
+            filter_source(&v, &[], &s(&["a", "d.f"])),
+            json!({"d": [{"e": 1}], "g": 3})
+        );
+        assert_eq!(filter_source(&v, &s(&["*.b"]), &[]), json!({"a": {"b": 1}}));
+    }
+
+    #[test]
+    fn sort_forms() {
+        let a = parse_sort(
+            &json!(["x", {"y": "desc"}, {"z": {"order": "desc", "unmapped_type": "long"}}]),
+        )
+        .unwrap();
+        assert_eq!(
+            a.iter().map(|s| s.desc).collect::<Vec<_>>(),
+            [false, true, true]
+        );
+        assert!(a[2].unmapped_ok && !a[1].unmapped_ok);
+        assert!(parse_sort(&json!([{"_script": {}}])).is_err());
+    }
+}

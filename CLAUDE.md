@@ -235,6 +235,17 @@ cargo check --workspace --all-targets --target x86_64-unknown-linux-gnu
 The Zeek and Suricata commands that made `testdata/d2/zeek` and
 `testdata/d2/suricata` are in `testdata/d2/README.md`.
 
+D9 (hushwatch-index; the lab checks need Docker and `hushwatch/index:local`):
+
+```
+cargo test -p hushwatch-index-store -p hushwatch-index-server
+cargo run -p hushwatch-index-server -- --help         # settings, all by environment variable
+python3 lab/index/kill.py                             # kill -9 while writing; nothing acknowledged is lost
+lab/index/ui.sh                                       # the search page in a real browser, with hostile text
+cargo run --release -p hushwatch-index-bench -- smoke # does the benchmark work; not a measurement
+cargo run --release -p hushwatch-index-bench -- run --machine NAME   # see docs/index-benchmark.md
+```
+
 (Add milestone-specific commands here as they appear.)
 
 ## Machines
