@@ -15,23 +15,19 @@ const PHONES: u32 = 20;
 /// In the other network, with fixed addresses nobody tells about.
 const FIXED: u32 = 12;
 
+/// The addresses each device had.
+type Had = BTreeMap<Mac, BTreeSet<IpAddr>>;
+
 /// Three days, each with new leases. Every device talks; those in different
 /// networks through the router. Lines come in a different order each time.
-fn network(
-    seed: u64,
-) -> (
-    Sim,
-    Mac,
-    BTreeMap<Mac, BTreeSet<IpAddr>>,
-    BTreeSet<(Mac, Mac)>,
-) {
+fn network(seed: u64) -> (Sim, Mac, Had, BTreeSet<(Mac, Mac)>) {
     let mut s = Sim::new(Settings::default());
     let mut r = Rng::new(seed);
     let router = mac(false, 1);
     let cabled = (0..CABLED).map(|i| mac(false, 100 + i));
     let leased: Vec<Mac> = cabled.chain((0..PHONES).map(|i| mac(true, i))).collect();
     let fixed: Vec<Mac> = (0..FIXED).map(|i| mac(false, 1000 + i)).collect();
-    let mut had: BTreeMap<Mac, BTreeSet<IpAddr>> = BTreeMap::new();
+    let mut had: Had = BTreeMap::new();
     let mut met = BTreeSet::new();
     for day in 0..3u32 {
         let n = leased.len() as u32;
