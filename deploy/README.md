@@ -44,6 +44,27 @@ A detection `table_full` means that more sources or targets were active at
 once than the engine can follow, so it may have missed something.
 `hushwatch-engine-status` shows what was counted and what was not.
 
+## After the engine was stopped
+
+It goes on where it was, and reads the alert files of the days it missed, one
+after the other, also compressed ones. Reports from them carry the time of the
+events, but are stored under the day on which they are made if that is more than
+a day later. In `/data/status.json`:
+
+| Field | Meaning |
+| --- | --- |
+| `bytes_not_read_yet` | what is left to read, for each input; compressed files count as they are |
+| `files_not_read` | alert files that were too old, damaged or not readable. `docker compose --project-directory deploy logs engine` names them |
+| `places_lost` | inputs whose file was gone, so the rest of it is lost. The files after it are read |
+| `detections_already_stored` | reports made again that the index already had, or had stronger |
+| `detections_not_compared` | reports written although the index did not say what it had |
+
+A report that is found again with less behind it does not replace the stored
+one; the two are put together. `earlier` holds what a version said that was
+replaced by one about something else. Files more than `catch_up_days` (31) older
+than the current one are only counted; it can be set at the top of
+`deploy/engine/engine.toml`. The manager deletes its files after `HW_KEEP_DAYS`.
+
 ## Sensor
 
 The sensor (`deploy/sensor`) reads hostile traffic, so it is not trusted: it
@@ -184,7 +205,8 @@ docker compose --project-directory deploy down -v     # deletes it
 ```
 
 While it is stopped, syslog and IPFIX sent to this machine are lost: both are
-UDP and nobody sends them again.
+UDP and nobody sends them again. What the manager wrote before is read later,
+see "After the engine was stopped".
 
 ## Known limits
 

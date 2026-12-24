@@ -12,7 +12,8 @@
 //! matter. What fits later changes that detection, under the same id: when the
 //! signatures have doubled, when a worse one comes, and once at the end. It
 //! only gets stronger: what it has said once stays, also when the hits behind
-//! it have been forgotten since.
+//! it have been forgotten since. After a restart that is up to whoever stores
+//! it, with the help of [`Detection::weight`].
 //!
 //! **Forged senders.** A single packet can carry any sender. Only a TCP
 //! connection whose content Suricata followed shows that both ends are who they
@@ -1263,6 +1264,14 @@ impl Signatures {
             observed: told.signatures,
             threshold: 1,
             window_secs: secs,
+            weight: vec![
+                u64::from(u8::MAX - told.worst),
+                told.followed.into(),
+                told.same.into(),
+                told.events,
+                told.kinds as u64,
+                told.dropped,
+            ],
             values: told.names.iter().map(|n| n.to_string()).collect(),
             evidence: evidence.map(parsed).collect(),
         }

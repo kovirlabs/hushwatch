@@ -1089,6 +1089,40 @@ fn reports_can_be_counted_by_rule_source_and_day() {
     s.stop();
 }
 
+/// The engine looks up what is stored before it writes a detection again, so
+/// that a weaker one does not replace it.
+#[test]
+fn what_was_just_written_can_be_looked_up_at_once() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    let i = "hushwatch-detections-2026.12.24";
+    // Deeper than most, as an event from outside can be.
+    let deep: Value = serde_json::from_str(&("[".repeat(90) + &"]".repeat(90))).unwrap();
+    let doc = json!({"observed": 9, "weight": [1, 2], "evidence": [deep]});
+    for observed in [8, 9] {
+        let mut v = doc.clone();
+        v["observed"] = observed.into();
+        let b = format!("{}\n{v}\n", json!({"index": {"_index": i, "_id": "a"}}));
+        let (status, r) = s.send(ADMIN, "POST", "/_bulk", &b, None);
+        assert_eq!((status, &r["errors"]), (200, &json!(false)));
+    }
+    let r = s.ok(
+        "POST",
+        "/_mget",
+        json!({"docs": [{"_index": i, "_id": "a"}, {"_index": i, "_id": "b"},
+            {"_index": "hushwatch-detections-2026.12.25", "_id": "a"}]}),
+    );
+    let r = &r["docs"];
+    assert_eq!((&r[0]["_id"], &r[0]["found"]), (&json!("a"), &json!(true)));
+    assert_eq!(r[0]["_source"], doc);
+    assert_eq!(
+        (&r[1]["found"], &r[1]["_source"]),
+        (&json!(false), &Value::Null)
+    );
+    assert_eq!(r[2]["error"]["type"], "index_not_found_exception");
+    s.stop();
+}
+
 /// The baseline of a detector: a reader may ask for it, and the names in it
 /// are text somebody else chose.
 #[test]
@@ -1152,5 +1186,48 @@ fn counts_by_hour_source_and_template() {
     }
     let path = "/_hushwatch/counts?from=2026-12-01";
     assert_eq!(s.send("", "GET", path, "", None).0, 401);
+    s.stop();
+}
+
+/// Features of `serde_json` can give such names a meaning; see the test
+/// `names.rs` of tw-ingest. The index must store and return what it was given.
+#[test]
+fn no_name_in_a_document_has_a_meaning_of_its_own() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    let mut wrong = vec![];
+    let mut n = 0;
+    for name in [
+        "$serde_json::private::RawValue",
+        "$serde_json::private::Number",
+    ] {
+        for value in [
+            json!(7),
+            json!("{no json"),
+            json!("8"),
+            json!(r#"{"x":[1]}"#),
+        ] {
+            for doc in [
+                format!(r#"{{"{name}":{value}}}"#),
+                format!(r#"{{"{name}":{value},"b":2}}"#),
+                format!(r#"{{"a":{{"{name}":{value},"b":2}}}}"#),
+            ] {
+                n += 1;
+                let b = format!("{{\"index\":{{\"_index\":\"i\",\"_id\":\"{n}\"}}}}\n{doc}\n");
+                let (code, r) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
+                let (_, got) = s.send(ADMIN, "GET", &format!("/i/_source/{n}"), "", None);
+                let got = got.to_string();
+                if code != 200 || r["errors"] != json!(false) || got != doc {
+                    wrong.push(format!("{doc}\n  {code} {r}\n  {got}"));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {n}:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
     s.stop();
 }

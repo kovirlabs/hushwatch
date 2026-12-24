@@ -114,8 +114,8 @@ line of a hit costs 10.9 us. A flood that fills all four parts (31,988 hits of
 - **After a restart** the engine knows what it reads again (15 minutes). A hit
   and a finding whose lines lie further apart than that, because one came
   late, are not matched if the engine was restarted between them. A report that
-  is made again can name fewer signatures than before, and replaces the
-  stronger version: "never weaker" holds only while the engine runs. If the same canary is
+  is made again never replaces a stronger version, since `restart-gaps.md`; hits
+  from before and after are not added up. If the same canary is
   touched again and again, or a scan goes on, and the engine is killed, the
   finding can be reported again with a later time, and so can its match: as with
   all rules here.
