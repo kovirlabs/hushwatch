@@ -5,6 +5,9 @@
 //! `make_the_old_index` below on that commit. All of it is made up. It is
 //! the state after a crash: 40 alerts in the index, and in the log a delete,
 //! an update and five more alerts.
+//!
+//! `index-c441900` was made in the same way by commit c441900: its alerts
+//! have template numbers, but nothing says which source brought them.
 
 use hushwatch_index_store::index::Condition;
 use hushwatch_index_store::store::{Action, Config, Lookup, Op, Store};
@@ -15,8 +18,8 @@ use std::sync::Arc;
 
 const INDEX: &str = "wazuh-alerts-4.x-2026.12.01";
 
-fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/t2/index-134f722")
+fn fixture(commit: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../testdata/t2/index-{commit}"))
 }
 
 fn open(dir: &Path) -> Arc<Store> {
@@ -101,7 +104,7 @@ fn make_the_old_index() {
     ];
     later.extend(new(40..45));
     write(&s, later);
-    let to = fixture();
+    let to = fixture("134f722");
     assert!(!to.exists());
     copy_dir(d.path(), &to);
     std::fs::remove_file(to.join("lock")).unwrap();
@@ -124,7 +127,7 @@ fn ask(s: &Store, body: Value) -> Value {
 #[test]
 fn an_index_from_before_the_column_works_as_it_did() {
     let d = tempfile::tempdir().unwrap();
-    copy_dir(&fixture(), d.path());
+    copy_dir(&fixture("134f722"), d.path());
     let s = open(d.path());
     let searches = [
         json!({"size": 50, "sort": [{"timestamp": "asc"}], "version": true, "query": {"match": {"full_log": "accepted"}}}),
@@ -194,4 +197,38 @@ fn an_index_from_before_the_column_works_as_it_did() {
         (vec![4, 2], &json!(38))
     );
     s.close().unwrap();
+}
+
+/// Templates from before there were shares count towards the common part,
+/// and each source gets its own share all the same.
+#[test]
+fn an_index_from_before_the_shares_works_as_it_did() {
+    let d = tempfile::tempdir().unwrap();
+    copy_dir(&fixture("c441900"), d.path());
+    let s = open(d.path());
+    let groups = json!({"size": 0, "aggs": {
+        "g": {"terms": {"field": templates::FIELD}, "aggs": {"from": {"terms": {"field": "location"}}}},
+        "none": {"missing": {"field": templates::FIELD}}}});
+    let check = |s: &Store, more: usize| {
+        let g = ask(s, groups.clone());
+        let b = g["aggregations"]["g"]["buckets"].as_array().unwrap();
+        assert_eq!(b.len(), 2 + more);
+        assert_eq!(
+            (&b[0]["doc_count"], &b[1]["doc_count"]),
+            (&json!(32), &json!(12))
+        );
+        assert_eq!(g["aggregations"]["none"]["doc_count"], 0);
+    };
+    check(&s, 0);
+    let mut new = alert(50);
+    new["full_log"] = json!("something else");
+    write(&s, vec![op(Action::Index, "new", new)]);
+    check(&s, 1);
+    let i = s.index(INDEX).unwrap();
+    let h = i.template_shares().unwrap();
+    assert_eq!((h.sources, h.rest.templates), (1, 2));
+    i.force_merge().unwrap();
+    s.close().unwrap();
+    drop(s);
+    check(&open(d.path()), 1);
 }

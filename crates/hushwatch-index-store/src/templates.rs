@@ -14,6 +14,7 @@
 //! not if it were worked out again from the message.
 
 use crate::mapping::{FieldDef, Kind};
+use crate::shares::Source;
 use serde_json::Value;
 use std::sync::LazyLock;
 pub use tw_template::MASK_VERSION;
@@ -21,8 +22,8 @@ pub use tw_template::MASK_VERSION;
 /// The number: 64 bits, written as 16 hex digits.
 pub const FIELD: &str = "@hushwatch:template";
 /// The version of the masks the number was made with. Every alert that was
-/// given a template has it, also one whose number was dropped because the
-/// index had too many. Numbers of different versions are never the same.
+/// given a template has it, also one whose number was dropped because its
+/// source had used up its share ([`crate::shares`]). Numbers of different versions are never the same.
 pub const VERSION: &str = "@hushwatch:template_version";
 /// The template itself. It is text somebody else chose: escape it.
 pub const TEXT: &str = "@hushwatch:template_text";
@@ -46,6 +47,8 @@ pub enum Tag {
         text: String,
         /// The text was too long to keep whole.
         cut: bool,
+        /// Whose share it counts towards.
+        source: Source,
     },
 }
 
@@ -54,7 +57,7 @@ pub enum Tag {
 pub struct Counts {
     /// Alerts without a message, so without a template.
     pub no_message: u64,
-    /// Alerts whose template was dropped because the index had too many.
+    /// Alerts whose template was dropped because there was no room for it.
     pub over_limit: u64,
     /// Alerts whose template was too long to be kept whole.
     pub text_cut: u64,
@@ -122,6 +125,7 @@ pub fn tag(alert: &Value) -> Tag {
         id: t.id.0,
         text,
         cut,
+        source: Source::of(alert),
     }
 }
 

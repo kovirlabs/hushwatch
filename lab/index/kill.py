@@ -6,7 +6,7 @@ usage: python3 lab/index/kill.py [ROUNDS]     (needs Docker and hushwatch/index:
 INDEX_IMAGE names another image.
 HW_CPUSET limits the processors, as in deploy/env.example.
 """
-import base64, http.client, json, os, random, secrets, subprocess, sys, tempfile, threading, time
+import base64, collections, http.client, json, os, random, secrets, subprocess, sys, tempfile, threading, time
 
 NAME, PORT = "hushwatch-kill-check", 19331
 WORDS = ["accepted", "failed", "closed", "opened", "reset"]
@@ -82,11 +82,13 @@ def main(rounds, folder):
             found += [h["_id"] for h in v["hits"]["hits"]]
             _, v = ask("POST", "/_search/scroll", json.dumps({"scroll_id": v["_scroll_id"]}))
         missing, twice = len(acked - set(found)), len(found) - len(set(found))
-        # Every alert must have its template number, and only these.
+        # Every alert must have its template number. The id says which word it
+        # has; a kill before the first answers can leave fewer than all words.
         _, v = ask("POST", "/wazuh-alerts-k-*/_search", json.dumps({"size": 0, "aggs": {
             "t": {"terms": {"field": "@hushwatch:template"}}, "none": {"missing": {"field": "@hushwatch:template"}}}}))
-        counts = [b["doc_count"] for b in v["aggregations"]["t"]["buckets"]]
-        wrong = v["aggregations"]["none"]["doc_count"] + (len(counts) != len(WORDS)) + (sum(counts) != len(found))
+        counts = sorted(b["doc_count"] for b in v["aggregations"]["t"]["buckets"])
+        want = sorted(collections.Counter(int(x.rsplit("-", 1)[1]) % len(WORDS) for x in found).values())
+        wrong = v["aggregations"]["none"]["doc_count"] + (counts != want)
         bad += missing + twice + wrong
         print(f"round {n + 1}: acknowledged {len(acked)}, found {len(found)}, missing {missing}, twice {twice}, wrong templates {wrong}", flush=True)
     return bad

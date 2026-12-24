@@ -10,6 +10,8 @@ use crate::mapping::{Mapping, Parsed, bool_of, deep_merge, depth, glob};
 use crate::pipeline::{self, Outcome, Pipeline};
 use crate::query::{self, Q};
 use crate::search::Target;
+use crate::shares::Limits;
+use crate::templates;
 use crate::wal::{Record, Wal, write_durable};
 use jiff::Timestamp;
 use rayon::prelude::*;
@@ -33,6 +35,9 @@ pub struct Config {
     /// Different message templates kept in one index of alerts; 0 switches
     /// templates off. More than this is dropped and counted.
     pub max_templates: usize,
+    /// Sources with a share of that of their own ([`crate::shares`]); all
+    /// further ones have a common one. 0 for one limit for all.
+    pub max_template_sources: usize,
     /// Days that dated indices are kept; 0 keeps them for ever.
     pub keep_days: u32,
     /// Most disk the store may use; 0 for no limit.
@@ -57,7 +62,8 @@ impl Config {
             threads: 2,
             thread_bytes: 64 << 20,
             all: true,
-            max_templates: 10_000,
+            max_templates: 20_000,
+            max_template_sources: 64,
             keep_days: 14,
             max_bytes: 20 << 30,
             min_free: 5 << 30,
@@ -382,7 +388,7 @@ impl Store {
             threads: cfg.threads.max(1),
             thread_bytes: cfg.thread_bytes,
             all: cfg.all,
-            templates: cfg.max_templates,
+            templates: Limits::new(cfg.max_templates, cfg.max_template_sources),
         };
         let mut quarantine = Quarantine::default();
         let mut dirs = Vec::new();
@@ -422,6 +428,10 @@ impl Store {
                     quarantine.indices.push((dir.into_owned(), e.reason));
                 }
             }
+        }
+        // Before the log is replayed, because that fills the shares.
+        for i in &opened {
+            follow(i, &opened);
         }
         let by_uuid: HashMap<String, Arc<Idx>> =
             opened.iter().map(|i| (i.uuid.clone(), i.clone())).collect();
@@ -802,13 +812,14 @@ impl Store {
             threads: self.cfg.threads.max(1),
             thread_bytes: self.cfg.thread_bytes,
             all: self.cfg.all,
-            templates: self.cfg.max_templates,
+            templates: Limits::new(self.cfg.max_templates, self.cfg.max_template_sources),
         };
         let dir = self.cfg.dir.join("indices").join(&meta.uuid);
         let idx = Idx::open(&dir, meta, tuning)?;
         idx.change(|_, _| Ok(()))?;
         crate::platform::sync_dir(&self.cfg.dir.join("indices"))?;
         let idx = Arc::new(idx);
+        follow(&idx, &self.all());
         self.indices
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -1501,6 +1512,23 @@ impl Store {
             })?;
         }
         Ok(())
+    }
+}
+
+/// Tells an index of alerts which one came before it: the one with the next
+/// lower date in its name.
+fn follow(i: &Idx, all: &[Arc<Idx>]) {
+    let name = i.name();
+    let Some(at) = name.rfind('-').filter(|_| templates::wanted(&name)) else {
+        return;
+    };
+    let before = all
+        .iter()
+        .map(|o| (o.name(), o))
+        .filter(|(n, _)| n.rfind('-') == Some(at) && n[..at] == name[..at] && *n < name)
+        .max_by(|a, b| a.0.cmp(&b.0));
+    if let Some((_, b)) = before {
+        i.follows(b);
     }
 }
 

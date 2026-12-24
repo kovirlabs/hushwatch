@@ -82,7 +82,7 @@ need no extra bookkeeping.
 
 | Risk | Handling |
 | --- | --- |
-| An attacker floods the catalogue with new templates | Fixed limits on entries and length; what is dropped is counted and reported, as `table_full` is in D3 |
+| An attacker floods the catalogue with new templates | Fixed limits on entries and length, with a share for each source; what is dropped is counted and reported, as `table_full` is in D3 |
 | A flood of "new" hides the one that matters | One report for each source and hour, with a count |
 | Masks too broad: different events get one number | Tests with pairs that must differ, such as failed and accepted |
 | Masks too narrow: names are left in | Tests with generated CEF lines whose names all differ |
@@ -105,3 +105,6 @@ T1 can start at once. T2 and T4 wait for the search-speed branch.
 1. Approach A, in the order T1 to T4.
 2. A learning period of 14 days for each source.
 3. This comes before D4 (`tw-respond`).
+4. Each source (agent and `location`) has its own share of the templates kept in
+   an index, so that one source cannot use up the room of another. How:
+   `docs/status/T2.md`.

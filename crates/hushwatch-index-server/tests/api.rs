@@ -709,7 +709,7 @@ fn an_answer_is_the_same_however_it_is_made() {
 
 /// Alerts with template numbers, and the same alerts without.
 fn with_and_without(d: &Path) -> [Server; 2] {
-    [10_000, 0].map(|n| {
+    [20_000, 0].map(|n| {
         let s = Server::with(Config {
             max_templates: n,
             ..Config::new(d.join(n.to_string()))
@@ -868,10 +868,96 @@ fn alerts_are_grouped_by_template_over_the_api() {
             &t["alerts_over_limit"],
             &t["alerts_without_message"]
         ),
-        (&json!(10_000), &json!(0), &json!(30))
+        (&json!(20_000), &json!(0), &json!(30))
     );
     let r = off.ok("POST", "/wazuh-alerts-*/_search", q);
     assert_eq!(r["aggregations"]["t"]["buckets"], json!([]));
     s.stop();
     off.stop();
+}
+
+/// What a reader of the index needs to know about each source: when it sent
+/// each template first, and since when its room was used up.
+#[test]
+fn it_can_be_asked_which_source_ran_out() {
+    let d = tempfile::tempdir().unwrap();
+    // 4 templates for each of 2 places, 2 for the rest.
+    let s = Server::with(Config {
+        max_templates: 10,
+        max_template_sources: 2,
+        ..Config::new(d.path())
+    });
+    s.load();
+    let evil = "<b>\u{202e}192.0.2.9";
+    let mut b = String::new();
+    let mut add = |agent: &str, location: &str, letter: u8, n: u8| {
+        for i in 0..n {
+            let word = char::from(letter + i).to_string().repeat(5);
+            let doc = json!({"timestamp": format!("2026-12-04T10:00:{i:02}.000+0000"), "agent": {"id": agent}, "location": location,
+                "full_log": format!("{agent}: noise {word} from a source")});
+            b += &format!(
+                "{}\n{doc}\n",
+                json!({"index": {"_index": "wazuh-alerts-4.x-2026.12.04"}})
+            );
+        }
+    };
+    add("000", evil, b'g', 6);
+    add("001", "/var/log/a", b'm', 4);
+    add("000", "192.0.2.77", b'r', 3);
+    let (code, v) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
+    assert_eq!((code, &v["errors"]), (200, &json!(false)), "{v}");
+
+    let first = json!({"first": {"min": {"field": "timestamp"}}});
+    let q = json!({"size": 0, "query": {"exists": {"field": "@hushwatch:template_version"}}, "aggs": {
+        "agent": {"terms": {"field": "agent.id.keyword", "size": 1000}, "aggs": {"location": {"terms": {"field": "location", "size": 1000}, "aggs": {
+            "known": {"terms": {"field": "@hushwatch:template", "size": 1000}, "aggs": first},
+            "no_room": {"missing": {"field": "@hushwatch:template"}, "aggs": first}}}}}}});
+    let r = s.ok("POST", "/wazuh-alerts-4.x-2026.12.04/_search", q);
+    let mut got = Vec::new();
+    for a in r["aggregations"]["agent"]["buckets"].as_array().unwrap() {
+        for l in a["location"]["buckets"].as_array().unwrap() {
+            let known = l["known"]["buckets"].as_array().unwrap();
+            assert!(known.iter().all(|k| k["first"]["value"].is_number()));
+            got.push((
+                l["key"].as_str().unwrap(),
+                known.len(),
+                l["no_room"]["doc_count"].as_u64().unwrap(),
+                l["no_room"]["first"]["value_as_string"].as_str(),
+            ));
+        }
+    }
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("/var/log/a", 4, 0, None),
+            ("192.0.2.77", 2, 1, Some("2026-12-04T10:00:02.000Z")),
+            (evil, 4, 2, Some("2026-12-04T10:00:04.000Z")),
+        ]
+    );
+    let v = s.ok("GET", "/_hushwatch/stats", Value::Null);
+    let t = &v["templates"];
+    assert_eq!(
+        (&t["share_of_a_place"], &t["share_of_all_others"]),
+        (&json!(4), &json!(2))
+    );
+    let i = v["indices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["index"] == "wazuh-alerts-4.x-2026.12.04")
+        .unwrap();
+    assert_eq!(
+        i["template_sources"],
+        json!({"places_taken": 2, "ran_out_not_listed": 0,
+        "ran_out": [{"agent": "000", "location": evil, "templates": 4, "alerts_over_limit": 2}],
+        "all_others": {"templates": 2, "alerts_over_limit": 1}})
+    );
+    // The marks the shares are counted from are nobody else's business.
+    let q = json!({"query": {"exists": {"field": "@hushwatch:template_source"}}, "docvalue_fields": ["@hushwatch:template_source", "*"]});
+    assert_eq!(
+        s.ok("POST", "/wazuh-alerts-*/_search", q)["hits"]["total"]["value"],
+        0
+    );
+    s.stop();
 }

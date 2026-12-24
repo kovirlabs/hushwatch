@@ -220,7 +220,7 @@ function drawGroups(aggs) {
   const notes = [];
   const add = (n, what) => { if (n) notes.push(`${n.toLocaleString()} ${what}`); };
   add(aggs.groups.sum_other_doc_count, 'in rarer groups that are not listed');
-  add(aggs.dropped.doc_count, 'without a group because the day had too many different messages');
+  add(aggs.dropped.doc_count, 'without a group: their source, or all together, had used up the room for different messages');
   add(aggs.none.doc_count - aggs.dropped.doc_count, 'without a group: no message, or stored before messages were grouped');
   if (aggs.versions.buckets.length > 1) notes.push('the rules for grouping changed in this time, so the same message can be listed twice');
   $('status').append(...notes.map((n) => `; ${n}`));
