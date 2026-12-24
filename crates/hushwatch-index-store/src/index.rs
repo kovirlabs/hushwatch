@@ -1,10 +1,10 @@
 //! One index: its mapping, the writes not yet searchable, and its Tantivy
 //! index.
 
-use crate::column::Col;
 use crate::dir::SoftDirectory;
 use crate::error::{Error, Result};
 use crate::mapping::{Mapping, NESTED_PREFIX, Parsed, Val};
+use crate::shares::{self, Ledger, Limits, Shares, Source};
 use crate::templates::{self, Tag};
 use crate::text::Words;
 use crate::wal::write_durable;
@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant};
 use tantivy::indexer::UserOperation;
 use tantivy::schema::{
@@ -205,9 +205,9 @@ pub struct Writes {
     last_refresh: Instant,
     /// `index.json` does not have the mapping as it is now.
     meta_dirty: bool,
-    /// The template numbers in the index, read from it when the first alert
-    /// is written.
-    templates: Option<HashSet<i64>>,
+    /// The template numbers in the index and who brought them, read from it
+    /// when the first alert is written.
+    templates: Option<Ledger>,
 }
 
 impl Writes {
@@ -239,8 +239,9 @@ pub struct Tuning {
     pub thread_bytes: usize,
     /// Keep the `_all` words of every document.
     pub all: bool,
-    /// Different message templates in one index; 0 for none at all.
-    pub templates: usize,
+    /// Room for different message templates in one index; a total of 0 for
+    /// none at all.
+    pub templates: Limits,
 }
 
 pub struct Idx {
@@ -260,6 +261,7 @@ pub struct Idx {
     /// refused until a restart rebuilds both from the log.
     broken: AtomicBool,
     pub queued_bytes: AtomicU64,
+    before: Mutex<Weak<Idx>>,
     no_message: AtomicU64,
     over_limit: AtomicU64,
     text_cut: AtomicU64,
@@ -350,6 +352,7 @@ impl Idx {
             dropped: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             queued_bytes: AtomicU64::new(0),
+            before: Mutex::new(Weak::new()),
             no_message: AtomicU64::new(0),
             over_limit: AtomicU64::new(0),
             text_cut: AtomicU64::new(0),
@@ -570,7 +573,23 @@ impl Idx {
     }
 
     fn tag_in(&self, name: &str, value: &Value) -> Option<Tag> {
-        (self.tuning.templates > 0 && templates::wanted(name)).then(|| templates::tag(value))
+        (self.tuning.templates.total > 0 && templates::wanted(name)).then(|| templates::tag(value))
+    }
+
+    /// The index of alerts before this one, whose sources have their places
+    /// here first. It must have a lower name: that index may be locked while
+    /// this one is, so never the other way round.
+    pub fn follows(&self, before: &Arc<Idx>) {
+        *lock(&self.before) = Arc::downgrade(before);
+    }
+
+    /// The sources that had a place in this index and sent something.
+    fn template_sources(&self) -> Result<Vec<Source>> {
+        match &lock(&self.writes).templates {
+            Some(l) => Ok(l.seen()),
+            // Nothing was written since the start, so the index has it all.
+            None => shares::seen_in(&self.searcher()),
+        }
     }
 
     /// Reads which template numbers the index has, before the first alert
@@ -579,26 +598,26 @@ impl Idx {
         if w.templates.is_some() || !matches!(p.template, Some(Tag::Of { .. })) {
             return Ok(());
         }
-        let mut known = HashSet::new();
-        if let Some(d) = templates::def(templates::FIELD) {
-            for r in self.searcher().segment_readers() {
-                let c = Col::open(r, templates::FIELD, d)?;
-                for doc in r.doc_ids_alive() {
-                    c.ints(doc, |n| {
-                        known.insert(n);
-                    });
-                }
-            }
-        }
-        w.templates = Some(known);
+        let before = lock(&self.before).upgrade();
+        let sources = match before.filter(|b| !b.dropped.load(Ordering::Acquire)) {
+            // Places for the sources before are a courtesy: that index being
+            // damaged must not stop this one.
+            Some(b) => b.template_sources().unwrap_or_default(),
+            None => vec![],
+        };
+        w.templates = Some(Ledger::read(
+            &self.searcher(),
+            self.tuning.templates,
+            sources,
+        )?);
         Ok(())
     }
 
-    /// Puts the template among the document's values, unless the index has
-    /// too many: then only the version, which shows that one was dropped.
+    /// Puts the template among the document's values, unless there is no
+    /// room for it: then only the version, which shows that one was dropped.
     fn store_template(&self, w: &mut Writes, p: &mut Parsed) {
         let count = |c: &AtomicU64| c.fetch_add(1, Ordering::Relaxed);
-        let (version, id, text, cut) = match p.template.take() {
+        let (version, id, text, cut, source) = match p.template.take() {
             None => return,
             Some(Tag::NoMessage) => {
                 count(&self.no_message);
@@ -609,17 +628,22 @@ impl Idx {
                 id,
                 text,
                 cut,
-            }) => (version, id as i64, text, cut),
+                source,
+            }) => (version, id as i64, text, cut, source),
         };
         let mut put = |name: &str, v| p.vals.push((name.to_string(), v));
         put(templates::VERSION, Val::Int(i64::from(version)));
-        let known = w.templates.get_or_insert_default();
-        if !known.contains(&id) {
-            if known.len() >= self.tuning.templates {
-                count(&self.over_limit);
-                return;
-            }
-            known.insert(id);
+        // Always there: `know_templates` comes before every write.
+        let Some(ledger) = &mut w.templates else {
+            return;
+        };
+        let v = ledger.add(id, &source);
+        if let Some(m) = v.mark {
+            put(shares::MARK, Val::Kw(m));
+        }
+        if !v.keep {
+            count(&self.over_limit);
+            return;
         }
         if cut {
             count(&self.text_cut);
@@ -634,8 +658,14 @@ impl Idx {
             no_message: read(&self.no_message),
             over_limit: read(&self.over_limit),
             text_cut: read(&self.text_cut),
-            distinct: lock(&self.writes).templates.as_ref().map(HashSet::len),
+            distinct: lock(&self.writes).templates.as_ref().map(Ledger::distinct),
         }
+    }
+
+    /// How the room for templates is used; `None` before the first alert
+    /// since the start.
+    pub fn template_shares(&self) -> Option<Shares> {
+        lock(&self.writes).templates.as_ref().map(Ledger::shares)
     }
 
     /// Queues a delete. `None` if there is no such document.
@@ -1116,7 +1146,7 @@ mod tests {
             threads: 1,
             thread_bytes: 20_000_000,
             all: true,
-            templates: 0,
+            templates: Limits::new(0, 0),
         };
         let ix = Idx::open(d.path(), meta, t).unwrap();
         let mut lsn = 0;

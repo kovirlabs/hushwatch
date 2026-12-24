@@ -17,6 +17,7 @@ pub mod platform;
 pub mod qs;
 pub mod query;
 pub mod search;
+pub mod shares;
 mod source;
 pub mod store;
 mod tally;
