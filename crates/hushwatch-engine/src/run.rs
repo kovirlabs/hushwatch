@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
+use tw_device::Book;
 use tw_event::{Event, Source};
 use tw_ingest::{Counts, Format, Reject, Tally, capture, read_bytes};
 use tw_rules::{Detection, Rules};
@@ -163,6 +164,7 @@ struct Shared {
     /// The sources, as [`Watch::status`] gives them.
     sources: Mutex<Value>,
     catalogue: Option<Mutex<Catalogue>>,
+    devices: Option<Book>,
     series: Option<tw_signal::Book>,
 }
 
@@ -227,10 +229,14 @@ impl Engine {
         let set = &cfg.templates;
         let open = || Catalogue::open(&cfg.state, set.clone(), MASK_VERSION, Instant::now());
         let catalogue = set.enabled.then(open).transpose()?;
+        let (set, inside) = (&cfg.devices, &cfg.rules.internal);
+        let open = || Book::open(&cfg.state, set.clone(), inside.clone(), Instant::now());
+        let devices = set.enabled.then(open).transpose()?;
         let series = series::open(&cfg)?;
         let shared = Arc::new(Shared {
             names: cfg.inputs.iter().map(name).collect(),
             catalogue: catalogue.map(Mutex::new),
+            devices,
             series,
             ..Shared::default()
         });
@@ -239,18 +245,15 @@ impl Engine {
         for i in &cfg.inputs {
             let format = Format::from_name(&i.format).ok_or("unknown format")?;
             let name = i.path.display().to_string();
+            let learned = shared.catalogue.as_ref();
+            let learned = learned.map_or(0, |c| lock(c).last_line(&name));
+            let recorded = shared.devices.as_ref().map_or(0, |d| d.last_line(&name));
             let counted = shared.series.as_ref().map_or(0, |b| b.last_line(&name));
             // Only Wazuh has a file for each day. The others are one that grows.
             let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
             let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
                 .max_line(i.max_line_bytes.unwrap_or(MAX_LINE))
-                .number_after(
-                    shared
-                        .catalogue
-                        .as_ref()
-                        .map_or(0, |c| lock(c).last_line(&name))
-                        .max(counted),
-                );
+                .number_after(learned.max(recorded).max(counted));
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
                 eprintln!(
@@ -410,6 +413,9 @@ impl Engine {
                     let odd = s.catalogue.as_ref().and_then(|c| {
                         learn(&mut lock(c), &rules, &s.names[p.input], &p, now, began)
                     });
+                    if let (Some(d), Some(e)) = (&s.devices, &p.event) {
+                        d.see((&s.names[p.input], p.place.line), e, now, began);
+                    }
                     if let Some(b) = &s.series {
                         let line = (&s.names[p.input][..], p.place.line);
                         let source = &sources[p.input];
@@ -522,6 +528,7 @@ impl Shared {
             "rules": *lock(&self.rules),
             "heard": *lock(&self.sources),
             "messages": self.catalogue.as_ref().map(|c| lock(c).status()),
+            "devices": self.devices.as_ref().map(Book::status),
             "series": self.series.as_ref().map(tw_signal::Book::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
@@ -599,6 +606,9 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             }
         }
         // It reports nothing, so it need not wait for the index.
+        if let Some(d) = &s.devices {
+            d.work(round, now_micros(), Instant::now(), ended);
+        }
         if let Some(b) = &s.series {
             b.work(Instant::now(), ended);
         }
@@ -668,11 +678,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             let input = &cfg.inputs[*i];
             let name = input.path.display().to_string();
             // What is read before this place will not be read again, so it has to
-            // be in the files of the catalogue and the series.
+            // be in the files of the catalogue, the devices and the series.
             let learned = |c: &Mutex<Catalogue>| lock(c).saved_up_to(*t);
             if now - *t >= old
                 && saved.get(&name) != Some(p)
                 && s.catalogue.as_ref().is_none_or(learned)
+                && s.devices.as_ref().is_none_or(|d| d.saved_up_to(*t))
                 && s.series.as_ref().is_none_or(|b| b.saved_up_to(*t))
             {
                 saved.insert(name, *p);

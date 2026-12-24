@@ -17,6 +17,27 @@ mod time;
 pub use link::{Client, Dhcp, Link, Mac};
 pub use time::{parse_timestamp, parse_zeek_ts};
 
+/// Text of a stranger made safe to show: no control characters, nothing that is
+/// invisible or changes the direction of writing, and not too long.
+pub fn clean(s: &str, max: usize) -> String {
+    let odd = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+    };
+    let mut out = String::new();
+    for c in s.chars() {
+        let c = if odd(c) { '\u{fffd}' } else { c };
+        if out.len() + c.len_utf8() > max {
+            out.push_str("...");
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// IANA protocol numbers used by the readers.
 pub mod proto {
     pub const ICMP: u8 = 1;

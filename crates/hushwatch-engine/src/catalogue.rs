@@ -32,7 +32,7 @@ use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-pub use tw_rules::clean;
+pub use tw_event::clean;
 use tw_rules::{Confidence, Detection};
 use tw_template::alert::{Found, Source};
 

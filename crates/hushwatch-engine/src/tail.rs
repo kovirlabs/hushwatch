@@ -664,7 +664,11 @@ mod tests {
         }
         append(&p, "new\n");
         assert_eq!(all(&mut t), ["new"]);
-        assert_eq!(all(&mut Tail::new(p, Some(last))), ["new"]);
+        // The start is kept, so the file is known and lines keep their numbers.
+        let mut t = Tail::new(p, Some(last)).number_after(200_000);
+        let mut v = vec![];
+        t.read(|_, x| v.push(x.line)).unwrap();
+        assert_eq!(v, [100_001]);
     }
 
     // ---- Files of a day ----

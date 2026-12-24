@@ -7,6 +7,8 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
+use tw_device::Order;
+use tw_event::Mac;
 use tw_ingest::Format;
 
 const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log only)
@@ -17,6 +19,13 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
   hushwatch-engine templates CONFIG [TEXT]
                                     list the messages learned for each source, or
                                     for those with TEXT in their name
+  hushwatch-engine devices CONFIG [TEXT]
+                                    list the devices on the network, or everything
+                                    about those with TEXT in their address or name
+  hushwatch-engine devices CONFIG confirm ADDRESS [NAME]
+                                    this device is known, and called NAME
+  hushwatch-engine devices CONFIG delete ADDRESS
+                                    forget a device and everything about it
   hushwatch-engine series CONFIG [TEXT]
                                     list whose behaviour is followed, or those
                                     with TEXT in their name; for a whole name as
@@ -37,6 +46,14 @@ fn main() -> ExitCode {
         ["health", c] => health(Path::new(c)),
         ["templates", c] => templates(c, ""),
         ["templates", c, only] => templates(c, only),
+        ["devices", c] => devices(c, ""),
+        ["devices", c, "confirm", mac] => order(c, mac, |mac| Order::Confirm { mac, name: None }),
+        ["devices", c, "confirm", mac, name] => order(c, mac, |mac| Order::Confirm {
+            mac,
+            name: Some(name.into()),
+        }),
+        ["devices", c, "delete", mac] => order(c, mac, |mac| Order::Delete { mac }),
+        ["devices", c, only] => devices(c, only),
         ["series", c] => series(c, ""),
         ["series", c, only] => series(c, only),
         ["once", ref rest @ ..] => replay(rest),
@@ -85,16 +102,31 @@ fn templates(c: &str, only: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn devices(c: &str, only: &str) -> Result<(), String> {
+    use std::io::Write;
+    let c = Config::read(Path::new(c))?;
+    let now = hushwatch_engine::index::now_micros();
+    let list = tw_device::list(&c.state, &c.devices, now, only)?;
+    let _ = std::io::stdout().write_all(list.as_bytes());
+    Ok(())
+}
+
 fn series(c: &str, only: &str) -> Result<(), String> {
     use std::io::Write;
     let c = Config::read(Path::new(c))?;
-    let list = tw_signal::list(
-        &c.state,
-        &c.series,
-        &hushwatch_engine::series::site(&c),
-        only,
-    )?;
+    let site = hushwatch_engine::series::site(&c);
+    let list = tw_signal::list(&c.state, &c.series, &site, only)?;
     let _ = std::io::stdout().write_all(list.as_bytes());
+    Ok(())
+}
+
+/// Works whether the engine runs or not.
+fn order(c: &str, mac: &str, what: impl FnOnce(Mac) -> Order) -> Result<(), String> {
+    let c = Config::read(Path::new(c))?;
+    let mac = mac.parse();
+    let mac = mac.map_err(|()| "write the hardware address as 00:00:5e:00:53:01")?;
+    let done = tw_device::carry_out(&c.state, &c.devices, &c.rules.internal, &what(mac))?;
+    println!("{done}");
     Ok(())
 }
 
