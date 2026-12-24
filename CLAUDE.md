@@ -7,10 +7,17 @@ vector views of behaviour, a contained and reversible response engine, a
 Java-free search store (`hushwatch-index`), and one console. A local or cloud LLM
 explains; it never decides or acts.
 
-Read `docs/SPEC.md` (main spec) and `docs/SPEC-signal.md` (signal-processing
-companion) before any change. They are the source of truth, with the
-decisions below layered on top. Where this file and the specs disagree,
-this file wins and the disagreement is noted in the next status file.
+Planning and design are kept outside this public repo, in
+`~/Documents/hushwatch-planning/` on the development machine. Read `SPEC.md`
+(main spec) and `SPEC-signal.md` (signal-processing companion) there before any
+change. They are the source of truth, with the decisions below layered on top.
+Where this file and the specs disagree, this file wins; note the disagreement in
+that folder. If the folder is not there, ask Evan.
+
+**New plans, designs, roadmaps and open questions of direction go into that
+folder**, never into this repo, a commit message or a pull request (Evan,
+2026-12-24). What is public here says what the code does, how to use it, its
+limits and its test results.
 
 > DRAFT. Items marked TBD are open decisions for Evan.
 
@@ -120,7 +127,7 @@ console/        Tauri app (D10)
 deploy/         compose files and multi-arch images, one profile per size
 lab/            throwaway lab stacks and replay tooling (never the live stack)
 testdata/       generated logs and pcaps only
-docs/           SPEC.md, SPEC-signal.md, landscape.md, status/
+docs/           landscape.md, benchmark method, API capture, status/
 runs/<machine>/ run files
 ```
 
@@ -202,8 +209,8 @@ publication is an open question.
 
 ## Candidate methods
 
-`docs/candidates.md` lists methods that are neither decided nor scheduled, and
-proposed changes to the specs. Read it at the start of each milestone and
+`candidates.md` in the planning folder lists methods that are neither decided
+nor scheduled, and proposed changes to the specs. Read it at the start of each milestone and
 update it when one is adopted or rejected.
 
 ## Status files
@@ -216,10 +223,11 @@ Machine: <name>   Date: <YYYY-MM-DD>
 ## Built
 ## Gate results
 check | pass/fail | command that produced it
-## Corrections to the spec
-## Open questions for Evan
+## Limits
 ## Requests for other repos
 ```
+
+Corrections to the specs and open questions for Evan go into the planning folder.
 
 Run files go in `runs/<machine>/<YYYY-MM-DD>-<name>.json`. Never edit a
 run file after it is committed.
@@ -339,7 +347,7 @@ hushwatch-engine series CONFIG [TEXT]                 # off unless [series] enab
 ## Milestones in this repo
 
 Main spec D0 to D10, with the signal milestones S1 to S6 between D6 and
-D7 and S7 after D10. The learned models, L1 to L3 (`docs/SPEC-learned.md`),
+D7 and S7 after D10. The learned models, L1 to L3 (`SPEC-learned.md`),
 come after S4 and before D7. Changes from the spec:
 
 - **D0** adds: a reuse map against `rulelanes` and `flowlanes`; a
