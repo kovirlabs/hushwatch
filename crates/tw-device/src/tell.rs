@@ -628,33 +628,29 @@ impl Register {
             seen.chain(spots.map(|s| s.last)).max()
         });
         let since = last.filter(|u| used.is_none_or(|x| x + 5 * SECOND < u.2));
-        let of = |x: Mac| {
-            let n = self.get(x).map(|d| &d.news).into_iter();
-            let told = n.clone().flat_map(|n| &n.taken).map(|t| (t.addr, t.of));
-            let waits = n.flat_map(|n| &n.takes).map(|t| (t.addr, t.of));
-            let mut all = told.chain(waits).filter(|t| t.0 == a);
-            all.next().map(|t| t.1)
+        // It belongs to the one that has had it for longest, of those that made
+        // a connection from there, as far as anybody can tell. One that only
+        // lone packets show draws nothing to itself.
+        let connected = |x: Mac| self.get(x).is_some_and(|d| d.news.connected(a));
+        let all = uses.iter().copied().chain(mine.map(|x| (x.0, m, x.1)));
+        let Some((_, owner, _)) = all.min_by_key(|u| (!connected(u.1), u.0, u.1)) else {
+            return;
         };
-        // The other one came to the address of this one, and that is told. This
-        // one is back.
-        let back = |u: &&(i64, Mac, i64)| {
-            of(u.1) == Some(m) && self.get(m).is_some_and(|d| d.news.connected(a))
-        };
-        let since = since.filter(|u| !back(u));
-        let first = uses.iter().min();
-        let again = of(m).is_some();
-        // Whoever has had it for longest is the one it belongs to, as far as
-        // anybody can tell.
-        let (who, of) = match (both, since, first) {
-            // Told once for the two of them.
-            (Some(u), ..) if of(m) == Some(u.1) => (m, u.1),
-            (Some(u), ..) if of(u.1) == Some(m) => (u.1, m),
-            (Some(u), ..) if mine.is_some_and(|x| x.0 < u.0) => (u.1, m),
-            (Some(u), ..) => (m, u.1),
-            (_, Some(_), Some(u)) if mine.is_none() => (m, u.1),
-            (_, Some(u), _) => (m, u.1),
-            (_, _, Some(u)) if again => (m, u.1),
-            _ => return,
+        let told = self.get(m).is_some_and(|d| {
+            let taken = d.news.taken.iter().map(|t| t.addr);
+            taken
+                .chain(d.news.takes.iter().map(|t| t.addr))
+                .any(|x| x == a)
+        });
+        let (who, of) = if owner != m {
+            if !(mine.is_none() || both.is_some() || since.is_some() || told) {
+                return;
+            }
+            (m, owner)
+        } else {
+            // The other one was judged when it came. That both go on is new.
+            let Some(u) = both else { return };
+            (u.1, m)
         };
         let Some(d) = self.get(who) else { return };
         // A connection proves something only about who made it.
