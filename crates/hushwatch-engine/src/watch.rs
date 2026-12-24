@@ -390,6 +390,8 @@ mod tests {
                 let place = Place {
                     file: 1,
                     offset: u64::from(secs),
+                    line: 0,
+                    head: 0,
                 };
                 (
                     *i,
@@ -504,7 +506,12 @@ mod tests {
 
     #[test]
     fn lines_read_again_are_no_news() {
-        let p = |file, offset| Place { file, offset };
+        let p = |file, offset| Place {
+            file,
+            offset,
+            line: 0,
+            head: 0,
+        };
         let mut n = News::new(Some(p(2, 50)));
         // From an older file, up to the last one heard, and on.
         let seen: Vec<bool> = [p(1, 10), p(1, 900), p(2, 10), p(2, 50), p(2, 60), p(3, 5)]

@@ -22,48 +22,16 @@
 use crate::column::Col;
 use crate::error::Result;
 use crate::templates;
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use tantivy::Searcher;
+pub use tw_template::alert::Source;
 
 /// The column of the marks. A search does not find it: it is not among
 /// [`templates::def`].
 pub(crate) const MARK: &str = "@hushwatch:template_source";
 
-/// Longest agent id or location that is kept as it is, in bytes.
-const MAX_NAME: usize = 256;
 /// Sources named in the statistics of one index.
 const LISTED: usize = 20;
-
-/// Where an alert comes from. Text somebody else chose; missing parts are
-/// empty.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Source {
-    pub agent: String,
-    pub location: String,
-}
-
-impl Source {
-    pub fn of(alert: &Value) -> Source {
-        let text = |v: Option<&Value>| name(v.and_then(Value::as_str).unwrap_or(""));
-        Source {
-            agent: text(alert.get("agent").and_then(|a| a.get("id"))),
-            location: text(alert.get("location")),
-        }
-    }
-}
-
-/// A long name is cut, with a hash of the whole so that two stay two.
-fn name(s: &str) -> String {
-    if s.len() <= MAX_NAME {
-        return s.into();
-    }
-    let mut end = MAX_NAME;
-    while !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}...{}", &s[..end], tw_template::TemplateId::of(s))
-}
 
 /// How the room of one index is divided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

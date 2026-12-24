@@ -639,6 +639,8 @@ dependencies = [
  "tw-event",
  "tw-ingest",
  "tw-rules",
+ "tw-template",
+ "tw-testgen",
  "ureq",
 ]
 
@@ -1951,6 +1953,7 @@ dependencies = [
 name = "tw-template"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "sha1",
  "tw-testgen",
 ]

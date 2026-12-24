@@ -14,6 +14,9 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
   hushwatch-engine run CONFIG       follow the inputs and store detections
   hushwatch-engine check CONFIG     read the configuration and say if it is right
   hushwatch-engine health CONFIG    succeed if a running engine reported lately
+  hushwatch-engine templates CONFIG [TEXT]
+                                    list the messages learned for each source, or
+                                    for those with TEXT in their name
   hushwatch-engine once [--rules FILE] FORMAT:FILE ...
                                     read files once and print detections
 
@@ -28,6 +31,8 @@ fn main() -> ExitCode {
         ["run", c] => run(Path::new(c)),
         ["check", c] => Config::read(Path::new(c)).map(|_| println!("the configuration is right")),
         ["health", c] => health(Path::new(c)),
+        ["templates", c] => templates(c, ""),
+        ["templates", c, only] => templates(c, only),
         ["once", ref rest @ ..] => replay(rest),
         _ => {
             print!("{HELP}");
@@ -63,6 +68,15 @@ fn health(c: &Path) -> Result<(), String> {
         Ok(a) if a > Duration::from_secs(120) => Err(format!("no report for {} s", a.as_secs())),
         _ => Ok(()),
     }
+}
+
+fn templates(c: &str, only: &str) -> Result<(), String> {
+    use std::io::Write;
+    let c = Config::read(Path::new(c))?;
+    let list = hushwatch_engine::catalogue::list(&c.state, &c.templates, only)?;
+    // Whoever reads it may stop early.
+    let _ = std::io::stdout().write_all(list.as_bytes());
+    Ok(())
 }
 
 fn replay(args: &[&str]) -> Result<(), String> {

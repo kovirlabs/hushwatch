@@ -1,0 +1,14 @@
+{
+  "size": 0,
+  "query": {"bool": {"filter": [
+    {"terms": {"rule": ["new_message", "rare_message", "catalogue_full", "unreadable_message"]}},
+    {"range": {"@timestamp": {"gte": "now-14d"}}}
+  ]}},
+  "aggs": {
+    "rule": {"terms": {"field": "rule", "size": 10}, "aggs": {
+      "messages": {"sum": {"field": "observed"}},
+      "day": {"date_histogram": {"field": "@timestamp", "calendar_interval": "day", "min_doc_count": 1}},
+      "source": {"terms": {"field": "entity", "size": 200}, "aggs": {"messages": {"sum": {"field": "observed"}}}}
+    }}
+  }
+}

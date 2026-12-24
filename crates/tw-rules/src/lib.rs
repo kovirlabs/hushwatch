@@ -57,6 +57,8 @@ const SECOND: i64 = 1_000_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
+    /// Worth a look, and often nothing.
+    Low,
     Medium,
     High,
 }
@@ -451,6 +453,11 @@ impl Rules {
         Some(ts)
     }
 
+    /// Whether somebody touches a canary with this event.
+    pub fn is_canary(&self, e: &Event) -> bool {
+        self.canary(e).is_some()
+    }
+
     /// Looks at one event. `now` is the time by this machine's clock, in
     /// microseconds since 1970; it only matters for events dated after it.
     pub fn see(&mut self, e: &Event, now: i64) -> Vec<Detection> {
@@ -514,17 +521,7 @@ impl Rules {
 
     /// The event as kept for evidence.
     fn raw(&self, e: &Event) -> Raw {
-        let text = e.raw.to_string();
-        let max = self.cfg.limits.max_event_bytes;
-        // What reads it later has limits on depth of its own.
-        if text.len() <= max && !deeper(&e.raw, MAX_DEPTH) {
-            return text.into();
-        }
-        // Escaping can double it.
-        let start = start_of(&text, max / 3);
-        json!({"cut": true, "bytes": text.len(), "start": start})
-            .to_string()
-            .into()
+        keep(&e.raw, self.cfg.limits.max_event_bytes).into()
     }
 
     fn skip(&mut self, why: &'static str) -> Vec<Detection> {
@@ -938,8 +935,26 @@ fn deeper(v: &Value, than: usize) -> bool {
     }
 }
 
+/// An event as it is kept for evidence: as text, and of one that is larger than
+/// `max` bytes or deeply nested only the start.
+pub fn keep(event: &Value, max: usize) -> String {
+    let text = event.to_string();
+    // What reads it later has limits on depth of its own.
+    if text.len() <= max && !deeper(event, MAX_DEPTH) {
+        return text;
+    }
+    // Escaping can double it.
+    let start = start_of(&text, max / 3);
+    json!({"cut": true, "bytes": text.len(), "start": start}).to_string()
+}
+
+/// What [`keep`] kept, as it is shown in a detection.
+pub fn shown(kept: &str) -> Value {
+    serde_json::from_str(kept).unwrap_or_else(|_| kept.into())
+}
+
 fn parsed(raw: &Raw) -> Value {
-    serde_json::from_str(raw).unwrap_or_else(|_| raw.to_string().into())
+    shown(raw)
 }
 
 /// The first `max` bytes, or a little less to end with a whole character.

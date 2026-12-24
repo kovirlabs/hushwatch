@@ -1,5 +1,6 @@
 //! The configuration file.
 
+use crate::catalogue::Settings;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -98,6 +99,9 @@ pub struct Config {
     /// Thresholds and lists; see `tw_rules::Config`.
     #[serde(default)]
     pub rules: tw_rules::Config,
+    /// New and rare messages; see [`Settings`].
+    #[serde(default)]
+    pub templates: Settings,
 }
 
 fn replay() -> u64 {
@@ -113,6 +117,9 @@ impl Config {
         let s = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
         let c: Config = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
         c.rules.check().map_err(|e| format!("[rules] {e}"))?;
+        c.templates
+            .check()
+            .map_err(|e| format!("[templates] {e}"))?;
         for i in &c.inputs {
             if Format::from_name(&i.format).is_none() {
                 return Err(format!("unknown input format {:?}", i.format));
