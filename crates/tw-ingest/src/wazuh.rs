@@ -10,7 +10,7 @@
 use crate::Reject;
 use crate::util::{flow, id_string, opt_addr, path, port, s};
 use serde_json::Value;
-use tw_event::{Client, Event, Flow, Mac, Source, parse_timestamp, proto};
+use tw_event::{Client, Event, Flow, Mac, Source, came_from, parse_timestamp, proto};
 
 /// The client that a UniFi event is about. `unifi_device_*` is the gateway or
 /// access point that reports it, never the client. What cannot be read is left
@@ -23,7 +23,7 @@ fn client(v: &Value) -> Option<Client> {
     let mac = get("unifi_client_mac").and_then(|t| t.parse::<Mac>().ok());
     Client {
         mac: mac.filter(|m| !m.is_group() && m.0 != [0; 6]),
-        addr: get("unifi_client_ip").and_then(|t| t.parse().ok()),
+        addr: get(came_from::UNIFI_CLIENT).and_then(|t| t.parse().ok()),
         host_name: get("unifi_client_hostname").map(str::to_string),
         alias: get("unifi_client_alias").map(str::to_string),
     }

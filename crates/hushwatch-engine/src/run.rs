@@ -621,6 +621,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             d.work(round, now_micros(), Instant::now(), ended);
         }
         if let Some(b) = &s.series {
+            b.clock(now_micros(), Instant::now());
             b.work(Instant::now(), ended);
         }
         let reported = !reports.is_empty();
