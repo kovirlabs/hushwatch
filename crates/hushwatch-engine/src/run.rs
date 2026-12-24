@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use tw_event::Event;
-use tw_ingest::{Counts, Format, Reject, Tally, capture, read_line};
+use tw_ingest::{Counts, Format, Reject, Tally, capture, read_bytes};
 use tw_rules::{Detection, Rules};
 
 /// Entries between two stages. Few, because each can hold a large event.
@@ -237,9 +237,7 @@ impl Engine {
                 let got = line_rx.recv_with(256, |l| {
                     let c = counts.entry(l.input).or_default();
                     c.lines_in += 1;
-                    let r = std::str::from_utf8(&l.text)
-                        .map_err(|_| Reject::Malformed)
-                        .and_then(|t| read_line(formats[l.input], t));
+                    let r = read_bytes(formats[l.input], &l.text);
                     let event = match r {
                         Ok(e) => {
                             c.events_out += 1;
