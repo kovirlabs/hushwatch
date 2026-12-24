@@ -15,6 +15,7 @@
 
 pub mod catalogue;
 pub mod config;
+pub mod days;
 pub mod index;
 pub mod platform;
 pub mod run;

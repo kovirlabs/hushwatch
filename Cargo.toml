@@ -68,6 +68,8 @@ stagelanes-pipe = { git = "https://github.com/kovirlabs/stagelanes", rev = "3f27
 ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider"] }
 # Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT.
 rustix = { version = "1.1.7", features = ["fs"] }
+# MIT OR Apache-2.0. Reads .gz, in plain Rust (miniz_oxide, MIT OR Zlib OR Apache-2.0).
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 # MIT OR Apache-2.0.
 rayon = "1.11"
 # MIT OR Apache-2.0.

@@ -18,6 +18,7 @@ tw-template.workspace = true
 stagelanes-arch.workspace = true
 stagelanes-pipe.workspace = true
 base64.workspace = true
+flate2.workspace = true
 jiff.workspace = true
 rustls.workspace = true
 serde.workspace = true
