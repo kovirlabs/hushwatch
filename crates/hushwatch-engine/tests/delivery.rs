@@ -516,3 +516,111 @@ fn canaries_are_not_learned_and_unusable_alerts_are() {
     assert!(!list.contains("honeypot"), "{list}");
     assert!(list.contains("hidden behind a bad address"), "{list}");
 }
+
+#[test]
+fn an_engine_that_is_killed_matches_every_signature_once() {
+    // Now and then the index is away, too.
+    static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let (url, stored) =
+        index(
+            |_, ops| match TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 {
+                4 => Err(503),
+                _ => Ok(vec![201; ops.len()]),
+            },
+        );
+    let d = tempfile::tempdir().unwrap();
+    let config = message_config(d.path(), &url);
+    let eve = d.path().join("eve.json");
+    let more = format!(
+        "[[input]]\npath = '{}'\nformat = 'suricata-eve'\n[templates]",
+        eve.display()
+    );
+    let toml = std::fs::read_to_string(&config).unwrap();
+    let toml = toml.replace("[templates]", &more);
+    // Long enough for the two halves of a pair, short enough that the engine
+    // goes on from a later place than the start while this runs.
+    let toml = toml.replace("replay_secs = 1", "replay_secs = 12");
+    std::fs::write(&config, toml).unwrap();
+    std::fs::write(&eve, "").unwrap();
+    let hit = |who: &str| {
+        let ts = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.6f+0000");
+        let v = json!({"timestamp": ts.to_string(), "event_type": "alert", "src_ip": who, "src_port": 40000,
+            "dest_ip": "203.0.113.9", "dest_port": 53, "proto": "UDP",
+            "alert": {"gid": 1, "signature_id": 7, "signature": "invented", "category": "x", "severity": 2}});
+        let mut f = std::fs::File::options().append(true).open(&eve).unwrap();
+        writeln!(f, "{v}").unwrap();
+    };
+    let start = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
+            .arg("run")
+            .arg(&config)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    const ROUNDS: u64 = 14;
+    let places = d.path().join("state/places.json");
+    // Of the pairs one half is written, and the other later, mostly after the
+    // engine has been killed. Every second one begins with the signature.
+    let half = |i: u64, second: bool| {
+        let (who, other) = (format!("10.1.0.{}", i + 1), format!("10.2.0.{}", i + 1));
+        if i.is_multiple_of(2) == second {
+            hit(&who);
+            hit(&other);
+        } else {
+            let canary = alert("100102", "gw", "touched", json!({"srcip": who}));
+            let new = alert("1", "gw", &words(i), json!({"srcip": other}));
+            append(d.path(), &(canary + &new));
+        }
+    };
+    for round in 0..ROUNDS {
+        let mut e = start();
+        let long = round % 7 == 0;
+        for i in (0..4).filter(|_| round > 0 && long) {
+            half((round - 1) * 4 + i, true);
+        }
+        if long {
+            // Until it has a place to go on from, behind all that was written.
+            append(d.path(), &alert("1", "gw", "nothing", json!({})));
+            hit("10.3.0.1");
+            let old = std::fs::read(&places).ok();
+            let end = Instant::now() + Duration::from_secs(60);
+            while std::fs::read(&places).ok() == old {
+                assert!(Instant::now() < end, "no place was recorded");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        for i in 0..4 {
+            if round > 0 && !long {
+                half((round - 1) * 4 + i, true);
+            }
+            half(round * 4 + i, false);
+            std::thread::sleep(Duration::from_millis(150 + 61 * (round * 5 % 7)));
+        }
+        e.kill().unwrap();
+        e.wait().unwrap();
+    }
+    let mut e = start();
+    for i in 0..4 {
+        half((ROUNDS - 1) * 4 + i, true);
+    }
+    let both = ["signature_and_canary", "signature_and_new_message"];
+    let done = || both.map(|r| reports(&stored, r).len() as u64);
+    let end = Instant::now() + Duration::from_secs(100);
+    while done() != [ROUNDS * 4; 2] && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    e.kill().unwrap();
+    e.wait().unwrap();
+    assert_eq!(done(), [ROUNDS * 4; 2]);
+    for rule in both {
+        let mut who: Vec<String> = (stored.lock().unwrap().iter())
+            .filter(|x| x.1["rule"] == rule)
+            .map(|x| x.1["entity"].to_string())
+            .collect();
+        who.sort();
+        who.dedup();
+        assert_eq!(who.len() as u64, ROUNDS * 4, "{rule}");
+    }
+}

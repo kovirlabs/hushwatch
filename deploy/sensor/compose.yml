@@ -67,6 +67,9 @@ services:
       - outputs.5.stats.enabled=no
       - --set
       - outputs.1.eve-log.community-id=true
+      # Hardware addresses: UniFi's honeypot names a device by nothing else.
+      - --set
+      - outputs.1.eve-log.ethernet=yes
       - --set
       - outputs.1.eve-log.rotate-interval=hour
       - --set

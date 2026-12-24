@@ -965,6 +965,69 @@ fn it_can_be_asked_which_source_ran_out() {
 /// Two weeks of reports are counted with the query in `deploy/`. The documents
 /// are as the engine stores them, and dated relative to now because the query is.
 #[test]
+fn signature_reports_can_be_counted_by_rule_host_and_signature() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    let word = json!({"type": "keyword"});
+    let fields = json!({"@timestamp": {"type": "date"}, "rule": word, "entity": word, "confidence": word, "values": word});
+    s.ok(
+        "PUT",
+        "/_index_template/hushwatch-detections",
+        json!({"index_patterns": ["hushwatch-detections-*"], "template": {"mappings": {"properties": fields}}}),
+    );
+    let mut b = String::new();
+    for (days, rule, entity, values) in [
+        (
+            0,
+            "signature_and_canary",
+            "addr:192.0.2.1",
+            json!(["1:7 a", "1:8 b"]),
+        ),
+        (
+            1,
+            "signature_and_canary",
+            "addr:192.0.2.2",
+            json!(["1:7 a"]),
+        ),
+        (1, "signature", "addr:192.0.2.2", json!(["1:9 c"])),
+        (1, "canary", "addr:192.0.2.2", json!(["x"])),
+        (20, "signature", "addr:192.0.2.2", json!(["1:9 c"])),
+    ] {
+        let at = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * days);
+        let day = at.strftime("%Y.%m.%d");
+        let index = json!({"index": {"_index": format!("hushwatch-detections-{day}")}});
+        let doc = json!({"@timestamp": at.to_string(), "rule": rule, "entity": entity, "confidence": "low", "values": values});
+        b += &format!("{index}\n{doc}\n");
+    }
+    let (code, v) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
+    assert_eq!((code, &v["errors"]), (200, &json!(false)), "{v}");
+    let q = include_str!("../../../deploy/count-signatures.json");
+    let (code, v) = s.send(READER, "POST", "/hushwatch-detections-*/_search", q, None);
+    assert_eq!(code, 200, "{v}");
+    let list = |v: &Value| -> Vec<(String, u64)> {
+        let b = v["buckets"].as_array().unwrap().iter();
+        let key = |b: &Value| b["key"].as_str().unwrap_or("").to_string();
+        b.map(|b| (key(b), b["doc_count"].as_u64().unwrap()))
+            .collect()
+    };
+    let rules = &v["aggregations"]["rule"];
+    let pair = |k: &str, n| (k.to_string(), n);
+    assert_eq!(
+        list(rules),
+        [pair("signature_and_canary", 2), pair("signature", 1)]
+    );
+    let first = &rules["buckets"][0];
+    assert_eq!(
+        list(&first["signature"]),
+        [pair("1:7 a", 2), pair("1:8 b", 1)]
+    );
+    assert_eq!(list(&first["host"]).len(), 2);
+    assert_eq!(list(&first["day"]).len(), 2);
+    assert_eq!(list(&first["confidence"]), [pair("low", 2)]);
+    s.stop();
+}
+
+#[test]
 fn reports_can_be_counted_by_rule_source_and_day() {
     let d = tempfile::tempdir().unwrap();
     let s = Server::start(d.path());

@@ -105,7 +105,7 @@ crates/
   tw-rules/     built-in detections; rulelanes for Wazuh syntax; Sigma (D3+)
   tw-graph/     embedded entity graph, first-seen edges               (D5)
   tw-signal/    CUSUM, spectrogram, Lomb-Scargle, fusion via bytelanes (S1-S5)
-  tw-learn/     models trained on each network: linfa, then Burn      (L1-L3)
+  tw-learn/     small learned models: linfa, then Burn if it wins    (L1-L3)
   tw-vector/    session embeddings, nearest neighbour                 (D7)
   tw-triage/    evidence bundle, LLM summary, text out only           (D8)
   tw-respond/   SEPARATE BINARY: playbooks, tiers, never-touch, rate limit,
@@ -279,6 +279,13 @@ T3 (new and rare messages):
 cargo test -p hushwatch-engine                        # catalogue: simulated weeks; delivery: the real program, killed
 cargo run --release -p hushwatch-engine --example rare -- MACHINE   # settings for rare messages, on generated sources
 hushwatch-engine templates CONFIG [TEXT]              # what was learned
+```
+
+D7a (signature hits as evidence):
+
+```
+cargo test -p tw-rules --test signatures              # every match in every order; floods; forged senders
+cargo run --release -p tw-rules --example signatures -- MACHINE   # cost of a hit
 ```
 
 (Add milestone-specific commands here as they appear.)
