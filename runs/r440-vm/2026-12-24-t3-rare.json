@@ -1,0 +1,515 @@
+{
+  "what": "templates reported as rare, on generated sources",
+  "machine": "PowerEdge R440 (VM with 24 processors)",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p hushwatch-engine --example rare -- MACHINE",
+  "sources": 10,
+  "days": 74,
+  "days_learned": 14,
+  "results": [
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 6,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "ordinary": 164,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 8,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "ordinary": 62,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 10,
+      "rare_below": 1.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 12,
+      "rare_below": 1.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 14,
+      "rare_below": 1.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 6,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "ordinary": 597,
+        "returning": 50,
+        "weekly": 109
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 8,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "ordinary": 62,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 10,
+      "rare_below": 1000000000.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 12,
+      "rare_below": 1000000000.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 10,
+      "rare_bits": 14,
+      "rare_below": 1000000000.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 6,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "ordinary": 1,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 8,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "ordinary": 1,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 10,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 12,
+      "rare_below": 1.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 14,
+      "rare_below": 1.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 6,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "ordinary": 717,
+        "returning": 50,
+        "weekly": 105
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 8,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "ordinary": 17,
+        "returning": 50,
+        "weekly": 105
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 10,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 12,
+      "rare_below": 1000000000.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 50,
+      "rare_bits": 14,
+      "rare_below": 1000000000.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 6,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 8,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 10,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 12,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 14,
+      "rare_below": 1.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 6,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "daily": 244,
+        "monthly": 40,
+        "ordinary": 775,
+        "returning": 50,
+        "weekly": 111
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 8,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 111
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 10,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 111
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 12,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 200,
+      "rare_bits": 14,
+      "rare_below": 1000000000.0,
+      "reported": {},
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 6,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 8,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 10,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 12,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 14,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 6,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "daily": 246,
+        "monthly": 40,
+        "ordinary": 752,
+        "returning": 50,
+        "weekly": 114
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 8,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "daily": 246,
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 114
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 10,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "daily": 8,
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 114
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 12,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 114
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 1000,
+      "rare_bits": 14,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 6,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 1
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 8,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 1
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 10,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 1
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 12,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 1
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 14,
+      "rare_below": 1.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 1
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 6,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "daily": 245,
+        "monthly": 40,
+        "ordinary": 733,
+        "returning": 50,
+        "weekly": 109
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 8,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "daily": 245,
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 109
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 10,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "daily": 245,
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 109
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 12,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "daily": 245,
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 109
+      },
+      "returning_in_all": 50
+    },
+    {
+      "ordinary_messages_each_day": 5000,
+      "rare_bits": 14,
+      "rare_below": 1000000000.0,
+      "reported": {
+        "monthly": 40,
+        "returning": 50,
+        "weekly": 109
+      },
+      "returning_in_all": 50
+    }
+  ]
+}
