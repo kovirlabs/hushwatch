@@ -186,3 +186,12 @@ same pages in Tauri.
 5. **UniFi on 5.0:** decoders and rules for Ubiquiti gear in 5.0's formats, as a
    separate release, so that the 4.14 version stays available. They live with
    the existing UniFi rules, not in this repo. W0's lab is where they are tested.
+   - **A branch of its own, never `main`.** The 4.14 install guide downloads
+     the files from `main`, so 5.0 files there would break it.
+   - In 5.0 decoders and rules belong to one *integration*, so both ship
+     together, from the decoder repo, with a script that loads them through the
+     indexer's content API.
+   - Released as a pre-release until the samples pass. The same samples as for
+     4.14 are used, through 5.0's `/logtest` call.
+   - Counting rules (100113) have no 5.0.0 equivalent; hushwatch can count them.
+   - 5.0's manager takes no syslog. The guide needs rsyslog and an agent.
