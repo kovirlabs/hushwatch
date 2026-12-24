@@ -3,7 +3,7 @@
 # certificates first. See README.md.
 #
 # Open to the network: UDP 514 (syslog) and UDP 2055 (IPFIX). Everything
-# else is on 127.0.0.1.
+# else is on 127.0.0.1. With a sensor, `feed` connects to it over SSH.
 name: hushwatch
 
 x-common: &common
@@ -110,6 +110,7 @@ services:
       - engine-data:/data
       - flows:/flows
       - demo:/demo
+      - sensor:/sensor
       - manager-logs:/wazuh-logs:ro
     secrets: [engine_password, ca]
     depends_on: { index: { condition: service_healthy } }
@@ -118,6 +119,29 @@ services:
       interval: 30s
       timeout: 5s
       start_period: 90s
+
+  # Fetches the logs of the sensor over SSH; start.sh adds it when
+  # HW_SENSOR_HOST is set. On a network of its own: it has no business with
+  # the index or the manager.
+  feed:
+    <<: [*common, *hardened]
+    profiles: [sensor]
+    networks: [feed]
+    build: { <<: *build, target: feed }
+    image: hushwatch/feed:local
+    mem_limit: 128m
+    environment:
+      HUSHWATCH_FEED_HOST: ${HW_SENSOR_HOST:-}
+      HUSHWATCH_FEED_PORT: ${HW_SENSOR_PORT:-22}
+      HUSHWATCH_FEED_LOGS: ${HW_SENSOR_LOGS:-}
+      HUSHWATCH_FEED_MAX_MB: ${HW_SENSOR_MAX_MB:-2000}
+    volumes: [sensor:/sensor]
+    secrets: [feed_key, feed_known_hosts]
+    healthcheck:
+      test: [CMD, hushwatch-feed, health]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
 
   # The stock Wazuh dashboard (Node), for comparison: ./start.sh --dashboard
   dashboard:
@@ -146,9 +170,12 @@ secrets:
   index_cert: { file: ./local/certs/index.pem }
   index_key: { file: ./local/certs/index.key }
   ca: { file: ./local/certs/ca.pem }
+  feed_key: { file: ./local/secrets/feed_key }
+  feed_known_hosts: { file: ./local/secrets/feed_known_hosts }
 
 networks:
   hushwatch: {}
+  feed: {}
 
 volumes:
   index-data: {}
@@ -160,4 +187,5 @@ volumes:
   dashboard-config: {}
   flows: {}
   demo: {}
+  sensor: {}
   engine-data: {}
