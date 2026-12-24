@@ -327,6 +327,35 @@ fn a_forged_lease_does_not_explain_the_address_of_a_device_in_use() {
     assert!(takes(&s, thief(), dev(NAS).1), "{:#?}", s.index);
 }
 
+/// Two forged answers explain a takeover. That the owner goes on using the
+/// address does not fit, also if the thief is not seen there again.
+#[test]
+fn the_owner_who_goes_on_shows_that_a_lease_was_forged() {
+    let (nas, a) = dev(NAS);
+    for again in [false, true] {
+        let mut s = home(|s| s.dhcp(nas, a, "nas"));
+        s.dhcp(nas, a, "nas");
+        s.pass(60);
+        s.dhcp(nas, "10.20.0.77", "nas");
+        s.dhcp(thief(), a, "x");
+        s.conn((thief(), a), web(), 443, 20);
+        // Until it is judged, and the lease explains it.
+        s.pass(HOUR);
+        assert!(!takes(&s, thief(), a), "{:#?}", s.index);
+        s.conn((thief(), a), web(), 443, 20);
+        s.pass(60);
+        for _ in 0..12 {
+            s.conn((nas, a), web(), 443, 20);
+            s.pass(60);
+            if again {
+                s.conn((thief(), a), web(), 443, 20);
+            }
+        }
+        s.pass(2 * HOUR);
+        assert!(takes(&s, thief(), a), "{again} {:#?}", s.index);
+    }
+}
+
 /// A flood in the name of a victim that is switched off must not make the
 /// record forget which address it had.
 #[test]

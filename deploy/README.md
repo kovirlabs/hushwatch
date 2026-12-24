@@ -205,7 +205,8 @@ again, they begin with 14 days of learning.
 
 The page `http://127.0.0.1:5680/_ui/devices` shows it to the user `reader`: first
 the devices that nobody has confirmed, then the rest, and for each one its names,
-addresses, services and destinations. To name, confirm or delete one there, type
+addresses, services and destinations. To name, confirm or delete one there, or to
+say that it has a single purpose, type
 the password of the user `owner` (`deploy/local/secrets/owner_password`) when it
 asks. The browser stays signed in as `reader`. Who changed what and when is at the
 end of the page.
