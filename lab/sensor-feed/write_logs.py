@@ -59,10 +59,10 @@ def main():
                 files["eve"] = open(f"{eve}eve-{stamp(opened)}.json", "a")
             files["eve"].write(json.dumps(v) + "\n")
         # Python writes in blocks that end anywhere in a line, as the tools do.
-        if n % 100 < 20:
+        if n % 60 < 20:
             for f in files.values():
                 f.flush()
-        time.sleep(0.02)
+        time.sleep(0.1)
     for f in files.values():
         f.close()
 

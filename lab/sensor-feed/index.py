@@ -6,7 +6,8 @@ import http.server, json
 class Index(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("content-length", 0)))
-        lines = [json.loads(x) for x in body.splitlines() if x.strip()]
+        bulk = "_bulk" in self.path
+        lines = [json.loads(x) for x in body.splitlines() if x.strip()] if bulk else []
         items = []
         i = 0
         while i < len(lines):

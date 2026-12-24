@@ -79,12 +79,19 @@ def found():
     return [json.loads(x[6:]) for x in out.splitlines() if x.startswith("FOUND ")]
 
 
-def wait(what, f, secs=90):
-    end = time.time() + secs
-    while time.time() < end:
+def wait(what, f, secs=90, progress=lambda: 0):
+    """Until f says yes, or nothing has moved for so long. The disk may be slow:
+    every change of files is forced to disk, and here they change all the time."""
+    last, since, begin = progress(), time.time(), time.time()
+    while time.time() - since < secs:
         if f():
+            print(f"      {what}: after {time.time() - begin:.0f} s", flush=True)
             return True
         time.sleep(1)
+        now = progress()
+        if now != last:
+            last, since = now, time.time()
+    print(f"      {what}: gave up, at {last}", flush=True)
     return False
 
 
@@ -148,8 +155,8 @@ def main():
     write_logs(10).wait()
 
     s = sent()
-    arrived = lambda: all(len(spool(l)) >= len(s[l][1]) for l in LOGS)
-    wait("lines", arrived)
+    sizes = lambda: [len(spool(l)) for l in LOGS]
+    wait("all lines arrived", lambda: all(a >= len(s[l][1]) for a, l in zip(sizes(), LOGS)), progress=sizes)
     for log in LOGS:
         files, text = s[log]
         got = spool(log)
@@ -160,10 +167,12 @@ def main():
     compose("rm", "-sf", "engine")
     sh("docker", "volume", "rm", PROJECT + "_state")
     compose("up", "-d", "engine")
-    count = lambda: sum(x["lines"] for x in status().get("sources", {}).values())
-    wait("count", lambda: count() == total)
+    count = lambda: sum(x["lines_in"] for x in status().get("sources", {}).values())
+    wait("all lines read", lambda: count() == total, progress=count)
     st = status()
     check("the engine has read every line once", count() == total, f"{count()} of {total}")
+    if not st:
+        sys.exit("the engine has no status")
     check("lines in = events out + counted rejects", st["balanced"] is True, json.dumps(st["sources"])[:300])
     check("packets of both tools are in the status", len(st["capture"]) == 2)
 
@@ -210,6 +219,8 @@ signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
 try:
     main()
 finally:
+    if failed or sys.exc_info()[0]:
+        print(compose("logs", "--tail", "25", "feed", "engine", ok=False).stdout.decode())
     if "--keep" not in sys.argv:
         compose("down", "-v", "--timeout", "2", ok=False)
         subprocess.run(["rm", "-rf", WORK])
