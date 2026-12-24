@@ -1,0 +1,246 @@
+//! Both ends as processes, with a stand-in for `ssh` that breaks off.
+#![cfg(unix)]
+
+use hushwatch_feed::pull::Puller;
+use std::fs::File;
+use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+const BIN: &str = env!("CARGO_BIN_EXE_hushwatch-feed");
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    logs: PathBuf,
+    spool: PathBuf,
+}
+
+fn rig() -> Rig {
+    let d = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let (logs, spool) = (d.path().join("logs"), d.path().join("spool"));
+    for p in [&logs.join("zeek"), &logs.join("suricata"), &spool] {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    Rig {
+        _dir: d,
+        logs,
+        spool,
+    }
+}
+
+impl Rig {
+    fn zeek(&self, name: &str) -> PathBuf {
+        self.logs.join("zeek").join(name)
+    }
+
+    fn put(&self, name: &str, text: &str) {
+        let mut o = File::options();
+        let mut f = o.append(true).create(true).open(self.zeek(name)).unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+        // Files are told apart by the time they were last changed.
+        sleep(Duration::from_millis(20));
+    }
+
+    /// One connection of a little over a second.
+    fn pull(&self) -> String {
+        let logs = ["zeek/conn".to_string()];
+        let mut p = Puller::new(&self.spool, &logs, u64::MAX).unwrap();
+        let mut c = Command::new("timeout");
+        c.args(["-s", "KILL", "2.5", BIN, "serve"]).arg(&self.logs);
+        p.connect(&mut c);
+        std::fs::read_to_string(self.spool.join("zeek-conn.log")).unwrap()
+    }
+
+    fn missed(&self) -> u64 {
+        let b = std::fs::read(self.spool.join("feed.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&b).unwrap();
+        v["zeek/conn"]["missed"].as_u64().unwrap()
+    }
+}
+
+#[test]
+fn the_first_time_it_begins_with_the_newest_file() {
+    let r = rig();
+    r.put("conn.2026-01-01-00-00-00.log", "old\n");
+    r.put("conn.2026-01-01-01-00-00.log", "older\n");
+    r.put("conn.log", "new\n");
+    // Not one of ours, whatever they are called.
+    r.put("conn-summary.log", "x\n");
+    r.put("conn.x.log", "x\n");
+    r.put(".shadow.conn.log", "x\n");
+    assert_eq!(r.pull(), "new\n");
+    assert_eq!(r.missed(), 0);
+}
+
+#[test]
+fn files_that_were_finished_while_nobody_listened_are_fetched() {
+    let r = rig();
+    assert_eq!(r.pull(), "");
+    r.put("conn.log", "1\n2");
+    assert_eq!(r.pull(), "1\n2");
+    r.put("conn.log", "\n3\n");
+    std::fs::rename(r.zeek("conn.log"), r.zeek("conn.2026-01-01-00-00-00.log")).unwrap();
+    // An empty one is no trouble, and neither is one that was cut off.
+    r.put("conn.2026-01-01-01-00-00.log", "");
+    r.put("conn.2026-01-01-02-00-00.log", "4\n5");
+    r.put("conn.log", "6\n");
+    assert_eq!(r.pull(), "1\n2\n3\n4\n5\n6\n");
+    assert_eq!(r.pull(), "1\n2\n3\n4\n5\n6\n");
+    assert_eq!(r.missed(), 0);
+}
+
+#[test]
+fn a_file_that_is_gone_or_written_anew_is_told() {
+    let r = rig();
+    r.put("conn.log", "1\n");
+    assert_eq!(r.pull(), "1\n");
+    // The cleaner has deleted it, and one more that nobody has seen.
+    std::fs::remove_file(r.zeek("conn.log")).unwrap();
+    r.put("conn.2026-01-01-02-00-00.log", "3\n");
+    r.put("conn.log", "4\n");
+    assert_eq!(r.pull(), "1\n3\n4\n");
+    assert_eq!(r.missed(), 1);
+    // Same name, same number, other content, and longer than before.
+    std::fs::write(r.zeek("conn.log"), "5 and more\n").unwrap();
+    assert_eq!(r.pull(), "1\n3\n4\n5 and more\n");
+    assert_eq!(r.missed(), 2);
+}
+
+#[test]
+fn links_are_not_followed_and_nothing_else_is_served() {
+    let r = rig();
+    std::fs::write(r.logs.join("secret"), "secret\n").unwrap();
+    symlink(r.logs.join("secret"), r.zeek("conn.log")).unwrap();
+    assert_eq!(r.pull(), "");
+    for ask in [
+        r#"{"logs":[{"name":"zeek/../secret","at":null,"since":null}]}"#,
+        r#"{"logs":[{"name":"/etc/passwd","at":null,"since":null}]}"#,
+        "id",
+        "",
+    ] {
+        let mut c = Command::new(BIN)
+            .arg("serve")
+            .arg(&r.logs)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut to = c.stdin.take().unwrap();
+        to.write_all(format!("{ask}\n").as_bytes()).unwrap();
+        let o = c.wait_with_output().unwrap();
+        assert!(!o.status.success() && o.stdout.is_empty(), "{ask}");
+    }
+}
+
+/// Writes numbered lines as the two tools do, files changing all the time.
+fn write_logs(logs: &Path, stop: &AtomicBool) -> [usize; 2] {
+    let (zeek, eve) = (logs.join("zeek"), logs.join("suricata"));
+    let open = |p: &Path| {
+        let mut o = File::options();
+        o.append(true).create(true).open(p).unwrap()
+    };
+    let mut n = [0, 0];
+    let mut hour = 0;
+    while !stop.load(Relaxed) {
+        hour += 1;
+        let mut z = open(&zeek.join("conn.log"));
+        let mut e = open(&eve.join(format!("eve-2026-01-01-{hour:04}.json")));
+        for i in 0..500 {
+            // A line may arrive in two parts.
+            let line = format!("{{\"n\":{},\"x\":\"{}\"}}\n", n[0], "x".repeat(i * 3));
+            let (a, b) = line.split_at(line.len() / 2);
+            z.write_all(a.as_bytes()).unwrap();
+            if i % 10 == 0 {
+                sleep(Duration::from_millis(20));
+            }
+            z.write_all(b.as_bytes()).unwrap();
+            n[0] += 1;
+            e.write_all(format!("{{\"n\":{}}}\n", n[1]).as_bytes())
+                .unwrap();
+            n[1] += 1;
+        }
+        let done = format!("conn.2026-01-01-00-{hour:04}.log");
+        std::fs::rename(zeek.join("conn.log"), zeek.join(done)).unwrap();
+    }
+    n
+}
+
+fn lines(p: &Path) -> usize {
+    let b = std::fs::read(p).unwrap_or_default();
+    b.iter().filter(|c| **c == b'\n').count()
+}
+
+#[test]
+fn every_line_once_though_both_ends_are_killed() {
+    let r = rig();
+    let bin = r.logs.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    // Ends in the middle of whatever it is doing.
+    let ssh = format!(
+        "#!/bin/bash\nexec timeout -s KILL 0.$((RANDOM % 8 + 1)) {BIN} serve {}\n",
+        r.logs.display()
+    );
+    std::fs::write(bin.join("ssh"), ssh).unwrap();
+    std::fs::set_permissions(bin.join("ssh"), PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::write(r.spool.join("key"), "").unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let start = || {
+        Command::new(BIN)
+            .arg("pull")
+            .env("PATH", &path)
+            .env("HUSHWATCH_FEED_HOST", "sensor.example")
+            .env("HUSHWATCH_FEED_KEY", r.spool.join("key"))
+            .env("HUSHWATCH_FEED_KNOWN_HOSTS", r.spool.join("key"))
+            .env("HUSHWATCH_FEED_LOGS", "zeek/conn suricata/eve")
+            .env("HUSHWATCH_FEED_DIR", &r.spool)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let logs = r.logs.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let told = stop.clone();
+    // It has seen both logs before the first files change.
+    let mut p = start();
+    sleep(Duration::from_millis(1500));
+    let writer = std::thread::spawn(move || write_logs(&logs, &told));
+    for kills in 0..12 {
+        sleep(Duration::from_millis(300 + (kills * 377) % 1300));
+        p.kill().unwrap();
+        p.wait().unwrap();
+        p = start();
+    }
+    stop.store(true, Relaxed);
+    let n = writer.join().unwrap();
+    let spools = [
+        r.spool.join("zeek-conn.log"),
+        r.spool.join("suricata-eve.json"),
+    ];
+    let end = Instant::now() + Duration::from_secs(60);
+    while (0..2).any(|i| lines(&spools[i]) < n[i]) && Instant::now() < end {
+        // Afresh, so that it does not wait longer and longer.
+        sleep(Duration::from_secs(4));
+        p.kill().unwrap();
+        p.wait().unwrap();
+        p = start();
+    }
+    p.kill().unwrap();
+    p.wait().unwrap();
+    assert!(n[0] > 1000, "{n:?}");
+    for (i, s) in spools.iter().enumerate() {
+        let text = std::fs::read_to_string(s).unwrap();
+        let got: Vec<u64> = text
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap())
+            .map(|v| v["n"].as_u64().unwrap())
+            .collect();
+        let want: Vec<u64> = (0..n[i] as u64).collect();
+        assert!(got == want, "{}: {} of {}", s.display(), got.len(), n[i]);
+    }
+}

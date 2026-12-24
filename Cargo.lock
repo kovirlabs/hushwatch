@@ -643,6 +643,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hushwatch-feed"
+version = "0.1.0"
+dependencies = [
+ "fs4 1.1.1",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+]
+
+[[package]]
 name = "hushwatch-index-bench"
 version = "0.1.0"
 dependencies = [
