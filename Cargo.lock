@@ -639,6 +639,8 @@ dependencies = [
  "tw-event",
  "tw-ingest",
  "tw-rules",
+ "tw-template",
+ "tw-testgen",
  "ureq",
 ]
 

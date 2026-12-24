@@ -17,6 +17,11 @@ const CUT: usize = 64;
 pub struct Place {
     pub file: u64,
     pub offset: u64,
+    /// Number of the line that ends here, counted over all files of the input.
+    /// A line that is read again has the same number or a higher one. 0 if it
+    /// is not known: the place was recorded before lines were counted.
+    #[serde(default)]
+    pub line: u64,
 }
 
 pub struct Tail {
@@ -26,6 +31,8 @@ pub struct Tail {
     offset: u64,
     buf: Vec<u8>,
     max_line: usize,
+    /// Lines handed over so far.
+    lines: u64,
     /// Inside a line that was too long: drop up to its end.
     skipping: bool,
     /// Times the file shrank, so what was between is unknown.
@@ -60,6 +67,7 @@ impl Tail {
             offset: 0,
             buf: Vec::new(),
             max_line: MAX_LINE,
+            lines: 0,
             skipping: false,
             truncated: 0,
             lost_place: false,
@@ -75,6 +83,7 @@ impl Tail {
                 Some(f) if f.metadata().is_ok_and(|m| m.len() >= p.offset) => {
                     t.file = Some((f, p.file));
                     t.offset = p.offset;
+                    t.lines = p.line;
                 }
                 _ => t.lost_place = true,
             }
@@ -84,6 +93,16 @@ impl Tail {
 
     pub fn max_line(mut self, bytes: usize) -> Tail {
         self.max_line = bytes.max(CUT);
+        self
+    }
+
+    /// Where it goes on from has no number that can be trusted, so go on after
+    /// `known`, the highest one that anybody remembers. Then no new line is taken
+    /// for an old one, but old ones may be taken for new.
+    pub fn number_after(mut self, known: u64) -> Tail {
+        if self.lost_place || self.lines == 0 {
+            self.lines = known;
+        }
         self
     }
 
@@ -129,13 +148,13 @@ impl Tail {
                 let rest = std::mem::take(&mut self.buf);
                 let n = usize::from(!rest.is_empty() && !self.skipping);
                 if n == 1 {
-                    line(
-                        rest,
-                        Place {
-                            file: id,
-                            offset: at,
-                        },
-                    );
+                    self.lines += 1;
+                    let place = Place {
+                        file: id,
+                        offset: at,
+                        line: self.lines,
+                    };
+                    line(rest, place);
                 }
                 self.file = None;
                 return Ok(n);
@@ -149,7 +168,13 @@ impl Tail {
             let offset = self.offset + end as u64 + 1;
             if !std::mem::take(&mut self.skipping) {
                 let keep = if i > self.max_line { from + CUT } else { end };
-                line(self.buf[from..keep].to_vec(), Place { file: id, offset });
+                self.lines += 1;
+                let place = Place {
+                    file: id,
+                    offset,
+                    line: self.lines,
+                };
+                line(self.buf[from..keep].to_vec(), place);
                 n += 1;
             }
             from = end + 1;
@@ -161,7 +186,13 @@ impl Tail {
             let mut cut = std::mem::take(&mut self.buf);
             if !std::mem::replace(&mut self.skipping, true) {
                 cut.truncate(CUT);
-                line(cut, Place { file: id, offset });
+                self.lines += 1;
+                let place = Place {
+                    file: id,
+                    offset,
+                    line: self.lines,
+                };
+                line(cut, place);
                 n += 1;
             }
             self.offset = offset;
@@ -242,6 +273,42 @@ mod tests {
         let mut t = Tail::new(p, Some(places[1]));
         assert!(t.lost_place);
         assert_eq!(all(&mut t), ["4"]);
+    }
+
+    #[test]
+    fn a_line_has_the_same_number_when_it_is_read_again() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.json");
+        let numbered = |t: &mut Tail| {
+            let mut v = vec![];
+            for _ in 0..5 {
+                let add = |l: Vec<u8>, x: Place| v.push((x.line, String::from_utf8(l).unwrap(), x));
+                t.read(add).unwrap();
+            }
+            v
+        };
+        append(&p, "a\nb\nc");
+        let mut t = Tail::new(p.clone(), None);
+        let mut first = numbered(&mut t);
+        std::fs::rename(&p, d.path().join("old")).unwrap();
+        append(&p, "d\ne\n");
+        first.extend(numbered(&mut t));
+        let numbers: Vec<_> = first.iter().map(|x| (x.0, x.1.as_str())).collect();
+        assert_eq!(numbers, [(1, "a"), (2, "b"), (3, "c"), (4, "d"), (5, "e")]);
+        for i in 0..5 {
+            let mut t = Tail::new(p.clone(), Some(first[i].2)).number_after(99);
+            assert_eq!(numbered(&mut t), first[i + 1..]);
+        }
+        // Recorded by a version that did not count, or lost: nothing may look
+        // as if it had been seen.
+        let old: Place =
+            serde_json::from_str(&format!(r#"{{"file":{},"offset":2}}"#, first[3].2.file)).unwrap();
+        let mut t = Tail::new(p.clone(), Some(old)).number_after(99);
+        assert_eq!(numbered(&mut t)[0].0, 100);
+        let gone = Place { file: 1, ..old };
+        let mut t = Tail::new(p, Some(Place { line: 7, ..gone })).number_after(99);
+        assert!(t.lost_place);
+        assert_eq!(numbered(&mut t)[0].0, 100);
     }
 
     #[test]

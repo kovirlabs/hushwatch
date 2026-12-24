@@ -1,5 +1,6 @@
 //! The stages.
 
+use crate::catalogue::{Catalogue, Due};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::tail::{MAX_LINE, Place, Tail, free};
@@ -13,9 +14,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
-use tw_event::Event;
+use tw_event::{Event, Source};
 use tw_ingest::{Counts, Format, Reject, Tally, capture, read_line};
 use tw_rules::{Detection, Rules};
+use tw_template::MASK_VERSION;
+use tw_template::alert::{self, Found};
 
 /// Entries between two stages. Few, because each can hold a large event.
 const LINK: usize = 128;
@@ -35,7 +38,41 @@ struct Line {
 struct Parsed {
     input: usize,
     event: Option<Box<Event>>,
+    message: Option<Box<Message>>,
     place: Place,
+}
+
+/// What the catalogue needs of a Wazuh alert.
+struct Message {
+    found: Option<Found>,
+    /// The alert, if it did not become an event that has it.
+    unread: Option<Event>,
+}
+
+/// An alert the rules cannot use, because of an address that is none, say. Its
+/// message may be new all the same, or whoever wants to hide one would only
+/// have to add such an address.
+fn unread(line: &str) -> Option<Event> {
+    let v: Value = serde_json::from_str(line).ok()?;
+    let ts = v["timestamp"].as_str().and_then(tw_event::parse_timestamp);
+    let mut e = Event::new(Source::Wazuh, "alert", v);
+    e.ts_micros = ts;
+    Some(e)
+}
+
+fn learn(c: &mut Catalogue, rules: &Rules, input: &str, p: &Parsed, now: Instant) {
+    let Some(m) = &p.message else { return };
+    let Some(e) = p.event.as_deref().or(m.unread.as_ref()) else {
+        return;
+    };
+    if rules.is_canary(e) {
+        return c.canary();
+    }
+    let Some(f) = &m.found else {
+        return c.no_message();
+    };
+    let line = (input, p.place.line);
+    c.add(line, f, &e.raw, e.ts_micros, now_micros(), now);
 }
 
 enum Out {
@@ -77,6 +114,7 @@ struct Shared {
     names: Vec<String>,
     /// The sources, as [`Watch::status`] gives them.
     sources: Mutex<Value>,
+    catalogue: Option<Mutex<Catalogue>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -137,8 +175,12 @@ impl Engine {
         let places = read_places(&cfg.state)?;
         let heard = State::read(&cfg.state);
         let name = |i: &crate::config::Input| i.path.display().to_string();
+        let set = &cfg.templates;
+        let open = || Catalogue::open(&cfg.state, set.clone(), MASK_VERSION, Instant::now());
+        let catalogue = set.enabled.then(open).transpose()?;
         let shared = Arc::new(Shared {
             names: cfg.inputs.iter().map(name).collect(),
+            catalogue: catalogue.map(Mutex::new),
             ..Shared::default()
         });
 
@@ -147,7 +189,13 @@ impl Engine {
             let format = Format::from_name(&i.format).ok_or("unknown format")?;
             let name = i.path.display().to_string();
             let t = Tail::new(i.path.clone(), places.get(&name).copied())
-                .max_line(i.max_line_bytes.unwrap_or(MAX_LINE));
+                .max_line(i.max_line_bytes.unwrap_or(MAX_LINE))
+                .number_after(
+                    shared
+                        .catalogue
+                        .as_ref()
+                        .map_or(0, |c| lock(c).last_line(&name)),
+                );
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
                 eprintln!(
@@ -258,9 +306,21 @@ impl Engine {
                             None
                         }
                     };
+                    let wanted = s.catalogue.is_some() && formats[l.input] == Format::WazuhAlerts;
+                    let message = wanted.then(|| {
+                        let text = || std::str::from_utf8(&l.text).ok();
+                        let unread = match event {
+                            Some(_) => None,
+                            None => text().and_then(unread),
+                        };
+                        let e = event.as_deref().or(unread.as_ref());
+                        let found = e.and_then(|e| alert::read(&e.raw));
+                        Box::new(Message { found, unread })
+                    });
                     event_tx.send(Parsed {
                         input: l.input,
                         event,
+                        message,
                         place: l.place,
                     });
                 });
@@ -282,7 +342,11 @@ impl Engine {
             loop {
                 let mut done = BTreeMap::new();
                 let now = now_micros();
+                let began = Instant::now();
                 let got = event_rx.recv_with(256, |p| {
+                    if let Some(c) = &s.catalogue {
+                        learn(&mut lock(c), &rules, &s.names[p.input], &p, began);
+                    }
                     if let Some(e) = &p.event {
                         out_tx.send_all(
                             rules
@@ -380,6 +444,7 @@ impl Shared {
             "sources": tally.by_source,
             "rules": *lock(&self.rules),
             "heard": *lock(&self.sources),
+            "messages": self.catalogue.as_ref().map(|c| lock(c).status()),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
             "detections_stored": self.stored.load(Relaxed),
@@ -424,6 +489,7 @@ fn set_aside(state: &Path, d: &Doc, why: &str) {
 fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut watch: Watch) {
     let mut marks: BTreeMap<usize, VecDeque<(Instant, Place)>> = BTreeMap::new();
     let mut batch = Waiting::default();
+    let mut due: Option<Due> = None;
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
     let mut tries_left = 5;
@@ -441,6 +507,16 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
         } else {
             watch.check(heard, round, Instant::now(), now_micros())
         };
+        if let Some(c) = &s.catalogue {
+            let mut c = lock(c);
+            c.tick(round, Instant::now());
+            // Not again before the last ones are stored and written.
+            if due.is_none() {
+                let d = c.collect(Instant::now(), ended);
+                batch.found.extend(d.reports.iter().map(Doc::new));
+                due = Some(d);
+            }
+        }
         let reported = !reports.is_empty();
         for d in &reports {
             eprintln!("hushwatch-engine: {}", d.summary);
@@ -477,6 +553,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             continue;
         }
         watch.save(&cfg.state, reported || ended);
+        if let (Some(c), Some(d)) = (&s.catalogue, due.take()) {
+            // Without the lock: the disk may be slow.
+            let dir = lock(c).dir();
+            let failed = d.write(&dir);
+            lock(c).written(&failed);
+        }
         let now = Instant::now();
         let mut changed = false;
         for (i, p) in std::mem::take(&mut batch.done) {
@@ -493,7 +575,13 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             let Some((t, p)) = q.front() else { continue };
             let input = &cfg.inputs[*i];
             let name = input.path.display().to_string();
-            if now - *t >= old && saved.get(&name) != Some(p) {
+            // What is read before this place will not be read again, so it has to
+            // be in the catalogue's files.
+            let learned = |c: &Mutex<Catalogue>| lock(c).saved_up_to(*t);
+            if now - *t >= old
+                && saved.get(&name) != Some(p)
+                && s.catalogue.as_ref().is_none_or(learned)
+            {
                 saved.insert(name, *p);
                 changed = true;
             }

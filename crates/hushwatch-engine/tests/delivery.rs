@@ -308,3 +308,148 @@ fn a_silent_source_is_reported_once_also_over_restarts() {
     assert_eq!(rules()[..2], ["source_silent", "source_heard_again"]);
     assert_eq!(s["balanced"], true);
 }
+
+/// Words that no mask catches.
+fn words(n: u64) -> String {
+    let mut n = n.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1 << 63;
+    let mut w = String::from("noise ");
+    while n > 0 {
+        w.push(char::from(b'g' + (n % 20) as u8));
+        n /= 20;
+    }
+    w
+}
+
+fn alert(rule: &str, location: &str, message: &str, data: Value) -> String {
+    let ts = jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S%.3f+0000");
+    json!({"timestamp": ts.to_string(), "rule": {"id": rule, "description": "generated"},
+        "agent": {"id": "000", "name": "generated"}, "location": location,
+        "full_log": message, "data": data})
+    .to_string()
+        + "\n"
+}
+
+/// A configuration that reads Wazuh alerts and learns for no time at all.
+fn message_config(dir: &Path, url: &str) -> std::path::PathBuf {
+    std::fs::write(dir.join("pw"), "x").unwrap();
+    let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    std::fs::write(dir.join("ca"), pem).unwrap();
+    let p = |n: &str| dir.join(n).display().to_string();
+    let toml = format!(
+        "state = '{}'\nreplay_secs = 1\n[index]\nurl = '{url}'\nuser = 'u'\npassword_file = '{}'\nca_file = '{}'\n[[input]]\npath = '{}'\nformat = 'wazuh-alerts'\n[templates]\nlearning_days = 0\n[rules.canary]\nwazuh_rules = ['100102']\n",
+        p("state"),
+        p("pw"),
+        p("ca"),
+        p("alerts.json")
+    );
+    std::fs::write(dir.join("c.toml"), toml).unwrap();
+    dir.join("c.toml")
+}
+
+fn append(dir: &Path, text: &str) {
+    let mut f = std::fs::File::options()
+        .append(true)
+        .create(true)
+        .open(dir.join("alerts.json"))
+        .unwrap();
+    f.write_all(text.as_bytes()).unwrap();
+}
+
+/// The last version of each report: number of templates, and those named.
+fn reports(stored: &Mutex<Bulk>, rule: &str) -> Vec<(u64, Vec<String>)> {
+    let mut last = std::collections::BTreeMap::new();
+    for (op, d) in stored.lock().unwrap().iter() {
+        if d["rule"] == rule {
+            let names = d["values"].as_array().unwrap().iter();
+            let names = names.map(|v| v.as_str().unwrap().to_string()).collect();
+            let key = (op["_index"].to_string(), op["_id"].to_string());
+            last.insert(key, (d["observed"].as_u64().unwrap(), names));
+        }
+    }
+    last.into_values().collect()
+}
+
+#[test]
+fn an_engine_that_is_killed_reports_every_new_message_once() {
+    // Now and then the index is away, too.
+    static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let (url, stored) =
+        index(
+            |_, ops| match TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 4 {
+                3 => Err(503),
+                _ => Ok(vec![201; ops.len()]),
+            },
+        );
+    let d = tempfile::tempdir().unwrap();
+    let config = message_config(d.path(), &url);
+    let start = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
+            .arg("run")
+            .arg(&config)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    const ROUNDS: u64 = 14;
+    for round in 0..ROUNDS {
+        let mut e = start();
+        for i in 0..8 {
+            // Each message twice, from eight sources with 14 each at the end.
+            let line = alert("1", &format!("s{i}"), &words(round * 8 + i), json!({}));
+            append(d.path(), &(line.clone() + &line));
+            std::thread::sleep(Duration::from_millis(40 + 61 * (round * 5 % 7)));
+        }
+        e.kill().unwrap();
+        e.wait().unwrap();
+    }
+    let mut e = start();
+    let told = || -> u64 { reports(&stored, "new_message").iter().map(|r| r.0).sum() };
+    let end = Instant::now() + Duration::from_secs(100);
+    while told() < ROUNDS * 8 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    e.kill().unwrap();
+    e.wait().unwrap();
+    let all = reports(&stored, "new_message");
+    let mut names: Vec<String> = all.iter().flat_map(|r| r.1.clone()).collect();
+    assert_eq!(names.len() as u64, ROUNDS * 8);
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len() as u64, ROUNDS * 8, "one was reported twice");
+    assert_eq!(told(), ROUNDS * 8);
+    // One for each source, unless the hour was over in between.
+    assert!((8..=16).contains(&all.len()), "{}", all.len());
+}
+
+#[test]
+fn canaries_are_not_learned_and_unusable_alerts_are() {
+    let (url, stored) = index(|_, ops| Ok(vec![201; ops.len()]));
+    let d = tempfile::tempdir().unwrap();
+    let config = message_config(d.path(), &url);
+    let lines = alert("100102", "gw", "honeypot touched", json!({"srcip": "192.0.2.9"}))
+        // Not an address: the rules cannot use this alert.
+        + &alert("1", "gw", "hidden behind a bad address", json!({"srcip": "none"}))
+        + &alert("1", "gw", "plain", json!({}))
+        + "{not json\n";
+    append(d.path(), &lines);
+    let e = Engine::start(Config::read(&config).unwrap()).unwrap();
+    let end = Instant::now() + Duration::from_secs(30);
+    while stored.lock().unwrap().len() < 2 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let s = e.status();
+    e.stop();
+    let new = reports(&stored, "new_message");
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].0, 2, "{new:?}");
+    assert_eq!(reports(&stored, "canary").len(), 1);
+    assert_eq!(s["messages"]["canary_not_learned"], 1, "{s}");
+    assert_eq!(s["messages"]["sources"][0]["new"], 2, "{s}");
+    assert_eq!(s["balanced"], true);
+    // Stopped in good order, everything is in the files.
+    let set = Config::read(&config).unwrap().templates;
+    let list = hushwatch_engine::catalogue::list(&d.path().join("state"), &set, "").unwrap();
+    assert!(!list.contains("honeypot"), "{list}");
+    assert!(list.contains("hidden behind a bad address"), "{list}");
+}
