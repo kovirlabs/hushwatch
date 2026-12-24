@@ -32,6 +32,7 @@ use sha1::{Digest, Sha1};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+pub use tw_event::clean;
 use tw_rules::{Confidence, Detection};
 use tw_template::alert::{Found, Source};
 
@@ -327,27 +328,6 @@ const OTHERS: &str = "others";
 const CLOCK: &str = "clock";
 /// Begins the names of the files of inputs.
 const INPUT: &str = "input-";
-
-/// Text of a stranger made safe to show: no control characters, nothing that is
-/// invisible or changes the direction of writing, and not too long.
-pub fn clean(s: &str, max: usize) -> String {
-    let odd = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
-    };
-    let mut out = String::new();
-    for c in s.chars() {
-        let c = if odd(c) { '\u{fffd}' } else { c };
-        if out.len() + c.len_utf8() > max {
-            out.push_str("...");
-            break;
-        }
-        out.push(c);
-    }
-    out
-}
 
 /// The name of a source's file: made from a hash, so that no text from outside
 /// gets into a path.
