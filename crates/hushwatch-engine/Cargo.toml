@@ -16,6 +16,7 @@ tw-device.workspace = true
 tw-ingest.workspace = true
 tw-rules.workspace = true
 tw-template.workspace = true
+tw-signal.workspace = true
 stagelanes-arch.workspace = true
 stagelanes-pipe.workspace = true
 base64.workspace = true

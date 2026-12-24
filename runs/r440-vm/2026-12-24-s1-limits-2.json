@@ -1,0 +1,49 @@
+{
+  "what": "cost of the series over 90 days, generated connections",
+  "machine": "PowerEdge R440 (VM with 24 processors)",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example limits -- MACHINE",
+  "results": [
+    {
+      "what": "a home: 30 devices, 20 addresses each, 16 hours",
+      "devices": 30,
+      "addresses_each_asks": 20,
+      "events": 2596001,
+      "resident_kib_before": 3236,
+      "resident_kib": 29192,
+      "files_bytes": 15239762,
+      "largest_file_bytes": 463913,
+      "microseconds_per_event": 1.492286926697531,
+      "microseconds_per_event_without_room": 21.542589,
+      "microseconds_per_event_one_device_asks_all": 41.3972725,
+      "ms_to_write_the_day": 117.859989,
+      "ms_to_open": 94.748425,
+      "ms_for_one_baseline": 0.463105,
+      "today": {
+        "hosts": 500,
+        "pairs": 3580
+      }
+    },
+    {
+      "what": "every place taken in every hour",
+      "devices": 500,
+      "addresses_each_asks": 8,
+      "events": 25924001,
+      "resident_kib_before": 33836,
+      "resident_kib": 351996,
+      "files_bytes": 174897372,
+      "largest_file_bytes": 4765880,
+      "microseconds_per_event": 1.605297681867284,
+      "microseconds_per_event_without_room": 11.513038499999999,
+      "microseconds_per_event_one_device_asks_all": 6.657484,
+      "ms_to_write_the_day": 7722.314749,
+      "ms_to_open": 993.363572,
+      "ms_for_one_baseline": 0.677368,
+      "today": {
+        "hosts": 500,
+        "pairs": 4000
+      }
+    }
+  ]
+}

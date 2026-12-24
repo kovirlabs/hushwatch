@@ -105,7 +105,8 @@ crates/
   tw-device/    the record of which devices are on the network      (R2)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax; Sigma (D3+)
   tw-graph/     embedded entity graph, first-seen edges               (D5)
-  tw-signal/    CUSUM, spectrogram, Lomb-Scargle, fusion via bytelanes (S1-S5)
+  tw-signal/    series by hour and minute, baselines by hour of the week     (S1);
+                CUSUM, spectrogram, Lomb-Scargle, fusion via bytelanes (S2-S5)
   tw-learn/     small learned models: linfa, then Burn if it wins    (L1-L3)
   tw-vector/    session embeddings, nearest neighbour                 (D7)
   tw-triage/    evidence bundle, LLM summary, text out only           (D8)
@@ -302,6 +303,15 @@ Restarts of the engine:
 
 ```
 cargo test -p hushwatch-engine --test restart         # the real program: missed days, kill -9, weaker reports
+```
+
+S1 (series over time):
+
+```
+cargo test -p tw-signal                               # same series in any order and after any crash; unknown is not zero
+cargo test -p hushwatch-engine --test series          # the real program, killed with kill -9
+cargo run --release -p tw-signal --example limits -- MACHINE   # memory, files and time
+hushwatch-engine series CONFIG [TEXT]                 # off unless [series] enabled; for a whole name, every hour
 ```
 
 (Add milestone-specific commands here as they appear.)

@@ -40,11 +40,13 @@
 
 mod book;
 mod device;
+mod guests;
 mod list;
 mod register;
 
 pub use book::{Book, Order, carry_out};
 pub use device::{Address, Device, Dhcp, How, Name, NamedBy, Offer, Talk, To};
+pub use guests::{Guests, Who};
 pub use list::{Suggestion, list, read, suggestions};
 pub use register::Register;
 

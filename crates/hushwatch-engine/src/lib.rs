@@ -20,5 +20,6 @@ pub mod index;
 pub mod keep;
 pub mod platform;
 pub mod run;
+pub mod series;
 pub mod tail;
 pub mod watch;

@@ -125,6 +125,15 @@ consume = true
 # dhcp_servers = ["192.0.2.1"]        # leases of others are not believed
 # routers = ["00:00:5e:00:00:01"]    # hardware addresses; far fewer disputes
 
+# Behaviour over time: counts by hour and minute, and what is usual for an hour
+# of the week. It reports nothing. Off unless switched on, because it tells who
+# did something when; see docs/status/S1.md. All settings are in
+# crates/tw-signal/src/lib.rs. Guests named under [devices] are left out.
+# [series]
+# enabled = true
+# time_zone = "Europe/Berlin"   # of the hours of the week; default UTC
+# ignore = ["192.0.2.0/24"]     # more networks to leave out
+
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
 wazuh_rules = ["100102"]

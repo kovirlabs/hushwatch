@@ -1,6 +1,7 @@
 //! What an event says about which device, and the limits on the whole.
 
 use crate::device::{Address, Device, How, LONG, NamedBy, Passing, To, Whose, day_of, whose};
+use crate::guests::{self, Who, link_local, nobody};
 use crate::{DAY, SECOND, Settings};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -99,7 +100,8 @@ impl<T> Kept<T> {
 /// The devices. [`crate::Book`] keeps it on disk.
 pub struct Register {
     pub(crate) set: Settings,
-    internal: Vec<IpNet>,
+    /// Tells guests from others.
+    gate: guests::Guests,
     pub(crate) watched: i64,
     ticked: Instant,
     /// The time by this machine's clock when it was last told.
@@ -131,16 +133,6 @@ struct Pass<'a> {
     now: Instant,
     /// Whether the line is new for the devices it was about so far.
     fresh: Vec<(Mac, bool)>,
-}
-
-/// Whether something may be written down.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Who {
-    /// It is certainly no guest.
-    Home,
-    Guest,
-    /// Nothing tells. Then it is treated like a guest.
-    Unsure,
 }
 
 /// One end of a connection.
@@ -247,27 +239,11 @@ fn real(m: Mac) -> bool {
     !m.is_group() && m.0 != [0; 6]
 }
 
-/// Whether it only counts between neighbours. Everybody can make one up.
-fn link_local(a: IpAddr) -> bool {
-    match a {
-        IpAddr::V4(x) => x.is_link_local(),
-        IpAddr::V6(x) => x.is_unicast_link_local(),
-    }
-}
-
-/// Whether it is the address of nobody in particular.
-fn nobody(a: IpAddr) -> bool {
-    a.is_unspecified()
-        || a.is_multicast()
-        || a.is_loopback()
-        || matches!(a, IpAddr::V4(x) if x.is_broadcast())
-}
-
 impl Register {
     pub fn new(set: Settings, internal: Vec<IpNet>, now: Instant) -> Register {
         Register {
+            gate: guests::Guests::new(&set, &internal),
             set,
-            internal,
             watched: 0,
             ticked: now,
             wall: 0,
@@ -310,33 +286,9 @@ impl Register {
         self.forget_guests();
     }
 
-    /// Who has this address in this VLAN. This is the only place that decides
-    /// it. While nobody here can be a guest, everybody is at home.
+    /// Who has this address in this VLAN; see [`guests::Guests::who`].
     fn who(&self, a: Option<IpAddr>, vlan: Option<u16>) -> Who {
-        let set = &self.set;
-        if set.guest_networks.is_empty() {
-            return Who::Home;
-        }
-        if a.is_some_and(|a| set.is_guest(a)) {
-            return Who::Guest;
-        }
-        if let Some(v) = vlan.filter(|_| !set.guest_vlans.is_empty()) {
-            return if set.guest_vlans.contains(&v) {
-                Who::Guest
-            } else {
-                Who::Home
-            };
-        }
-        // Guests have IPv6 too. As long as no such network of theirs is known,
-        // no IPv6 address tells anything.
-        let v6 = || set.guest_networks.iter().any(|n| n.addr().is_ipv6());
-        let told =
-            |a: IpAddr| !nobody(a) && !link_local(a) && self.inside(a) && (a.is_ipv4() || v6());
-        if a.is_some_and(told) {
-            Who::Home
-        } else {
-            Who::Unsure
-        }
+        self.gate.who(a, vlan)
     }
 
     /// The gate: whether anything of what `m` shows may be written down. If
@@ -355,16 +307,11 @@ impl Register {
     }
 
     fn inside(&self, a: IpAddr) -> bool {
-        self.internal.iter().any(|n| n.contains(&a))
+        self.gate.inside(a)
     }
 
-    /// Whether a destination can be a guest's. One outside is not.
     fn maybe_guest(&self, a: IpAddr, vlan: Option<u16>) -> bool {
-        match self.who(Some(a), vlan) {
-            Who::Home => false,
-            Who::Guest => true,
-            Who::Unsure => link_local(a) || self.inside(a),
-        }
+        self.gate.maybe(a, vlan)
     }
 
     /// Forgets what was written down about guests before the settings said

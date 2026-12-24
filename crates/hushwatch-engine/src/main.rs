@@ -26,6 +26,10 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
                                     this device is known, and called NAME
   hushwatch-engine devices CONFIG delete ADDRESS
                                     forget a device and everything about it
+  hushwatch-engine series CONFIG [TEXT]
+                                    list whose behaviour is followed, or those
+                                    with TEXT in their name; for a whole name as
+                                    listed, every hour
   hushwatch-engine once [--rules FILE] FORMAT:FILE ...
                                     read files once and print detections
 
@@ -50,6 +54,8 @@ fn main() -> ExitCode {
         }),
         ["devices", c, "delete", mac] => order(c, mac, |mac| Order::Delete { mac }),
         ["devices", c, only] => devices(c, only),
+        ["series", c] => series(c, ""),
+        ["series", c, only] => series(c, only),
         ["once", ref rest @ ..] => replay(rest),
         _ => {
             print!("{HELP}");
@@ -101,6 +107,18 @@ fn devices(c: &str, only: &str) -> Result<(), String> {
     let c = Config::read(Path::new(c))?;
     let now = hushwatch_engine::index::now_micros();
     let list = tw_device::list(&c.state, &c.devices, now, only)?;
+    let _ = std::io::stdout().write_all(list.as_bytes());
+    Ok(())
+}
+
+fn series(c: &str, only: &str) -> Result<(), String> {
+    use std::io::Write;
+    let c = Config::read(Path::new(c))?;
+    if !c.series.enabled && !hushwatch_engine::series::kept(&c) {
+        return Err("the series are switched off ([series] enabled), and there are none".into());
+    }
+    let site = hushwatch_engine::series::site(&c);
+    let list = tw_signal::list(&c.state, &c.series, &site, only)?;
     let _ = std::io::stdout().write_all(list.as_bytes());
     Ok(())
 }
