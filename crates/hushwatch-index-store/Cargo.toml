@@ -20,6 +20,7 @@ crc32fast.workspace = true
 fs4.workspace = true
 unicode-segmentation.workspace = true
 rayon.workspace = true
+tw-template.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

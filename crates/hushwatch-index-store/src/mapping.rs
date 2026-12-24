@@ -7,6 +7,7 @@
 
 use crate::dates;
 use crate::error::{Error, Result};
+use crate::templates;
 use jiff::tz::TimeZone;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -25,6 +26,9 @@ pub enum Kind {
     Date,
     Ip,
     GeoPoint,
+    /// The number of a message template ([`crate::templates`]): 64 bits that
+    /// are not a quantity. Never in a mapping.
+    Template,
     /// `index: false` with nothing to search, or a type that is stored in
     /// `_source` only.
     Stored,
@@ -97,6 +101,8 @@ pub struct Parsed {
     pub all: Vec<String>,
     /// Fields added by dynamic mapping: full path and definition.
     pub added: Vec<(String, Value)>,
+    /// The template, if it has been worked out. Not set by the mapping.
+    pub template: Option<templates::Tag>,
 }
 
 fn kind_of(ty: &str) -> Option<Kind> {
@@ -276,9 +282,10 @@ impl Mapping {
         self.fields.insert(path, d);
     }
 
-    /// A field by full path.
+    /// A field by full path. The fields of [`crate::templates`] are found here
+    /// and nowhere else.
     pub fn field(&self, path: &str) -> Option<&FieldDef> {
-        self.fields.get(path)
+        templates::def(path).or_else(|| self.fields.get(path))
     }
 
     /// Whether [`Mapping::parse`] takes every object, whatever is in it. If
@@ -733,7 +740,7 @@ fn leaf(v: &Value, path: &str, mark: &str, d: &FieldDef, p: &mut Parsed) -> bool
 fn typed(v: &Value, path: &str, mark: &str, d: &FieldDef, p: &mut Parsed) -> bool {
     let stored_path = || format!("{mark}{path}");
     let val = match d.kind {
-        Kind::Stored => return true,
+        Kind::Stored | Kind::Template => return true,
         Kind::Keyword => text_of(v).map(|s| {
             // A longer value is kept in `_source` but not indexed.
             let fits = s.len() <= MAX_TERM

@@ -30,6 +30,9 @@ pub struct Config {
     pub thread_bytes: usize,
     /// Keep the words of every value for searches that name no field.
     pub all: bool,
+    /// Different message templates kept in one index of alerts; 0 switches
+    /// templates off. More than this is dropped and counted.
+    pub max_templates: usize,
     /// Days that dated indices are kept; 0 keeps them for ever.
     pub keep_days: u32,
     /// Most disk the store may use; 0 for no limit.
@@ -54,6 +57,7 @@ impl Config {
             threads: 2,
             thread_bytes: 64 << 20,
             all: true,
+            max_templates: 10_000,
             keep_days: 14,
             max_bytes: 20 << 30,
             min_free: 5 << 30,
@@ -378,6 +382,7 @@ impl Store {
             threads: cfg.threads.max(1),
             thread_bytes: cfg.thread_bytes,
             all: cfg.all,
+            templates: cfg.max_templates,
         };
         let mut quarantine = Quarantine::default();
         let mut dirs = Vec::new();
@@ -797,6 +802,7 @@ impl Store {
             threads: self.cfg.threads.max(1),
             thread_bytes: self.cfg.thread_bytes,
             all: self.cfg.all,
+            templates: self.cfg.max_templates,
         };
         let dir = self.cfg.dir.join("indices").join(&meta.uuid);
         let idx = Idx::open(&dir, meta, tuning)?;
@@ -1105,7 +1111,8 @@ impl Store {
             self.storable(&r.value, &r.source)?;
             if let Ok(i) = self.single(&r.index) {
                 let m = i.mapping();
-                let p = m.parse(&r.value)?;
+                let mut p = m.parse(&r.value)?;
+                p.template = i.tag(&r.value);
                 r.parsed = Some((m, p));
             }
             Ok(Some(r))

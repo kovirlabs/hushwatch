@@ -20,6 +20,7 @@ pub mod search;
 mod source;
 pub mod store;
 mod tally;
+pub mod templates;
 pub mod text;
 pub mod wal;
 pub mod zones;
