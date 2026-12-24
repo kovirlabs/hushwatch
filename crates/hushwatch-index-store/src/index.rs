@@ -93,8 +93,10 @@ fn schema() -> (Schema, Fields) {
     (b.build(), f)
 }
 
-/// What is kept in the index's `index.json`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// What is kept in the index's `index.json`. It cannot be cloned by accident:
+/// a Wazuh mapping has thousands of JSON nodes, and copying one for every
+/// index took most of the time of a search.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Meta {
     pub name: String,
     pub uuid: String,
@@ -185,6 +187,19 @@ pub struct Writes {
     last_refresh: Instant,
     /// `index.json` does not have the mapping as it is now.
     meta_dirty: bool,
+}
+
+impl Writes {
+    fn full_meta(&self) -> Meta {
+        Meta {
+            name: self.meta.name.clone(),
+            uuid: self.meta.uuid.clone(),
+            created_ms: self.meta.created_ms,
+            settings: self.meta.settings.clone(),
+            mapping: self.mapping.json.clone(),
+            aliases: self.meta.aliases.clone(),
+        }
+    }
 }
 
 struct Tv {
@@ -314,11 +329,15 @@ impl Idx {
         lock(&self.writes).meta.name.clone()
     }
 
+    /// A full copy, with the mapping as it is now. Slow; see `with_meta`.
     pub fn meta(&self) -> Meta {
-        let w = lock(&self.writes);
-        let mut m = w.meta.clone();
-        m.mapping = w.mapping.json.clone();
-        m
+        lock(&self.writes).full_meta()
+    }
+
+    /// Reads names, settings and aliases without a copy. Its `mapping` may
+    /// be out of date: use `mapping()`.
+    pub fn with_meta<T>(&self, f: impl FnOnce(&Meta) -> T) -> T {
+        f(&lock(&self.writes).meta)
     }
 
     pub fn mapping(&self) -> Arc<Mapping> {
@@ -335,7 +354,7 @@ impl Idx {
     /// Changes settings, mapping or aliases and makes the change durable.
     pub fn change<T>(&self, f: impl FnOnce(&mut Meta, &mut Mapping) -> Result<T>) -> Result<T> {
         let mut w = lock(&self.writes);
-        let mut meta = w.meta.clone();
+        let mut meta = w.full_meta();
         let mut mapping = (*w.mapping).clone();
         let r = f(&mut meta, &mut mapping)?;
         meta.mapping = mapping.json.clone();
@@ -655,10 +674,9 @@ impl Idx {
             w.pending_bytes = 0;
             self.queued_bytes.store(0, Ordering::Relaxed);
             let dirty = hard && std::mem::take(&mut w.meta_dirty);
-            let mut meta = w.meta.clone();
-            meta.mapping = w.mapping.json.clone();
+            let meta = dirty.then(|| w.full_meta());
             let ops = std::mem::take(&mut w.pending);
-            (ops, w.last_lsn, w.next_seq, dirty.then_some(meta))
+            (ops, w.last_lsn, w.next_seq, meta)
         };
         if !ops.is_empty() {
             self.apply(tv, ops, lsn, next_seq)?;
@@ -983,7 +1001,7 @@ mod tests {
             thread_bytes: 20_000_000,
             all: true,
         };
-        let ix = Idx::open(d.path(), meta.clone(), t).unwrap();
+        let ix = Idx::open(d.path(), meta, t).unwrap();
         let mut lsn = 0;
         let mut put = |ix: &Idx, id: &str, v: Value| {
             lsn += 1;

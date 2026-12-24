@@ -585,7 +585,7 @@ impl Store {
             // are not counted the same way everywhere.
             let slack = if name.ends_with('w') { 14 } else { 2 };
             if end > now + slack * DAY {
-                end = end.min((i.meta().created_ms.div_euclid(DAY) + 1) * DAY);
+                end = end.min((i.with_meta(|m| m.created_ms).div_euclid(DAY) + 1) * DAY);
                 ahead.insert(name.clone());
             }
             dated.push((end, name));
@@ -708,7 +708,7 @@ impl Store {
         if self
             .all()
             .iter()
-            .any(|i| i.meta().aliases.contains_key(name))
+            .any(|i| i.with_meta(|m| m.aliases.contains_key(name)))
         {
             return Err(Error::new(
                 400,
@@ -812,10 +812,10 @@ impl Store {
     /// The indices a name stands for: names, aliases, `*` patterns, a
     /// comma-separated list, and `-name` to leave some out.
     pub fn lookup(&self, expr: &str, how: Lookup) -> Result<Vec<(Arc<Idx>, Option<Value>)>> {
-        let all: Vec<(String, Arc<Idx>, Meta)> = self
+        let all: Vec<(String, Arc<Idx>, BTreeMap<String, Value>)> = self
             .all()
             .into_iter()
-            .map(|i| (i.name(), i.clone(), i.meta()))
+            .map(|i| i.with_meta(|m| (m.name.clone(), i.clone(), m.aliases.clone())))
             .filter(|(name, ..)| how.system || !name.starts_with('.'))
             .collect();
         let mut out: BTreeMap<String, (Arc<Idx>, Option<Value>)> = BTreeMap::new();
@@ -849,8 +849,8 @@ impl Store {
                 ));
             }
             let mut any = false;
-            for (name, i, m) in &all {
-                let alias = m.aliases.iter().find(|(a, _)| glob(part, a));
+            for (name, i, aliases) in &all {
+                let alias = aliases.iter().find(|(a, _)| glob(part, a));
                 if glob(part, name) {
                     out.insert(name.clone(), (i.clone(), None));
                     any = true;
@@ -884,7 +884,7 @@ impl Store {
         }
         let mut found = Vec::new();
         for i in self.all() {
-            if let Some(d) = i.meta().aliases.get(name) {
+            if let Some(d) = i.with_meta(|m| m.aliases.get(name).cloned()) {
                 if d["is_write_index"] == true {
                     return Ok(i);
                 }
