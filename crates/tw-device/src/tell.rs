@@ -274,7 +274,7 @@ impl Register {
             basis: p.basis,
             doubt,
             macs,
-            addrs: vec![at],
+            addrs: vec![from, at],
             seen: seen(p, Some(from), Some(at), c.port),
         };
         let told = learn(fact, before, gate, p.basis, day);
@@ -460,13 +460,10 @@ impl Register {
                 basis: p.basis,
                 doubt: false,
                 macs: vec![],
-                addrs: [at, other]
-                    .into_iter()
-                    .filter_map(|w| match w {
-                        Where::Address(a) => Some(a),
-                        Where::Vlan(_) => None,
-                    })
-                    .collect(),
+                addrs: match other {
+                    Where::Address(a) => vec![e.addr, a],
+                    Where::Vlan(_) => vec![e.addr],
+                },
                 seen: seen(p, Some(e.addr), None, None),
             };
             news::add(&mut n.cases, What::Conflict, p.t, COVERS, Some(item));

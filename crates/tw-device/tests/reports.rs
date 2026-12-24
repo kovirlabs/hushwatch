@@ -211,6 +211,28 @@ fn an_address_with_another_device_behind_it() {
     assert_eq!(s.index.len(), 2, "and that it is new: {:#?}", s.index);
 }
 
+/// The files of the tools are read in turn, so the first connection from an
+/// address can come before the lease for it.
+#[test]
+fn a_lease_that_is_read_late_explains_an_address() {
+    let mut s = plain();
+    s.conn((phone().0, PC.1), (router(), "203.0.113.8"), 443, 20);
+    s.pass(60);
+    s.dhcp(phone().0, PC.1, "phone");
+    s.pass(20 * HOUR);
+    quiet(&s);
+    // But not that the one before goes on using it.
+    for _ in 0..3 {
+        s.conn(dev(PC), (router(), "203.0.113.7"), 443, 20);
+        s.pass(300);
+        s.conn((phone().0, PC.1), (router(), "203.0.113.8"), 443, 20);
+        s.pass(300);
+    }
+    s.pass(DAY);
+    let d = only(&s, "device_conflict");
+    assert_eq!((d.observed, d.confidence), (1, Confidence::Medium));
+}
+
 #[test]
 fn one_identity_in_two_places() {
     let mut s = plain();
@@ -516,6 +538,8 @@ fn guests_are_in_no_report() {
             s.conn((m, ip), (router(), "203.0.113.9"), 443, 40);
             s.conn((m, ip), dev(NAS), 445, 40);
             s.conn(dev(CAMERA), (m, ip), 80, 40);
+            // Seen on this side of the router.
+            s.conn(dev(CAMERA), (m, ip), 80, 20);
             s.tls(ip, "guest-site.example");
         }
         s.pass(6 * HOUR);
@@ -540,6 +564,8 @@ fn what_is_named_later_as_guests_or_deleted_leaves_the_reports() {
     s.dhcp(g.0, g.1, "visitor");
     s.conn(dev(CAMERA), g, 80, 20);
     s.conn(dev(CAMERA), dev(NAS), 445, 20);
+    // The camera itself was in that network, too.
+    s.conn((dev(CAMERA).0, "10.40.0.77"), dev(TV), 554, 20);
     // The index is away: nothing is stored, and it waits in the files.
     s.work(true);
     let file = |s: &Sim| {
@@ -550,7 +576,7 @@ fn what_is_named_later_as_guests_or_deleted_leaves_the_reports() {
     s.set.guest_networks = vec!["10.40.0.0/16".parse().unwrap()];
     s.restart();
     s.work(true);
-    assert!(!file(&s).contains("10.40.0.9") && !file(&s).contains(&g.0.to_string()));
+    assert!(!file(&s).contains("10.40.0.") && !file(&s).contains(&g.0.to_string()));
     let nas = dev(NAS).0;
     let now = s.now();
     s.b().register().delete(nas, now).unwrap();
