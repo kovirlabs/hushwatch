@@ -6,6 +6,7 @@ use crate::{App, docs, search, security};
 use hushwatch_index_store::index::{Idx, flat_settings, nested_settings};
 use hushwatch_index_store::mapping::glob;
 use hushwatch_index_store::store::{Action, Lookup, now_ms};
+use hushwatch_index_store::templates::{Counts, MASK_VERSION};
 use hushwatch_index_store::{Error, Result, dates, query};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -342,15 +343,31 @@ fn stats(app: &App) -> Value {
     let k = &s.counters;
     let get = |c: &std::sync::atomic::AtomicU64| c.load(Ordering::Relaxed);
     let (log_bytes, syncs) = s.log_stats();
+    // Added up over the indices there are now, since the program started.
+    let mut t = Counts::default();
     let list: Vec<Value> = s
         .all()
         .iter()
-        .map(|i| json!({"index": i.name(), "docs": i.docs(), "bytes": i.disk_bytes(), "segments": i.searcher().segment_readers().len(), "queued_bytes": get(&i.queued_bytes)}))
+        .map(|i| {
+            let mut v = json!({"index": i.name(), "docs": i.docs(), "bytes": i.disk_bytes(), "segments": i.searcher().segment_readers().len(), "queued_bytes": get(&i.queued_bytes)});
+            let c = i.template_counts();
+            t.no_message += c.no_message;
+            t.over_limit += c.over_limit;
+            t.text_cut += c.text_cut;
+            if let Some(n) = c.distinct {
+                v["templates"] = json!(n);
+            }
+            v
+        })
         .collect();
     json!({
         "status": status(app), "low_disk": s.low_disk(), "bytes": s.disk_bytes(), "max_bytes": s.cfg.max_bytes, "keep_days": s.cfg.keep_days,
         "log": {"bytes": log_bytes, "syncs": syncs, "failed": s.log_failed()},
         "documents": {"indexed": get(&k.indexed), "deleted": get(&k.deleted), "refused": get(&k.refused), "dropped_by_pipeline": get(&k.dropped), "values_not_searchable": get(&k.ignored)},
+        "templates": {
+            "limit_per_index": s.cfg.max_templates, "mask_version": MASK_VERSION, "alerts_over_limit": t.over_limit,
+            "alerts_without_message": t.no_message, "texts_cut": t.text_cut,
+        },
         "set_aside": {
             "indices": s.quarantine.indices.iter().map(|(dir, why)| json!({"folder": dir, "why": why})).collect::<Vec<_>>(),
             "logged_writes": s.quarantine.records, "log_tail_bytes": s.quarantine.tail_bytes,
