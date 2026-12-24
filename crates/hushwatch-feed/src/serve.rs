@@ -1,6 +1,6 @@
 //! The sensor's side. Reads logs, writes nothing but the connection.
 
-use crate::platform::file_id;
+use crate::platform::{file_id, open_plain};
 use crate::proto::{
     Ask, AskLog, At, CHUNK, Frame, MAX_ASK, MAX_LOGS, is_log, nanos, now, read_line, write_line,
 };
@@ -52,13 +52,6 @@ fn files(root: &Path, log: &str) -> Vec<PathBuf> {
     names.into_iter().map(|n| dir.join(n)).collect()
 }
 
-/// Opens a file, if it is one. Links are not followed: this program may be
-/// allowed to read more than the logs.
-fn open(p: &Path) -> Option<File> {
-    let plain = std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    File::open(p).ok().filter(|_| plain)
-}
-
 /// What a file is known by: its first line. That holds a time and mostly an
 /// id, stays when the file is renamed, and changes when it is written anew,
 /// which the file's number does not. `None` while there is no whole line;
@@ -108,7 +101,7 @@ impl Log {
     /// The first of these files that has a line, from the front.
     fn first(files: &[PathBuf], wanted: impl Fn(&File) -> bool) -> Option<(File, String)> {
         for (i, p) in files.iter().enumerate() {
-            let Some(mut f) = open(p).filter(&wanted) else {
+            let Some(mut f) = open_plain(p).ok().filter(&wanted) else {
                 continue;
             };
             // Zeek's last name is there even when the file is not.
@@ -153,9 +146,9 @@ impl Log {
         } else if ask.since.is_none() {
             // The very first time: from the start of the newest file.
             let all = files(root, &log.name);
-            let there: Vec<_> = all.into_iter().filter(|p| p.exists()).collect();
+            let there: Vec<_> = all.iter().filter_map(|p| open_plain(p).ok()).collect();
             if let [.., before, _] = &there[..] {
-                log.since = open(before).map_or(log.since, |f| changed(&f));
+                log.since = changed(before);
             } else if !there.is_empty() {
                 log.since = 0;
             }
@@ -165,8 +158,8 @@ impl Log {
 
     fn find(files: &[PathBuf], at: &At) -> Option<File> {
         for (i, p) in files.iter().enumerate().rev() {
-            let Some(mut f) = open(p) else { continue };
-            if id(&mut f, i + 1 < files.len()).ok()?.as_ref() == Some(&at.id)
+            let Ok(mut f) = open_plain(p) else { continue };
+            if matches!(id(&mut f, i + 1 < files.len()), Ok(Some(x)) if x == at.id)
                 && f.metadata().is_ok_and(|m| m.len() >= at.offset)
             {
                 return Some(f);

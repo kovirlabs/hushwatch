@@ -647,6 +647,7 @@ name = "hushwatch-feed"
 version = "0.1.0"
 dependencies = [
  "fs4 1.1.1",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",

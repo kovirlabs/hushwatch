@@ -51,7 +51,7 @@ impl Rig {
         let logs = ["zeek/conn".to_string()];
         let mut p = Puller::new(&self.spool, &logs, u64::MAX).unwrap();
         let mut c = Command::new("timeout");
-        c.args(["-s", "KILL", "2.5", BIN, "serve"]).arg(&self.logs);
+        c.args(["-s", "KILL", "3.5", BIN, "serve"]).arg(&self.logs);
         p.connect(&mut c);
         std::fs::read_to_string(self.spool.join("zeek-conn.log")).unwrap()
     }
@@ -136,6 +136,47 @@ fn links_are_not_followed_and_nothing_else_is_served() {
         let o = c.wait_with_output().unwrap();
         assert!(!o.status.success() && o.stdout.is_empty(), "{ask}");
     }
+}
+
+#[test]
+fn a_pipe_or_folder_in_place_of_a_log_does_not_stop_the_others() {
+    let r = rig();
+    let pipe = r.zeek("conn.2026-01-01-00-00-00.log");
+    let ok = Command::new("mkfifo").arg(&pipe).status().unwrap();
+    assert!(ok.success());
+    std::fs::create_dir(r.zeek("conn.2026-01-01-01-00-00.log")).unwrap();
+    symlink("/etc/passwd", r.zeek("conn.2026-01-01-02-00-00.log")).unwrap();
+    r.put("conn.log", "1\n");
+    assert_eq!(r.pull(), "1\n");
+    // Also when one takes the place of the log itself.
+    std::fs::rename(r.zeek("conn.log"), r.zeek("conn.2026-01-01-03-00-00.log")).unwrap();
+    std::fs::rename(&pipe, r.zeek("conn.log")).unwrap();
+    assert_eq!(r.pull(), "1\n");
+    std::fs::remove_file(r.zeek("conn.log")).unwrap();
+    r.put("conn.log", "2\n");
+    assert_eq!(r.pull(), "1\n2\n");
+    assert_eq!(r.missed(), 0);
+}
+
+#[test]
+fn a_log_that_is_renamed_while_it_is_read_is_read_to_its_end() {
+    let r = rig();
+    r.put("conn.log", "1\n");
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            sleep(Duration::from_millis(700));
+            let mut f = File::options()
+                .append(true)
+                .open(r.zeek("conn.log"))
+                .unwrap();
+            let done = r.zeek("conn.2026-01-01-00-00-00.log");
+            std::fs::rename(r.zeek("conn.log"), done).unwrap();
+            f.write_all(b"2\n").unwrap();
+            sleep(Duration::from_millis(300));
+            r.put("conn.log", "3\n");
+        });
+        assert_eq!(r.pull(), "1\n2\n3\n");
+    });
 }
 
 /// Writes numbered lines as the two tools do, files changing all the time.
