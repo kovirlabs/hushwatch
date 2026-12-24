@@ -86,6 +86,16 @@ fn alert(t: i64, user: &str, mut data: Value) -> (&'static str, Event) {
     ("wazuh", e)
 }
 
+/// Where an address can stand in an alert.
+fn places(a: &Value) -> [Value; 4] {
+    [
+        json!({"srcip": a}),
+        json!({"unifi_client_ip": a}),
+        json!({"win": {"eventdata": {"ipAddress": a}}}),
+        json!({"win": {"eventdata": {"sourceIp": a}}}),
+    ]
+}
+
 /// What a guest does, by an address of its network or by its VLAN.
 fn guest(t: i64) -> Vec<(&'static str, Event)> {
     vec![
@@ -206,6 +216,101 @@ fn guests_are_not_followed_however_they_show_themselves() {
         for x in HOME {
             assert!(r.contains(x), "{name}: {x}");
         }
+    }
+}
+
+/// Not being able to read an address is no proof that there is none.
+#[test]
+fn an_address_that_cannot_be_read_may_be_a_guests() {
+    let guests = site(&["10.50.0.0/24", "2001:db8:50::/48"], &[]);
+    let named = |site: &Site, a: &Value| {
+        places(a).map(|data| {
+            let mut s = Store::new(Settings::default(), site.clone());
+            let (source, e) = alert(START, "guestname", data);
+            s.see(("a", 1), source, &e, START, Instant::now());
+            s.dump().to_string().contains("guestname")
+        })
+    };
+    for a in [
+        "fe80::7%12",
+        "2001:db8:50::7%eth0",
+        "::ffff:10.50.0.7%3",
+        "10.50.0.7:5000",
+        "[2001:db8:50::7]:5000",
+        "[2001:db8:50::7]",
+        "10.50.0.7/32",
+        "010.050.000.007",
+        "10.50.0.7, 192.0.2.1",
+        "tablet.example",
+        "none",
+        "%",
+        "::1%",
+        "- 10.50.0.7",
+    ] {
+        assert_eq!(named(&guests, &json!(a)), [false; 4], "{a}");
+        // Without guests there is nobody to leave out.
+        assert_eq!(named(&site(&[], &[]), &json!(a)), [true; 4], "{a}");
+    }
+    for a in [json!(170_000_007), json!(["10.50.0.7"]), json!({"ip": "x"})] {
+        assert_eq!(named(&guests, &a), [false; 4], "{a}");
+    }
+    // These say that there is no address, or that it is the machine itself.
+    for a in [
+        "",
+        " ",
+        "-",
+        " - ",
+        "LOCAL",
+        "local",
+        "localhost",
+        "LocalHost",
+        "::1",
+        "127.0.0.1",
+        "::1%1",
+    ] {
+        assert_eq!(named(&guests, &json!(a)), [true; 4], "{a:?}");
+    }
+    assert_eq!(named(&guests, &Value::Null), [true; 4]);
+    // One that can be read, in a network that is no guest's.
+    for a in ["10.0.0.2", " 10.0.0.2 ", "2001:db8:1::2%eth0"] {
+        assert_eq!(named(&guests, &json!(a)), [true; 4], "{a}");
+    }
+}
+
+/// However a guest's address is written and wherever it stands.
+#[test]
+fn no_way_to_write_a_guests_address_gets_an_account_in() {
+    let guests = site(&["10.50.0.0/24", "2001:db8:50::/48"], &[]);
+    let mut r = Rng::new(3);
+    let mut s = Store::new(Settings::default(), guests);
+    for n in 1..=5000 {
+        let i = r.range(1, 250);
+        let mut a = match r.range(0, 3) {
+            0 => format!("10.50.0.{i}"),
+            1 => format!("2001:db8:50::{i:x}"),
+            2 => format!("::ffff:10.50.0.{i}"),
+            _ => format!("fe80::{i:x}"),
+        };
+        for _ in 0..r.range(0, 3) {
+            a = match r.range(0, 6) {
+                0 => format!("{a}%{i}"),
+                1 => format!("[{a}]"),
+                2 => format!("{a}:{i}"),
+                3 => format!(" {a}\t"),
+                4 => format!("{a}/128"),
+                5 => a.to_uppercase(),
+                _ => format!("{a},-"),
+            };
+        }
+        // Another field may name a good one.
+        let mut data = places(&json!(a))[r.range(0, 3) as usize].clone();
+        if data.get("srcip").is_none() && r.range(0, 1) == 0 {
+            data["srcip"] = json!(*r.pick(&[&"10.0.0.2", &"-", &"LOCAL"]));
+        }
+        let (source, e) = alert(START, "guestname", data);
+        s.see(("a", n), source, &e, START, Instant::now());
+        let d = s.dump().to_string();
+        assert!(!d.contains("guestname"), "{a}");
     }
 }
 

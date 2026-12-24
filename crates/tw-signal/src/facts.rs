@@ -77,19 +77,51 @@ fn conn(e: &Event, tcp: bool) -> Option<Conn> {
     }
 }
 
+/// What programs write where there is no address, or for the machine itself.
+/// Anything else that is no address may stand for one.
+const NO_ADDRESS: [&str; 4] = ["", "-", "local", "localhost"];
+
+/// Something is written where an address belongs, but which one is not known.
+struct Unreadable;
+
+/// Reads an address out of an alert, if there is one. Decoders pass on what was
+/// in the message, so it can be anything.
+fn address(v: &Value) -> Result<Option<IpAddr>, Unreadable> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let t = v.as_str().ok_or(Unreadable)?.trim();
+    if NO_ADDRESS.iter().any(|n| t.eq_ignore_ascii_case(n)) {
+        return Ok(None);
+    }
+    // The zone says on which interface an IPv6 address is, not whose it is.
+    let a = match t.split_once('%') {
+        Some((a, zone)) if !zone.is_empty() => a.parse().map(IpAddr::V6),
+        _ => t.parse(),
+    };
+    a.map(|a| Some(a.to_canonical())).map_err(|_| Unreadable)
+}
+
 /// The addresses from which an alert says that somebody came.
-fn from(e: &Event) -> Vec<IpAddr> {
+fn from(e: &Event) -> Result<Vec<IpAddr>, Unreadable> {
     let d = &e.raw["data"];
     let w = &d["win"]["eventdata"];
-    let text = [&d["srcip"], &w["ipAddress"], &w["sourceIp"]];
-    let text = text.into_iter().filter_map(Value::as_str);
-    let read = text.filter_map(|t| t.trim().parse().ok());
+    let text = [
+        &d["srcip"],
+        &d["unifi_client_ip"],
+        &w["ipAddress"],
+        &w["sourceIp"],
+    ];
+    let mut all = vec![];
+    for v in text {
+        all.extend(address(v)?);
+    }
     let known = [
         e.flow.map(|f| f.src_ip),
         e.client.as_ref().and_then(|c| c.addr),
     ];
-    let all = read.chain(known.into_iter().flatten());
-    all.map(|a: IpAddr| a.to_canonical()).collect()
+    all.extend(known.into_iter().flatten().map(|a| a.to_canonical()));
+    Ok(all)
 }
 
 /// Everything an event adds to the series, all of it at the time of the event.
@@ -109,8 +141,11 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
         if let Some(a) = &agent {
             add(Key::Agent(a.clone()), true, &[(Feature::Events, 1)]);
         }
-        let from = from(e);
-        let guest = from.iter().any(|a| !follow.other(*a, vlan));
+        // Who cannot be placed is treated like a guest.
+        let guest = match from(e) {
+            Ok(all) => all.iter().any(|a| !follow.other(*a, vlan)),
+            Err(Unreadable) => follow.any(),
+        };
         if let Some(who) = e.account.as_deref().filter(|_| !guest).and_then(name) {
             let groups = e.raw["rule"]["groups"].as_array();
             let failed = groups.is_some_and(|g| {
