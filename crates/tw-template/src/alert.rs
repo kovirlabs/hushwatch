@@ -3,12 +3,17 @@
 //! The index stores it with every alert and the engine learns from it. Both
 //! take it from here, so that a number means the same in both.
 
-use crate::{Field, TemplateId, template};
+use crate::{Field, MAX_NAME_BYTES, MIN_NAME_BYTES, TemplateId, template};
 use serde_json::Value;
+use std::rc::Rc;
 
 /// Longest text that is kept, in bytes, without the mark for "cut".
 pub const MAX_TEXT: usize = 1024;
 const CUT: &str = "<cut>";
+
+/// Longest path of a field, in bytes. No name that means something to the
+/// masks is near it.
+const MAX_PATH: usize = 256;
 
 /// Longest agent id or location that is kept as it is, in bytes.
 const MAX_NAME: usize = 256;
@@ -67,7 +72,7 @@ pub fn read(alert: &Value) -> Option<Found> {
     let mut fields = Vec::new();
     for part in ["data", "predecoder", "agent", "manager"] {
         if let Some(v) = alert.get(part) {
-            leaves(v, part.to_string(), &mut fields);
+            leaves(v, part.into(), &mut fields);
         }
     }
     let fields: Vec<Field> = fields.iter().map(|(n, v)| Field::new(n, v)).collect();
@@ -81,16 +86,29 @@ pub fn read(alert: &Value) -> Option<Found> {
     })
 }
 
-/// Every text in `v` with its path. The depth of a document is limited.
-fn leaves<'a>(v: &'a Value, path: String, out: &mut Vec<(String, &'a str)>) {
+/// Every text in `v` that can be a name, with its path. The depth of a
+/// document is limited, and so is the length of a path: the values share it,
+/// so that a long key above many of them costs little.
+fn leaves<'a>(v: &'a Value, path: Rc<str>, out: &mut Vec<(Rc<str>, &'a str)>) {
     match v {
-        Value::String(s) => out.push((path, s)),
+        // Shorter or longer ones are never taken for names.
+        Value::String(s) if (MIN_NAME_BYTES..=MAX_NAME_BYTES).contains(&s.trim_ascii().len()) => {
+            out.push((path, s));
+        }
         Value::Array(a) => a.iter().for_each(|v| leaves(v, path.clone(), out)),
-        Value::Object(o) => o
-            .iter()
-            .for_each(|(k, v)| leaves(v, format!("{path}.{k}"), out)),
+        Value::Object(o) => o.iter().for_each(|(k, v)| leaves(v, below(&path, k), out)),
         _ => {}
     }
+}
+
+/// The path of `key` below `path`. The masks look at the whole and at the
+/// last part, and a long whole means nothing to them.
+fn below(path: &str, key: &str) -> Rc<str> {
+    if path.len() + 1 + key.len() <= MAX_PATH {
+        return format!("{path}.{key}").into();
+    }
+    let last = key.rsplit('.').next().unwrap_or(key);
+    if last.len() <= MAX_PATH { last } else { "" }.into()
 }
 
 /// Cuts between two characters and never inside a mask or a doubled `<`, so
@@ -120,6 +138,43 @@ fn shorten(mut t: String) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn long_keys_are_not_copied_for_every_value() {
+        let long = "k".repeat(30_000);
+        let many = vec!["name-1"; 5_000];
+        let object: serde_json::Map<_, _> = (0..5_000)
+            .map(|i| (format!("k{i}"), json!("name-1")))
+            .collect();
+        for v in [
+            json!({&long: many}),
+            json!({&long: object}),
+            json!({"a": {long: many}}),
+        ] {
+            let mut out = Vec::new();
+            leaves(&v, "data".into(), &mut out);
+            assert_eq!(out.len(), 5_000);
+            let bytes: usize = out.iter().map(|(n, _)| n.len()).sum();
+            assert!(bytes <= 5_000 * MAX_PATH, "{bytes}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_found_below_a_long_path() {
+        let of = |path: &[&str], name: &str| {
+            let v = path.iter().rev().fold(json!(name), |v, k| json!({*k: v}));
+            read(&json!({"full_log": format!("hello {name} there"), "data": v}))
+        };
+        let long = "x".repeat(MAX_PATH);
+        let short = of(&["srcuser"], "zebra-lamp");
+        for path in [&[&long[..], "srcuser"][..], &["a", &long, "b", "srcuser"]] {
+            assert_eq!(of(path, "zebra-lamp"), short);
+            assert_eq!(of(path, "other-thing"), short);
+        }
+        assert_eq!(of(&[&format!("{long}.srcuser")], "zebra-lamp"), short);
+        assert_ne!(of(&["x"], "zebra-lamp"), short);
+    }
 
     #[test]
     fn a_cut_leaves_no_half_mask() {
