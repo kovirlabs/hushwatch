@@ -3,6 +3,7 @@
 use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
+use crate::page;
 use crate::tail::{MAX_LINE, Place, Tail, free};
 use crate::watch::{Captures, Heard, News, State, Watch};
 use serde_json::{Value, json};
@@ -471,6 +472,16 @@ impl Engine {
                     // program lets it start again from the recorded place.
                     eprintln!("hushwatch-engine: a stage failed");
                     std::process::exit(1);
+                }
+            }));
+        }
+        if shared.devices.is_some() {
+            let s = shared.clone();
+            // Of its own, so that the page works while detections wait.
+            let client = Client::new(&cfg.index)?;
+            threads.push(std::thread::spawn(move || {
+                if let Some(d) = &s.devices {
+                    page::run(d, &client, || lock(&s.sources).clone(), &s.stop);
                 }
             }));
         }

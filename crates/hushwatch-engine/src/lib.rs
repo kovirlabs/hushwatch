@@ -18,6 +18,7 @@ pub mod config;
 pub mod days;
 pub mod index;
 pub mod keep;
+pub mod page;
 pub mod platform;
 pub mod run;
 pub mod tail;
