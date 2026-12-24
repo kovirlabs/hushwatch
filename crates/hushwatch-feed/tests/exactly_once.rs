@@ -248,9 +248,18 @@ fn every_line_once_though_both_ends_are_killed() {
     let logs = r.logs.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let told = stop.clone();
-    // It has seen both logs before the first files change.
+    // From when it has noted both logs, nothing may be missing. Before that it
+    // begins with the newest file.
     let mut p = start();
-    sleep(Duration::from_millis(1500));
+    let noted = || {
+        let t = std::fs::read_to_string(r.spool.join("feed.json")).unwrap_or_default();
+        t.contains("zeek/conn") && t.contains("suricata/eve")
+    };
+    let end = Instant::now() + Duration::from_secs(60);
+    while !noted() {
+        assert!(Instant::now() < end, "the feed notes nothing");
+        sleep(Duration::from_millis(20));
+    }
     let writer = std::thread::spawn(move || write_logs(&logs, &told));
     for kills in 0..12 {
         sleep(Duration::from_millis(300 + (kills * 377) % 1300));
