@@ -14,9 +14,9 @@ use jiff::tz::TimeZone;
 use rayon::prelude::*;
 use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
-use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, Mutex};
+use tantivy::columnar::Cardinality;
 use tantivy::{Searcher, TantivyDocument};
 
 /// An index as it was when the search began.
@@ -494,21 +494,14 @@ impl<'a> Scope<'a> {
                 .fold(None, |m: Option<f32>, x| Some(m.map_or(x, |m| m.max(x))))
                 .map_or(Value::Null, |m| json!(m))
         });
-        let parts: Vec<Vec<Hit>> = docs
-            .par_iter()
-            .enumerate()
-            .map(|(i, d)| {
-                self.top_of(
-                    i,
-                    d,
-                    scores.as_ref().map(|s| &s[i][..]),
-                    order,
-                    &defs,
-                    after.as_deref(),
-                    want,
-                )
-            })
-            .collect::<Result<_>>()?;
+        let parts = self.best_of(
+            docs,
+            scores.as_deref(),
+            order,
+            &defs,
+            after.as_deref(),
+            want,
+        )?;
         let mut hits: Vec<Hit> = parts.into_iter().flatten().collect();
         hits.sort_by(|a, b| {
             compare(order, &a.sort, &b.sort).then((a.seg, a.doc).cmp(&(b.seg, b.doc)))
@@ -563,141 +556,65 @@ impl<'a> Scope<'a> {
             .collect()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn top_of(
+    /// The first `want` documents of each segment, less those that are
+    /// certain not to be among the first `want` of all.
+    fn best_of(
         &self,
-        i: usize,
-        docs: &[u32],
-        scores: Option<&[f32]>,
+        docs: &Docs,
+        scores: Option<&[Vec<f32>]>,
         order: &[SortBy],
         defs: &[Option<FieldDef>],
         after: Option<&[Sv]>,
         want: usize,
-    ) -> Result<Vec<Hit>> {
-        if docs.is_empty() || want == 0 {
+    ) -> Result<Vec<Vec<Hit>>> {
+        if want == 0 {
             return Ok(vec![]);
         }
-        let cols = order
-            .iter()
-            .zip(defs)
-            .map(|(s, d)| match (&s.key, d) {
-                (SortKey::Field(f), Some(d)) => self.col(i, f, d),
-                _ => Ok(Col::None),
-            })
-            .collect::<Result<Vec<_>>>()?;
-        // Within a segment every value has a rank as a number: strings by
-        // their place in the dictionary. Smaller is always earlier.
-        let rank = |s: &SortBy, v: Option<u64>| match v {
-            None => (if s.missing_first { 0u8 } else { 2 }, 0),
-            Some(v) => (1, if s.desc { !v } else { v }),
-        };
-        let float = |f: f64| {
-            let b = f.to_bits();
-            if b >> 63 == 1 { !b } else { b | 1 << 63 }
-        };
-        let int = |v: i64| (v as u64) ^ (1 << 63);
-        let mut bound = Vec::new();
-        if let Some(a) = after {
-            for ((v, s), c) in a.iter().zip(order).zip(&cols) {
-                let v = match v {
-                    Sv::Missing => None,
-                    Sv::Int(v) => Some(int(*v)),
-                    Sv::Float(v) => Some(float(*v)),
-                    Sv::Str(t) => Some(match c {
-                        Col::Str(c) => {
-                            let d = c.dictionary();
-                            match d.term_ord(t.as_bytes())? {
-                                Some(o) => o * 2 + 1,
-                                // Between its neighbours.
-                                None => {
-                                    let mut n = 0;
-                                    let mut st = d.stream()?;
-                                    while st.advance() && st.key() < t.as_bytes() {
-                                        n += 1;
-                                    }
-                                    n * 2
-                                }
-                            }
-                        }
-                        _ => 0,
-                    }),
-                };
-                bound.push(rank(s, v));
-            }
-        }
-        type Ranked = (Vec<(u8, u64)>, u32, usize);
-        let mut heap: BinaryHeap<Ranked> = BinaryHeap::with_capacity(want.min(docs.len()) + 1);
-        for (n, &doc) in docs.iter().enumerate() {
-            let mut key = Vec::with_capacity(order.len());
-            for ((s, c), d) in order.iter().zip(&cols).zip(defs) {
-                let mut best: Option<u64> = None;
-                let max = s.max.unwrap_or(s.desc);
-                let mut take =
-                    |v: u64| best = Some(best.map_or(v, |b| if max { b.max(v) } else { b.min(v) }));
-                match (&s.key, c) {
-                    (SortKey::Score, _) => take(float(f64::from(scores.map_or(0.0, |s| s[n])))),
-                    (SortKey::Doc, _) => take(int(((i as i64) << 32) | i64::from(doc))),
-                    (_, Col::Str(c)) => c.term_ords(doc).for_each(|o| take(o * 2 + 1)),
-                    (_, c) if d.as_ref().is_some_and(|d| d.kind == Kind::Float) => {
-                        c.numbers(doc, |v| take(float(v)))
-                    }
-                    (_, c) => c.ints(doc, |v| take(int(v))),
-                }
-                key.push(rank(s, best));
-            }
-            if after.is_some() && key <= bound {
-                continue;
-            }
-            if heap.len() == want && heap.peek().is_some_and(|w| (&key, doc) >= (&w.0, w.1)) {
-                continue;
-            }
-            heap.push((key, doc, n));
-            if heap.len() > want {
-                heap.pop();
-            }
-        }
-        heap.into_sorted_vec()
-            .into_iter()
-            .map(|(key, doc, n)| {
-                let sort = key
+        let mut parts: Vec<Part> = docs
+            .par_iter()
+            .enumerate()
+            .filter(|(_, d)| !d.is_empty())
+            .map(|(i, d)| {
+                let cols = order
                     .iter()
-                    .zip(order)
-                    .zip(&cols)
                     .zip(defs)
-                    .map(|((((k, v), s), c), d)| {
-                        if *k != 1 {
-                            return Ok(Sv::Missing);
-                        }
-                        let v = if s.desc { !*v } else { *v };
-                        Ok(match (&s.key, c) {
-                            (SortKey::Score, _) => {
-                                Sv::Float(f64::from(scores.map_or(0.0, |s| s[n])))
-                            }
-                            (SortKey::Doc, _) => Sv::Int((v ^ (1 << 63)) as i64),
-                            (_, Col::Str(c)) => {
-                                let mut t = String::new();
-                                c.ord_to_str(v / 2, &mut t)?;
-                                Sv::Str(t)
-                            }
-                            _ if d.as_ref().is_some_and(|d| d.kind == Kind::Float) => {
-                                Sv::Float(f64::from_bits(if v >> 63 == 1 {
-                                    v & !(1 << 63)
-                                } else {
-                                    !v
-                                }))
-                            }
-                            _ => Sv::Int((v ^ (1 << 63)) as i64),
-                        })
+                    .map(|(s, d)| match (&s.key, d) {
+                        (SortKey::Field(f), Some(d)) => self.col(i, f, d),
+                        _ => Ok(Col::None),
                     })
-                    .collect::<Result<_>>()?;
-                Ok(Hit {
+                    .collect::<Result<Vec<_>>>()?;
+                let mut p = Part {
                     seg: i,
-                    doc,
-                    score: scores.map(|s| s[n]),
-                    sort,
-                    shown: vec![],
-                })
+                    docs: d,
+                    scores: scores.map(|s| &s[i][..]),
+                    order,
+                    defs,
+                    cols,
+                    best: (0, 0),
+                };
+                p.best = p.best_possible();
+                Ok(p)
             })
+            .collect::<Result<_>>()?;
+        // The most promising segment goes first, so that the others know from
+        // the start what they have to beat.
+        parts.sort_by_key(|p| (p.best, p.seg));
+        let limit = Limit::new(whole_numbers(&order[0], defs[0].as_ref()));
+        let alone = usize::from(parts.first().is_some_and(|p| p.docs.len() >= want));
+        let (first, rest) = parts.split_at(alone);
+        let mut found = Vec::with_capacity(parts.len());
+        for p in first {
+            found.push(p.pick(after, want, &limit)?);
+        }
+        found.extend(
+            rest.par_iter()
+                .map(|p| p.pick(after, want, &limit))
+                .collect::<Result<Vec<_>>>()?,
+        );
+        parts
+            .par_iter()
+            .zip(found)
+            .map(|(p, l)| p.hits(l, &limit))
             .collect()
     }
 
@@ -796,6 +713,309 @@ impl<'a> Scope<'a> {
             out.insert("sort".into(), Value::Array(h.shown.clone()));
         }
         Ok(Value::Object(out))
+    }
+}
+
+/// A sort value as a number within one segment: strings by their place in the
+/// dictionary. Smaller is always earlier. The first part puts documents with
+/// no value at one end.
+type Rank = (u8, u64);
+
+fn rank(s: &SortBy, v: Option<u64>) -> Rank {
+    match v {
+        None => (if s.missing_first { 0 } else { 2 }, 0),
+        Some(v) => (1, if s.desc { !v } else { v }),
+    }
+}
+
+fn rank_float(f: f64) -> u64 {
+    let b = f.to_bits();
+    if b >> 63 == 1 { !b } else { b | 1 << 63 }
+}
+
+fn rank_int(v: i64) -> u64 {
+    (v as u64) ^ (1 << 63)
+}
+
+/// Whether ranks of this key mean the same in every segment and compare
+/// exactly as the values do. Not so for strings, nor for 0.0 and -0.0.
+fn whole_numbers(s: &SortBy, d: Option<&FieldDef>) -> bool {
+    match s.key {
+        SortKey::Score => false,
+        SortKey::Doc => true,
+        SortKey::Field(_) => {
+            d.is_none_or(|d| matches!(d.kind, Kind::Int | Kind::Date | Kind::Bool))
+        }
+    }
+}
+
+/// The first sort value a document must not exceed to be among the results,
+/// known to all segments: as many as are wanted have been found up to it.
+struct Limit {
+    shared: bool,
+    at: Mutex<Rank>,
+}
+
+impl Limit {
+    fn new(shared: bool) -> Limit {
+        Limit {
+            shared,
+            at: Mutex::new((u8::MAX, u64::MAX)),
+        }
+    }
+
+    fn get(&self) -> Rank {
+        *self.at.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lower(&self, r: Rank) {
+        if self.shared {
+            let mut at = self.at.lock().unwrap_or_else(|e| e.into_inner());
+            *at = r.min(*at);
+        }
+    }
+}
+
+/// A document that may be among the results: the first sort value, the others,
+/// its number, and its position in the list of matches.
+type Found<R> = (Rank, R, u32, usize);
+
+/// The smallest `want` of what is offered, by sort values, then document.
+struct Best<'a, R> {
+    list: Vec<Found<R>>,
+    want: usize,
+    /// The last one that counts, once there are enough.
+    worst: Option<Found<R>>,
+    limit: &'a Limit,
+}
+
+impl<R: Ord + Clone> Best<'_, R> {
+    fn offer(&mut self, f: Found<R>) {
+        if self.worst.as_ref().is_some_and(|w| f >= *w) {
+            return;
+        }
+        self.list.push(f);
+        // Cut only now and then: the cost for each document stays constant.
+        if self.list.len() >= self.want.saturating_mul(2) {
+            self.cut();
+        }
+    }
+
+    fn cut(&mut self) {
+        if self.list.len() < self.want {
+            return;
+        }
+        self.list.select_nth_unstable(self.want - 1);
+        self.list.truncate(self.want);
+        self.worst = self.list.last().cloned();
+        if let Some(w) = &self.worst {
+            self.limit.lower(w.0);
+        }
+    }
+}
+
+/// How many documents are looked at before the limit is read again.
+const STRIDE: usize = 512;
+
+/// One segment's part in finding the first documents.
+struct Part<'a> {
+    seg: usize,
+    docs: &'a [u32],
+    scores: Option<&'a [f32]>,
+    order: &'a [SortBy],
+    defs: &'a [Option<FieldDef>],
+    cols: Vec<Col>,
+    /// No document here has a first sort value before this.
+    best: Rank,
+}
+
+impl Part<'_> {
+    fn best_possible(&self) -> Rank {
+        let s = &self.order[0];
+        if !matches!(s.key, SortKey::Field(_)) || !whole_numbers(s, self.defs[0].as_ref()) {
+            return (0, 0);
+        }
+        match &self.cols[0] {
+            Col::None => rank(s, None),
+            Col::Int(c) if c.values.num_vals() > 0 => {
+                let v = if s.desc { c.max_value() } else { c.min_value() };
+                let r = rank(s, Some(rank_int(v)));
+                if c.get_cardinality() == Cardinality::Full {
+                    r
+                } else {
+                    r.min(rank(s, None))
+                }
+            }
+            _ => (0, 0),
+        }
+    }
+
+    /// Sort value `k` of document `doc`, which is match number `n`.
+    fn value(&self, k: usize, n: usize, doc: u32) -> Rank {
+        let s = &self.order[k];
+        let mut best: Option<u64> = None;
+        let max = s.max.unwrap_or(s.desc);
+        let mut take =
+            |v: u64| best = Some(best.map_or(v, |b| if max { b.max(v) } else { b.min(v) }));
+        match (&s.key, &self.cols[k]) {
+            (SortKey::Score, _) => {
+                take(rank_float(f64::from(self.scores.map_or(0.0, |s| s[n]))));
+            }
+            (SortKey::Doc, _) => take(rank_int(((self.seg as i64) << 32) | i64::from(doc))),
+            (_, Col::Str(c)) => c.term_ords(doc).for_each(|o| take(o * 2 + 1)),
+            (_, c) if self.is_float(k) => c.numbers(doc, |v| take(rank_float(v))),
+            (_, c) => c.ints(doc, |v| take(rank_int(v))),
+        }
+        rank(s, best)
+    }
+
+    fn is_float(&self, k: usize) -> bool {
+        self.defs[k].as_ref().is_some_and(|d| d.kind == Kind::Float)
+    }
+
+    /// `search_after` as ranks of this segment.
+    fn after(&self, a: &[Sv]) -> Result<Vec<Rank>> {
+        a.iter()
+            .zip(self.order)
+            .zip(&self.cols)
+            .map(|((v, s), c)| {
+                let v = match v {
+                    Sv::Missing => None,
+                    Sv::Int(v) => Some(rank_int(*v)),
+                    Sv::Float(v) => Some(rank_float(*v)),
+                    Sv::Str(t) => Some(match c {
+                        Col::Str(c) => {
+                            let d = c.dictionary();
+                            match d.term_ord(t.as_bytes())? {
+                                Some(o) => o * 2 + 1,
+                                // Between its neighbours.
+                                None => {
+                                    let mut n = 0;
+                                    let mut st = d.stream()?;
+                                    while st.advance() && st.key() < t.as_bytes() {
+                                        n += 1;
+                                    }
+                                    n * 2
+                                }
+                            }
+                        }
+                        _ => 0,
+                    }),
+                };
+                Ok(rank(s, v))
+            })
+            .collect()
+    }
+
+    fn pick(
+        &self,
+        after: Option<&[Sv]>,
+        want: usize,
+        limit: &Limit,
+    ) -> Result<Vec<Found<Vec<Rank>>>> {
+        if self.best > limit.get() {
+            return Ok(vec![]);
+        }
+        let after = after.map(|a| self.after(a)).transpose()?;
+        Ok(if self.order.len() == 1 {
+            // The usual case needs no list for each document.
+            let after = after.map(|a| (a[0], ()));
+            self.walk(|_, _| (), after, want, limit)
+                .into_iter()
+                .map(|(r, (), d, n)| (r, vec![], d, n))
+                .collect()
+        } else {
+            let after = after.map(|a| (a[0], a[1..].to_vec()));
+            let rest = |n, d| (1..self.order.len()).map(|k| self.value(k, n, d)).collect();
+            self.walk(rest, after, want, limit)
+        })
+    }
+
+    /// Goes through the matches, from the end that looks better: alerts are
+    /// stored in the order of time, and mostly the newest are wanted.
+    fn walk<R: Ord + Clone>(
+        &self,
+        rest: impl Fn(usize, u32) -> R,
+        after: Option<(Rank, R)>,
+        want: usize,
+        limit: &Limit,
+    ) -> Vec<Found<R>> {
+        let mut best = Best {
+            list: Vec::with_capacity(want.saturating_mul(2).min(self.docs.len())),
+            want,
+            worst: None,
+            limit,
+        };
+        let last = self.docs.len() - 1;
+        let back = self.value(0, last, self.docs[last]) < self.value(0, 0, self.docs[0]);
+        let mut most = limit.get();
+        for i in 0..=last {
+            if i % STRIDE == 0 {
+                most = limit.get();
+            }
+            let n = if back { last - i } else { i };
+            let doc = self.docs[n];
+            let r = self.value(0, n, doc);
+            if r > most || best.worst.as_ref().is_some_and(|w| r > w.0) {
+                continue;
+            }
+            let more = rest(n, doc);
+            if let Some((a, b)) = &after
+                && (r, &more) <= (*a, b)
+            {
+                continue;
+            }
+            best.offer((r, more, doc, n));
+        }
+        best.cut();
+        best.list
+    }
+
+    /// What was found, with values that can be compared across segments.
+    fn hits(&self, mut found: Vec<Found<Vec<Rank>>>, limit: &Limit) -> Result<Vec<Hit>> {
+        let most = limit.get();
+        found.retain(|f| f.0 <= most);
+        found
+            .into_iter()
+            .map(|(first, rest, doc, n)| {
+                let sort = std::iter::once(first)
+                    .chain(rest)
+                    .enumerate()
+                    .map(|(k, r)| self.shown(k, r, n))
+                    .collect::<Result<_>>()?;
+                Ok(Hit {
+                    seg: self.seg,
+                    doc,
+                    score: self.scores.map(|s| s[n]),
+                    sort,
+                    shown: vec![],
+                })
+            })
+            .collect()
+    }
+
+    fn shown(&self, k: usize, (class, v): Rank, n: usize) -> Result<Sv> {
+        if class != 1 {
+            return Ok(Sv::Missing);
+        }
+        let s = &self.order[k];
+        let v = if s.desc { !v } else { v };
+        let int = (v ^ (1 << 63)) as i64;
+        Ok(match (&s.key, &self.cols[k]) {
+            (SortKey::Score, _) => Sv::Float(f64::from(self.scores.map_or(0.0, |s| s[n]))),
+            (SortKey::Doc, _) => Sv::Int(int),
+            (_, Col::Str(c)) => {
+                let mut t = String::new();
+                c.ord_to_str(v / 2, &mut t)?;
+                Sv::Str(t)
+            }
+            _ if self.is_float(k) => Sv::Float(f64::from_bits(if v >> 63 == 1 {
+                v & !(1 << 63)
+            } else {
+                !v
+            })),
+            _ => Sv::Int(int),
+        })
     }
 }
 
