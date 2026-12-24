@@ -43,6 +43,8 @@ pub struct Config {
     pub hard_bytes: u64,
     /// Largest document, in bytes, after its pipeline or update.
     pub max_doc: usize,
+    /// How long to wait for another server to let go of the data folder.
+    pub lock_wait: Duration,
 }
 
 impl Config {
@@ -59,6 +61,7 @@ impl Config {
             hard_every: Duration::from_secs(60),
             hard_bytes: 512 << 20,
             max_doc: 100 << 20,
+            lock_wait: Duration::from_secs(30),
         }
     }
 }
@@ -176,6 +179,39 @@ pub struct Store {
     next_id: AtomicU64,
     id_salt: u64,
     threads: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// The locked file that keeps other servers out, until the store closes.
+    lock: Mutex<Option<fs::File>>,
+}
+
+/// Locks the data folder: two servers would both write its log. The system
+/// frees the lock when a process ends, however it ends.
+fn lock_folder(dir: &Path, wait: Duration) -> Result<fs::File> {
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("lock"))?;
+    let start = std::time::Instant::now();
+    let mut told = false;
+    loop {
+        match fs4::FileExt::try_lock(&file) {
+            Ok(()) => return Ok(file),
+            Err(fs4::TryLockError::Error(e)) => return Err(e.into()),
+            Err(fs4::TryLockError::WouldBlock) if start.elapsed() >= wait => {
+                return Err(Error::internal(format!(
+                    "the data folder {} is in use by another server",
+                    dir.display()
+                )));
+            }
+            Err(fs4::TryLockError::WouldBlock) => {
+                if !told {
+                    log("the data folder is in use by another server; waiting for it to stop");
+                    told = true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
 }
 
 /// Logged writes that could not be applied, one JSON object a line.
@@ -323,6 +359,7 @@ struct Ready {
 impl Store {
     pub fn open(cfg: Config) -> Result<Arc<Store>> {
         fs::create_dir_all(cfg.dir.join("indices"))?;
+        let lock = lock_folder(&cfg.dir, cfg.lock_wait)?;
         let path = cfg.dir.join("catalog.json");
         let mut catalog: Catalog = match fs::read(&path) {
             Ok(b) => serde_json::from_slice(&b)
@@ -444,6 +481,7 @@ impl Store {
             next_id: AtomicU64::new(0),
             id_salt: random(),
             threads: Mutex::new(vec![]),
+            lock: Mutex::new(Some(lock)),
         });
         store.check_disk();
         for (name, f) in [
@@ -471,6 +509,8 @@ impl Store {
         }
         self.harden()?;
         self.wal.stop();
+        // Last: the next server may start from here on.
+        drop(self.lock.lock().unwrap_or_else(|e| e.into_inner()).take());
         Ok(())
     }
 
