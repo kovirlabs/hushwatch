@@ -1427,13 +1427,16 @@ fn run<T>(
         None => docs,
     };
     let total: u64 = docs.iter().map(|d| d.len() as u64).sum();
-    let top = scope.top(
-        &docs,
-        Some(&q),
-        &sort,
-        after,
-        if size == 0 { 0 } else { from + size },
-    )?;
+    let top = if size == 0 && sort.is_empty() {
+        // Nothing would be shown of the scores.
+        Top {
+            hits: vec![],
+            max_score: Value::Null,
+        }
+    } else {
+        let want = if size == 0 { 0 } else { from + size };
+        scope.top(&docs, Some(&q), &sort, after, want)?
+    };
     let wanted = top.hits.get(from..).unwrap_or(&[]);
     let (hits, more) = get(&scope, wanted, &fetch, !sort.is_empty())?;
     let cap = match o.get("track_total_hits") {
