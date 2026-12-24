@@ -1,9 +1,9 @@
 //! Zeek JSON logs (`LogAscii::use_json=T`, flat `id.orig_h` keys).
 
 use crate::Reject;
-use crate::util::{addr, flat, flow, id_string, port, proto_by_name, s, uint};
+use crate::util::{addr, flat, flow, id_string, mac, opt_addr, port, proto_by_name, s, uint, vlan};
 use serde_json::Value;
-use tw_event::{Event, FingerprintKind, ServerHello, Source, parse_zeek_ts, proto};
+use tw_event::{Dhcp, Event, FingerprintKind, Link, ServerHello, Source, parse_zeek_ts, proto};
 
 /// Fields every connection-scoped Zeek log has: `ts`, `uid`, `id.*`.
 fn base(kind: &str, v: Value, p: u8) -> Result<Event, Reject> {
@@ -56,7 +56,19 @@ pub fn conn(v: Value) -> Result<Event, Reject> {
         s(flat(&v, "service")).unwrap_or("-"),
         s(flat(&v, "conn_state")).unwrap_or("-"),
     );
+    // From the policy scripts `mac-logging` and `vlan-logging`.
+    let link = Link {
+        src_mac: mac(flat(&v, "orig_l2_addr")),
+        dst_mac: mac(flat(&v, "resp_l2_addr")),
+        vlan: vlan(flat(&v, "vlan")),
+        inner_vlan: vlan(flat(&v, "inner_vlan")),
+    };
+    let secs = flat(&v, "duration").and_then(Value::as_f64);
     let mut e = base("conn", v, p)?;
+    e.link = link.known();
+    // A number this large or odd ends at the limit of its type.
+    let last = |ts: i64| ts.saturating_add((secs.unwrap_or(0.0).max(0.0) * 1e6) as i64);
+    e.end_micros = e.ts_micros.map(last);
     e.reported_community_id = cid;
     e.summary = Some(summary);
     Ok(e)
@@ -197,10 +209,114 @@ pub fn x509(v: Value) -> Result<Event, Reject> {
     Ok(e)
 }
 
+/// `dhcp.log`: one exchange, put together by Zeek from several connections
+/// (`uids`), many of them to the broadcast address. So it has no flow.
+pub fn dhcp(v: Value) -> Result<Event, Reject> {
+    let ts = parse_zeek_ts(flat(&v, "ts").ok_or(Reject::MissingField("ts"))?)
+        .ok_or(Reject::BadValue("ts"))?;
+    let text = |k| s(flat(&v, k)).map(str::to_string);
+    let d = Dhcp {
+        client_mac: mac(flat(&v, "mac")),
+        assigned: opt_addr(flat(&v, "assigned_addr"), "assigned_addr")?,
+        requested: opt_addr(flat(&v, "requested_addr"), "requested_addr")?,
+        client: opt_addr(flat(&v, "client_addr"), "client_addr")?,
+        server: opt_addr(flat(&v, "server_addr"), "server_addr")?,
+        host_name: text("host_name"),
+        client_fqdn: text("client_fqdn"),
+        lease_secs: flat(&v, "lease_time")
+            .and_then(Value::as_f64)
+            .map(|n| n as u64),
+        messages: flat(&v, "msg_types")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+    };
+    let uid = flat(&v, "uids")
+        .and_then(Value::as_array)
+        .and_then(|a| s(a.first()))
+        .map(str::to_string);
+    let shown = |x: Option<String>| x.unwrap_or_else(|| "?".into());
+    let summary = format!(
+        "dhcp {} {} {}",
+        d.messages.join(","),
+        shown(d.client_mac.map(|m| m.to_string())),
+        shown(d.assigned.or(d.client).map(|a| a.to_string()))
+    );
+    let mut e = Event::new(Source::Zeek, "dhcp", v);
+    e.ts_micros = Some(ts);
+    e.source_id = uid;
+    e.dhcp = Some(d);
+    e.summary = Some(summary);
+    Ok(e)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{Format, read_line};
     use tw_event::FingerprintKind;
+
+    #[test]
+    fn conn_has_link_and_end() {
+        let line = |more: &str| {
+            format!(
+                r#"{{"ts":10.5,"uid":"C1","id.orig_h":"192.0.2.10","id.orig_p":50000,"id.resp_h":"198.51.100.1","id.resp_p":443,"proto":"tcp"{more}}}"#
+            )
+        };
+        let more = r#","duration":2.25,"vlan":20,"inner_vlan":4095,"orig_l2_addr":"02:00:00:00:00:0A","resp_l2_addr":"not one""#;
+        let e = read_line(Format::ZeekConn, &line(more)).unwrap();
+        let l = e.link.unwrap();
+        assert_eq!(l.src_mac.unwrap().to_string(), "02:00:00:00:00:0a");
+        assert_eq!((l.dst_mac, l.vlan, l.inner_vlan), (None, Some(20), None));
+        assert_eq!(
+            (e.ts_micros, e.end_micros),
+            (Some(10_500_000), Some(12_750_000))
+        );
+        let e = read_line(Format::ZeekConn, &line("")).unwrap();
+        assert_eq!((e.link, e.end_micros), (None, e.ts_micros));
+        let e = read_line(Format::ZeekConn, &line(r#","duration":1e300"#)).unwrap();
+        assert_eq!(e.end_micros, Some(i64::MAX));
+    }
+
+    #[test]
+    fn dhcp_exchanges() {
+        let line = r#"{"ts":5.0,"uids":["C1","C2"],"client_addr":"192.0.2.40","server_addr":"192.0.2.1","mac":"02:00:00:00:00:40","host_name":"lamp","assigned_addr":"192.0.2.40","lease_time":3600.0,"msg_types":["REQUEST","ACK"],"duration":0.01}"#;
+        let e = read_line(Format::ZeekDhcp, line).unwrap();
+        assert_eq!(
+            e.summary.as_deref(),
+            Some("dhcp REQUEST,ACK 02:00:00:00:00:40 192.0.2.40")
+        );
+        assert_eq!(
+            (e.kind.as_str(), e.source_id.as_deref()),
+            ("dhcp", Some("C1"))
+        );
+        let d = e.dhcp.unwrap();
+        assert_eq!(
+            (d.lease_secs, d.host_name.as_deref()),
+            (Some(3600), Some("lamp"))
+        );
+        // A lone request, and what cannot be used.
+        assert!(
+            read_line(
+                Format::ZeekDhcp,
+                r#"{"ts":5.0,"uids":[],"msg_types":["DISCOVER"]}"#
+            )
+            .is_ok()
+        );
+        for (line, why) in [
+            (r#"{"uids":[]}"#, "missing:ts"),
+            (
+                r#"{"ts":1.0,"assigned_addr":"x"}"#,
+                "bad_value:assigned_addr",
+            ),
+        ] {
+            assert_eq!(read_line(Format::ZeekDhcp, line).unwrap_err().reason(), why);
+        }
+    }
 
     #[test]
     fn conn_icmp_uses_type_and_code() {

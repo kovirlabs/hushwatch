@@ -3,7 +3,7 @@
 use crate::Reject;
 use serde_json::Value;
 use std::net::IpAddr;
-use tw_event::{Flow, Icmp, proto};
+use tw_event::{Flow, Icmp, Mac, proto};
 
 /// A value by a dotted path through nested objects (`a.b.c`). A key that
 /// itself contains dots (Zeek's flat `id.orig_h`) is looked up with
@@ -77,6 +77,18 @@ pub fn opt_addr(v: Option<&Value>, field: &'static str) -> Result<Option<IpAddr>
     }
 }
 
+/// A hardware address, or `None` for anything else. It adds to an event and
+/// is no reason to refuse one; what was written stays in the original record.
+pub fn mac(v: Option<&Value>) -> Option<Mac> {
+    s(v)?.parse().ok()
+}
+
+/// A VLAN number. 0 marks a priority and no VLAN; 4095 is reserved.
+pub fn vlan(v: Option<&Value>) -> Option<u16> {
+    let n = u16::try_from(uint(v)?).ok()?;
+    (1..4095).contains(&n).then_some(n)
+}
+
 /// A flow from a protocol number and two ports. For ICMP and ICMPv6 the
 /// "ports" are the type and code, as Zeek, Suricata's flow keys and IPFIX
 /// readers give them.
@@ -90,6 +102,12 @@ pub fn flow(
     if src.is_ipv4() != dst.is_ipv4() {
         return Err(Reject::BadValue("address_family"));
     }
+    // Zeek writes `icmp` for both.
+    let p = if p == proto::ICMP && src.is_ipv6() {
+        proto::ICMP6
+    } else {
+        p
+    };
     if p == proto::ICMP || p == proto::ICMP6 {
         let icmp = match (a, b) {
             (Some(t), Some(c)) => Some(Icmp {

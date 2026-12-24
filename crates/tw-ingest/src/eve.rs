@@ -1,9 +1,9 @@
 //! Suricata EVE JSON.
 
 use crate::Reject;
-use crate::util::{addr, flow, id_string, path, port, proto_by_name, s};
+use crate::util::{addr, flow, id_string, mac, path, port, proto_by_name, s, vlan};
 use serde_json::Value;
-use tw_event::{Event, FingerprintKind, ServerHello, Source, parse_timestamp};
+use tw_event::{Event, FingerprintKind, Link, ServerHello, Source, parse_timestamp};
 
 /// A fingerprint written either as an object with a `hash` member
 /// (Suricata 7 and 8) or as a plain string.
@@ -12,6 +12,27 @@ fn hash_of(v: Option<&Value>) -> Option<&str> {
         Value::String(x) => Some(x.as_str()),
         o @ Value::Object(_) => o.get("hash").and_then(Value::as_str),
         _ => None,
+    }
+}
+
+/// `vlan` holds the outer VLAN and then the inner one. `ether` is written with
+/// `ethernet: yes`: one address each in events about a packet, and lists in
+/// those about a flow.
+fn link(v: &Value) -> Link {
+    let one = |single, list| {
+        let e = v.get("ether")?;
+        mac(e.get(single)).or_else(|| match e.get(list)?.as_array()?.as_slice() {
+            [m] => mac(Some(m)),
+            // Several devices used the address; none of them is the one.
+            _ => None,
+        })
+    };
+    let nth = |n: usize| vlan(v.get("vlan")?.get(n));
+    Link {
+        src_mac: one("src_mac", "src_macs"),
+        dst_mac: one("dest_mac", "dest_macs"),
+        vlan: nth(0),
+        inner_vlan: nth(1),
     }
 }
 
@@ -25,7 +46,7 @@ pub fn read(v: Value) -> Result<Event, Reject> {
     let ts = parse_timestamp(s(v.get("timestamp")).ok_or(Reject::MissingField("timestamp"))?)
         .ok_or(Reject::BadValue("timestamp"))?;
 
-    let flow = if v.get("src_ip").is_some() {
+    let mut flow = if v.get("src_ip").is_some() {
         let src = addr(v.get("src_ip"), "src_ip")?;
         let dst = addr(v.get("dest_ip"), "dest_ip")?;
         let p = proto_by_name(v.get("proto"), "proto")?;
@@ -44,6 +65,28 @@ pub fn read(v: Value) -> Result<Event, Reject> {
     } else {
         None
     };
+
+    let mut link = link(&v);
+    // The answer to a query is written with the server as its source. The
+    // flow is the client's all the same: it was the one to ask.
+    let answer = matches!(s(path(&v, "dns.type")), Some("response" | "answer"));
+    if let Some(f) = flow.as_mut().filter(|_| answer) {
+        std::mem::swap(&mut f.src_ip, &mut f.dst_ip);
+        std::mem::swap(&mut f.src_port, &mut f.dst_port);
+        std::mem::swap(&mut link.src_mac, &mut link.dst_mac);
+    }
+
+    // A flow is written when Suricata lets go of it, minutes after its end or
+    // all at once at a restart. What counts is when it began.
+    let (mut begin, mut end) = (ts, None);
+    if kind == "flow" {
+        let time = |p, field| match s(path(&v, p)) {
+            Some(t) => parse_timestamp(t).ok_or(Reject::BadValue(field)),
+            None => Ok(ts),
+        };
+        begin = time("flow.start", "flow.start")?;
+        end = Some(time("flow.end", "flow.end")?);
+    }
 
     let cid = s(v.get("community_id")).map(str::to_string);
     let flow_id = id_string(v.get("flow_id"));
@@ -126,7 +169,9 @@ pub fn read(v: Value) -> Result<Event, Reject> {
     }
 
     let mut e = Event::new(Source::Suricata, kind, v);
-    e.ts_micros = Some(ts);
+    e.ts_micros = Some(begin);
+    e.end_micros = end;
+    e.link = link.known().filter(|_| flow.is_some());
     e.flow = flow;
     e.reported_community_id = cid;
     e.source_id = flow_id;
@@ -163,6 +208,44 @@ mod tests {
         let line = r#"{"timestamp":"2026-12-01T10:00:05+0000","event_type":"flow","src_ip":"192.0.2.10","dest_ip":"198.51.100.1","proto":"ICMP","icmp_type":8,"icmp_code":0}"#;
         let e = read_line(Format::SuricataEve, line).unwrap();
         assert_eq!(e.flow.unwrap().icmp.unwrap().icmp_type, 8);
+    }
+
+    #[test]
+    fn a_flow_counts_from_its_start() {
+        let line = |start: &str| {
+            format!(
+                r#"{{"timestamp":"2026-12-01T10:10:00.000000+0000","event_type":"flow","src_ip":"192.0.2.10","src_port":50000,"dest_ip":"198.51.100.1","dest_port":80,"proto":"TCP","vlan":[20,30],"ether":{{"src_macs":["02:00:00:00:00:0a"],"dest_macs":["02:00:00:00:00:01","02:00:00:00:00:02"]}},"flow":{{"start":"{start}","end":"2026-12-01T10:00:03.000000+0000"}}}}"#
+            )
+        };
+        let e = read_line(
+            Format::SuricataEve,
+            &line("2026-12-01T10:00:01.000000+0000"),
+        )
+        .unwrap();
+        assert_eq!(e.end_micros.unwrap() - e.ts_micros.unwrap(), 2_000_000);
+        let l = e.link.unwrap();
+        assert_eq!(
+            (l.vlan, l.inner_vlan, l.dst_mac),
+            (Some(20), Some(30), None)
+        );
+        assert_eq!(l.src_mac.unwrap().to_string(), "02:00:00:00:00:0a");
+        let r = read_line(Format::SuricataEve, &line("soon"));
+        assert_eq!(r.unwrap_err().reason(), "bad_value:flow.start");
+    }
+
+    #[test]
+    fn the_answer_to_a_query_belongs_to_the_client() {
+        let line = r#"{"timestamp":"2026-12-01T10:00:01.002000+0000","event_type":"dns","src_ip":"198.51.100.53","src_port":53,"dest_ip":"192.0.2.10","dest_port":53001,"proto":"UDP","ether":{"src_mac":"02:00:00:00:00:53","dest_mac":"02:00:00:00:00:10"},"dns":{"version":3,"type":"response","queries":[{"rrname":"a.example","rrtype":"A"}]}}"#;
+        let e = read_line(Format::SuricataEve, line).unwrap();
+        let f = e.flow.unwrap();
+        assert_eq!(
+            (f.src_ip.to_string().as_str(), f.dst_port),
+            ("192.0.2.10", Some(53))
+        );
+        assert_eq!(
+            e.link.unwrap().src_mac.unwrap().to_string(),
+            "02:00:00:00:00:10"
+        );
     }
 
     #[test]

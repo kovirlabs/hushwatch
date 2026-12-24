@@ -5,7 +5,8 @@
 //! Formats (all JSON, one record per line):
 //!
 //! - Zeek logs written with `LogAscii::use_json=T`: `conn`, `dns`, `ssl`,
-//!   `http`, `ssh`, `x509`. Community ID is read from `conn.log` when the
+//!   `http`, `ssh`, `x509`, `dhcp`; `stats` and `capture_loss` are about Zeek
+//!   itself and counted as skipped. Community ID is read from `conn.log` when the
 //!   `community-id-logging` policy script is loaded. `ssl.log` fields from
 //!   the `ssl-log-ext` policy script are read when present.
 //! - Suricata EVE (`eve.json`), every `event_type`; `stats` records are
@@ -16,17 +17,22 @@
 //!   (`template`, `counters`, `collector_*`) are counted as skipped.
 //! - OpenCanary JSON log.
 //!
+//! What the capture tools say about themselves is read by [`capture`].
+//!
 //! Fingerprints are taken from the source's fields as written, never
 //! recomputed. The original record is kept in [`Event::raw`].
 
 #![forbid(unsafe_code)]
 
+mod capture;
 mod eve;
 mod flowlanes;
 mod opencanary;
 mod util;
 mod wazuh;
 mod zeek;
+
+pub use capture::{Capture, capture};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -45,6 +51,9 @@ pub enum Format {
     ZeekHttp,
     ZeekSsh,
     ZeekX509,
+    ZeekDhcp,
+    ZeekStats,
+    ZeekCaptureLoss,
     SuricataEve,
     WazuhAlerts,
     Flowlanes,
@@ -52,13 +61,16 @@ pub enum Format {
 }
 
 impl Format {
-    pub const ALL: [Format; 10] = [
+    pub const ALL: [Format; 13] = [
         Format::ZeekConn,
         Format::ZeekDns,
         Format::ZeekSsl,
         Format::ZeekHttp,
         Format::ZeekSsh,
         Format::ZeekX509,
+        Format::ZeekDhcp,
+        Format::ZeekStats,
+        Format::ZeekCaptureLoss,
         Format::SuricataEve,
         Format::WazuhAlerts,
         Format::Flowlanes,
@@ -73,6 +85,9 @@ impl Format {
             Format::ZeekHttp => "zeek-http",
             Format::ZeekSsh => "zeek-ssh",
             Format::ZeekX509 => "zeek-x509",
+            Format::ZeekDhcp => "zeek-dhcp",
+            Format::ZeekStats => "zeek-stats",
+            Format::ZeekCaptureLoss => "zeek-capture-loss",
             Format::SuricataEve => "suricata-eve",
             Format::WazuhAlerts => "wazuh-alerts",
             Format::Flowlanes => "flowlanes",
@@ -98,6 +113,9 @@ impl Format {
             "http" => Some(Format::ZeekHttp),
             "ssh" => Some(Format::ZeekSsh),
             "x509" => Some(Format::ZeekX509),
+            "dhcp" => Some(Format::ZeekDhcp),
+            "stats" => Some(Format::ZeekStats),
+            "capture_loss" => Some(Format::ZeekCaptureLoss),
             "eve" => Some(Format::SuricataEve),
             "alerts" | "wazuh-alerts" => Some(Format::WazuhAlerts),
             s if s.starts_with("flowlanes") => Some(Format::Flowlanes),
@@ -113,7 +131,10 @@ impl Format {
             | Format::ZeekSsl
             | Format::ZeekHttp
             | Format::ZeekSsh
-            | Format::ZeekX509 => Source::Zeek,
+            | Format::ZeekX509
+            | Format::ZeekDhcp
+            | Format::ZeekStats
+            | Format::ZeekCaptureLoss => Source::Zeek,
             Format::SuricataEve => Source::Suricata,
             Format::WazuhAlerts => Source::Wazuh,
             Format::Flowlanes => Source::Flowlanes,
@@ -136,7 +157,7 @@ pub enum Reject {
     /// A field is present but its value cannot be used (bad address, port
     /// out of range, unknown protocol name).
     BadValue(&'static str),
-    /// A valid record that is not an event (Suricata `stats`, flowlanes
+    /// A valid record that is not an event (Suricata and Zeek `stats`, flowlanes
     /// `template`): counted, not an error.
     Skipped(String),
 }
@@ -224,6 +245,9 @@ pub fn read_line(format: Format, line: &str) -> Result<Event, Reject> {
         Format::ZeekHttp => zeek::http(v),
         Format::ZeekSsh => zeek::ssh(v),
         Format::ZeekX509 => zeek::x509(v),
+        Format::ZeekDhcp => zeek::dhcp(v),
+        Format::ZeekStats => Err(Reject::Skipped("stats".into())),
+        Format::ZeekCaptureLoss => Err(Reject::Skipped("capture_loss".into())),
         Format::SuricataEve => eve::read(v),
         Format::WazuhAlerts => wazuh::read(v),
         Format::Flowlanes => flowlanes::read(v),

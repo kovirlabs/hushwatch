@@ -63,6 +63,11 @@ pub fn read(v: Value) -> Result<Event, Reject> {
         1_000_000,
     )?)
     .or(micros(v.get("export_time"), "export_time", 1_000_000)?);
+    let end = micros(f.get("flowEndMilliseconds"), "flowEndMilliseconds", 1000)?.or(micros(
+        f.get("flowEndSeconds"),
+        "flowEndSeconds",
+        1_000_000,
+    )?);
     let exporter = s(v.get("exporter")).map(str::to_string);
     let summary = format!(
         "flow {} pkts {} bytes",
@@ -71,6 +76,7 @@ pub fn read(v: Value) -> Result<Event, Reject> {
     );
     let mut e = Event::new(Source::Flowlanes, "flow", v);
     e.ts_micros = ts;
+    e.end_micros = end.or(ts);
     e.flow = Some(fl);
     e.host = exporter;
     e.summary = Some(summary);
