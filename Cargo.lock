@@ -684,6 +684,7 @@ dependencies = [
  "serde_json",
  "tantivy",
  "tempfile",
+ "tw-template",
  "unicode-segmentation",
 ]
 

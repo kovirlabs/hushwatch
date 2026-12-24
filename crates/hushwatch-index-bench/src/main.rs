@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 pub const PIPELINE: &str = "wazuh-alerts";
 
+const IMAGE: &str = "hushwatch/index:local";
+
 const HELP: &str = "hushwatch-index-bench: hushwatch-index against the stock Wazuh indexer
 
   prepare              fetch and build the images and write the corpora
@@ -37,6 +39,7 @@ Options:
   --memory MB          memory each system may use (8192)
   --heaps A,B          Java heaps of the stock indexer, in MB (1024,4096)
   --image NAME         hushwatch-index image (hushwatch/index:local)
+  --compare templates  hushwatch-index with and without template numbers, not the stock indexer
   --work DIR           for corpora and throwaway files (target/index-bench)
   --out DIR            for the run file and summary (runs/NAME)
 ";
@@ -52,6 +55,8 @@ struct Options {
     limits: Limits,
     heaps: Vec<u32>,
     image: String,
+    /// With and without the template column, instead of the stock indexer.
+    templates: bool,
     work: PathBuf,
     out: Option<PathBuf>,
     samples: u64,
@@ -73,7 +78,8 @@ fn options(a: &[String]) -> Res<Options> {
         // The size Wazuh's own single-node compose file sets, and half the
         // memory limit, which is what OpenSearch recommends.
         heaps: vec![1024, 4096],
-        image: "hushwatch/index:local".into(),
+        image: IMAGE.into(),
+        templates: false,
         work: "target/index-bench".into(),
         out: None,
         samples: 100,
@@ -105,6 +111,11 @@ fn options(a: &[String]) -> Res<Options> {
             "--memory" => o.limits.memory_mb = n()?,
             "--heaps" => o.heaps = list(v)?.into_iter().map(|n| n as u32).collect(),
             "--image" => o.image = v.clone(),
+            "--compare" if v == "templates" => {
+                o.templates = true;
+                docker::use_name("hushwatch-bench-templates");
+            }
+            "--compare" => return Err("--compare knows only: templates".into()),
             "--work" => o.work = v.into(),
             "--out" => o.out = Some(v.into()),
             _ => return Err(format!("unknown option {k}; see --help")),
@@ -219,7 +230,7 @@ fn others() -> f64 {
     let o =
         docker(&["stats", "--no-stream", "--format", "{{.Name}} {{.CPUPerc}}"]).unwrap_or_default();
     o.lines()
-        .filter(|l| !l.starts_with(docker::NAME))
+        .filter(|l| !l.starts_with(docker::name()))
         .filter_map(|l| {
             l.rsplit(' ')
                 .next()?
@@ -501,7 +512,11 @@ fn bench(o: &Options) -> Res<()> {
     let began = Instant::now();
     let at = jiff::Timestamp::now();
     let day = at.strftime("%Y-%m-%d").to_string();
-    let name = format!("{day}-d9-index-bench");
+    let name = if o.templates {
+        format!("{day}-t2-template-column")
+    } else {
+        format!("{day}-d9-index-bench")
+    };
     let out = match (&o.out, o.smoke) {
         (Some(d), _) => d.clone(),
         (None, true) => o.work.join("smoke"),
@@ -524,7 +539,11 @@ fn bench(o: &Options) -> Res<()> {
     let setup = Setup::new(o.work.join("setup"))?;
     let files = setup.stock_files()?;
     let mut systems = vec![System::Hushwatch];
-    systems.extend(o.heaps.iter().map(|h| System::Stock(*h)));
+    if o.templates {
+        systems.push(System::NoTemplates);
+    } else {
+        systems.extend(o.heaps.iter().map(|h| System::Stock(*h)));
+    }
 
     let mut results = Vec::new();
     let mut checks = Vec::new();
@@ -563,7 +582,7 @@ fn bench(o: &Options) -> Res<()> {
                 }
             }
             same &= wrong.is_empty();
-            checks.push(json!({"alerts": n, "stock": systems[k].name(), "searches_compared": answers[&k].len(),
+            checks.push(json!({"alerts": n, "compared_with": systems[k].name(), "searches_compared": answers[&k].len(),
                 "same": wrong.is_empty(), "differences": wrong.iter().take(20).collect::<Vec<_>>(),
                 "not_comparable": unsure.iter().take(20).collect::<Vec<_>>()}));
         }
@@ -571,7 +590,7 @@ fn bench(o: &Options) -> Res<()> {
     let after = load();
     let line = |c: &str, a: &[&str]| run(c, a).unwrap_or_default();
     let v = json!({
-        "what": "hushwatch-index against the stock Wazuh indexer",
+        "what": if o.templates { "hushwatch-index with and without template numbers" } else { "hushwatch-index against the stock Wazuh indexer" },
         "smoke_test": o.smoke,
         "date": at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "machine": o.machine,
@@ -581,9 +600,10 @@ fn bench(o: &Options) -> Res<()> {
         "rust": line("rustc", &["--version"]),
         "commit": line("git", &["rev-parse", "--short", "HEAD"]),
         "images": {"stock": INDEXER, "hushwatch_index": image_id(&o.image)},
-        "command": format!("cargo run --release -p hushwatch-index-bench -- run --machine {} --sizes {} --repeats {} --cpuset {} --memory {} --heaps {}{}",
+        "command": format!("cargo run --release -p hushwatch-index-bench -- run --machine {} --sizes {} --repeats {} --cpuset {} --memory {} --heaps {}{}{}{}",
             o.machine, o.sizes.iter().map(u64::to_string).collect::<Vec<_>>().join(","), o.repeats, docker::list(&o.limits.cpus), o.limits.memory_mb,
-            o.heaps.iter().map(u32::to_string).collect::<Vec<_>>().join(","), if o.busy_ok { " --busy-ok" } else { "" }),
+            o.heaps.iter().map(u32::to_string).collect::<Vec<_>>().join(","), if o.busy_ok { " --busy-ok" } else { "" },
+            if o.templates { " --compare templates" } else { "" }, if o.image == IMAGE { String::new() } else { format!(" --image {}", o.image) }),
         "limits": {"cpus": o.cpus, "cpuset": docker::list(&o.limits.cpus), "memory_mb": o.limits.memory_mb},
         "settings": "index template and pipeline of the stock manager image for both; refresh every 5 s; every bulk write on disk before it is acknowledged",
         "machine_before": before, "load_1min_after": after,
@@ -701,7 +721,7 @@ fn summary(v: &Value) -> String {
         out += &format!(
             "  {} alerts, {}: {} of {} searches compared, {} not comparable\n",
             c["alerts"],
-            c["stock"].as_str().unwrap_or(""),
+            c["compared_with"].as_str().unwrap_or(""),
             if c["same"] == true {
                 "all the same"
             } else {

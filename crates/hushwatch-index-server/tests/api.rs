@@ -20,7 +20,10 @@ struct Server {
 
 impl Server {
     fn start(dir: &Path) -> Server {
-        let mut c = Config::new(dir);
+        Server::with(Config::new(dir))
+    }
+
+    fn with(mut c: Config) -> Server {
         c.min_free = 0;
         c.keep_days = 0;
         let store = Store::open(c).unwrap();
@@ -101,7 +104,7 @@ impl Server {
             {"date_index_name": {"field": "timestamp", "date_rounding": "d", "index_name_prefix": "{{fields.index_prefix}}", "index_name_format": "yyyy.MM.dd"}},
             {"remove": {"field": "message"}}, {"remove": {"field": "fields"}}]}));
         self.ok("PUT", "/_template/wazuh", json!({"index_patterns": ["wazuh-alerts-*"], "mappings": {"properties": {
-            "timestamp": {"type": "date"}, "rule": {"properties": {"level": {"type": "long"}, "groups": {"type": "keyword"}}}}}}));
+            "timestamp": {"type": "date"}, "location": {"type": "keyword"}, "rule": {"properties": {"level": {"type": "long"}, "groups": {"type": "keyword"}}}}}}));
         let mut b = String::new();
         for i in 0..30 {
             let day = 1 + i % 3;
@@ -702,4 +705,173 @@ fn an_answer_is_the_same_however_it_is_made() {
     );
     assert_eq!((c, v.as_object().unwrap().len()), (200, 1), "{v}");
     s.stop();
+}
+
+/// Alerts with template numbers, and the same alerts without.
+fn with_and_without(d: &Path) -> [Server; 2] {
+    [10_000, 0].map(|n| {
+        let s = Server::with(Config {
+            max_templates: n,
+            ..Config::new(d.join(n.to_string()))
+        });
+        s.load();
+        let mut b = String::new();
+        for i in 0..40 {
+            let user = format!("user{i}");
+            let doc = json!({"timestamp": format!("2026-12-04T10:00:{i:02}.000+0000"), "location": format!("/var/log/{}", i % 2),
+                "data": {"srcuser": user}, "agent": {"name": "generated"}, "rule": {"level": i % 5, "groups": ["g"]},
+                "full_log": format!("{} password for {user} from 192.0.2.{i} port 4{i:04} ssh2", ["Failed", "Accepted"][i % 4 / 3])});
+            b += &format!("{}\n{doc}\n", json!({"index": {"_index": "wazuh-alerts-4.x-2026.12.04", "_id": i.to_string()}}));
+        }
+        let (code, v) = s.send(ADMIN, "POST", "/_bulk?refresh=true", &b, None);
+        assert_eq!((code, &v["errors"]), (200, &json!(false)), "{v}");
+        s
+    })
+}
+
+/// Requests as the stock dashboard sends them get the same bytes back
+/// whether alerts have template numbers or not.
+#[test]
+fn template_numbers_change_no_other_answer() {
+    let d = tempfile::tempdir().unwrap();
+    let s = with_and_without(d.path());
+    let all = json!({"match_all": {}});
+    let asks = [
+        ("GET", "/wazuh-alerts-*/_mapping", Value::Null),
+        ("GET", "/wazuh-alerts-*/_field_caps?fields=*", Value::Null),
+        (
+            "GET",
+            "/wazuh-alerts-*/_field_caps?fields=*&include_unmapped=true",
+            Value::Null,
+        ),
+        ("GET", "/wazuh-alerts-4.x-2026.12.04/_doc/7", Value::Null),
+        (
+            "GET",
+            "/_cat/indices?format=json&h=index,docs.count,health",
+            Value::Null,
+        ),
+        ("POST", "/wazuh-alerts-*/_count", json!({"query": all})),
+        (
+            "POST",
+            "/wazuh-alerts-4.x-2026.12.04/_search",
+            json!({"size": 500, "sort": [{"timestamp": {"order": "desc", "unmapped_type": "boolean"}}], "version": true, "stored_fields": ["*"],
+            "docvalue_fields": [{"field": "timestamp", "format": "date_time"}, {"field": "*"}], "_source": {"excludes": ["@timestamp"]},
+            "highlight": {"pre_tags": ["@k@"], "post_tags": ["@/k@"], "fields": {"*": {}}, "fragment_size": 2147483647}, "query": all}),
+        ),
+        (
+            "POST",
+            "/wazuh-alerts-*/_search",
+            json!({"size": 50, "sort": [{"timestamp": "asc"}], "query": {"query_string": {"query": "password", "analyze_wildcard": true}}}),
+        ),
+        (
+            "POST",
+            "/wazuh-alerts-*/_search",
+            json!({"size": 50, "sort": [{"timestamp": "asc"}], "query": {"multi_match": {"query": "192.0.2.7", "type": "phrase", "lenient": true}}}),
+        ),
+        (
+            "POST",
+            "/wazuh-alerts-*/_search",
+            json!({"size": 0, "query": {"query_string": {"query": "ip"}}, "track_total_hits": true}),
+        ),
+        (
+            "POST",
+            "/wazuh-alerts-*/_search",
+            json!({"size": 0, "query": {"query_string": {"query": "user"}}, "track_total_hits": true}),
+        ),
+        (
+            "POST",
+            "/wazuh-alerts-*/_search",
+            json!({"size": 0, "query": {"query_string": {"query": "*:*"}}, "track_total_hits": true, "aggs": {
+            "2": {"terms": {"field": "rule.level", "size": 5, "order": {"_count": "desc"}}, "aggs": {"3": {"date_histogram": {"field": "timestamp", "fixed_interval": "1d", "min_doc_count": 1}}}},
+            "4": {"cardinality": {"field": "rule.groups"}}}}),
+        ),
+    ];
+    for (method, path, body) in asks {
+        let mut got = s.each_ref().map(|s| s.ok(method, path, body.clone()));
+        for v in &mut got {
+            assert!(!v.to_string().contains("@hushwatch"), "{path} {v}");
+            if let Some(o) = v.as_object_mut() {
+                o.remove("took");
+            }
+        }
+        let text = got.each_ref().map(Value::to_string);
+        assert_eq!(text[0], text[1], "{method} {path} {body}");
+    }
+    s.into_iter().for_each(Server::stop);
+}
+
+#[test]
+fn alerts_are_grouped_by_template_over_the_api() {
+    let d = tempfile::tempdir().unwrap();
+    let [s, off] = with_and_without(d.path());
+    let q = json!({"size": 0, "aggs": {
+        "t": {"terms": {"field": "@hushwatch:template", "size": 200}, "aggs": {
+            "text": {"terms": {"field": "@hushwatch:template_text", "size": 1}},
+            "from": {"terms": {"field": "location", "size": 20}, "aggs": {"a": {"min": {"field": "timestamp"}}, "b": {"max": {"field": "timestamp"}}}}}},
+        "v": {"terms": {"field": "@hushwatch:template_version"}},
+        "none": {"missing": {"field": "@hushwatch:template"}},
+        "dropped": {"filter": {"bool": {"filter": [{"exists": {"field": "@hushwatch:template_version"}}], "must_not": [{"exists": {"field": "@hushwatch:template"}}]}}}}});
+    let (code, r) = s.send(
+        READER,
+        "POST",
+        "/wazuh-alerts-*/_search",
+        &q.to_string(),
+        None,
+    );
+    assert_eq!(code, 200, "{r}");
+    let a = &r["aggregations"];
+    let b = a["t"]["buckets"].as_array().unwrap();
+    assert_eq!(b.len(), 2);
+    assert_eq!(
+        (&b[0]["doc_count"], &b[1]["doc_count"]),
+        (&json!(30), &json!(10))
+    );
+    assert_eq!(
+        b[0]["text"]["buckets"][0]["key"],
+        "Failed password for <user> from <ip> port <n> ssh2"
+    );
+    // The number as a text of 16 hex digits, and by source as well.
+    let id = b[0]["key"].as_str().unwrap();
+    assert_eq!(id, "0b9c56396e46cdfd");
+    let from = b[0]["from"]["buckets"].as_array().unwrap();
+    assert_eq!(
+        (&from[0]["key"], &from[0]["doc_count"]),
+        (&json!("/var/log/0"), &json!(20))
+    );
+    assert_eq!(from[0]["a"]["value_as_string"], "2026-12-04T10:00:00.000Z");
+    assert_eq!(from[0]["b"]["value_as_string"], "2026-12-04T10:00:38.000Z");
+    assert_eq!(
+        (&a["none"]["doc_count"], &a["dropped"]["doc_count"]),
+        (&json!(30), &json!(0))
+    );
+    assert_eq!(a["v"]["buckets"][0]["doc_count"], 40);
+    let one = json!({"query": {"bool": {"filter": [{"term": {"@hushwatch:template": {"value": id}}}, {"term": {"location": {"value": "/var/log/0"}}}]}}, "track_total_hits": true});
+    let r = s.ok("POST", "/wazuh-alerts-*/_search", one);
+    assert_eq!(r["hits"]["total"]["value"], 20);
+    let bad = json!({"query": {"term": {"@hushwatch:template": "nonsense"}}});
+    assert_eq!(
+        s.send(
+            READER,
+            "POST",
+            "/wazuh-alerts-*/_search",
+            &bad.to_string(),
+            None
+        )
+        .0,
+        400
+    );
+
+    let t = &s.ok("GET", "/_hushwatch/stats", Value::Null)["templates"];
+    assert_eq!(
+        (
+            &t["limit_per_index"],
+            &t["alerts_over_limit"],
+            &t["alerts_without_message"]
+        ),
+        (&json!(10_000), &json!(0), &json!(30))
+    );
+    let r = off.ok("POST", "/wazuh-alerts-*/_search", q);
+    assert_eq!(r["aggregations"]["t"]["buckets"], json!([]));
+    s.stop();
+    off.stop();
 }

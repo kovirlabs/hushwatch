@@ -1,9 +1,11 @@
 //! One index: its mapping, the writes not yet searchable, and its Tantivy
 //! index.
 
+use crate::column::Col;
 use crate::dir::SoftDirectory;
 use crate::error::{Error, Result};
 use crate::mapping::{Mapping, NESTED_PREFIX, Parsed, Val};
+use crate::templates::{self, Tag};
 use crate::text::Words;
 use crate::wal::write_durable;
 use serde::{Deserialize, Serialize};
@@ -203,6 +205,9 @@ pub struct Writes {
     last_refresh: Instant,
     /// `index.json` does not have the mapping as it is now.
     meta_dirty: bool,
+    /// The template numbers in the index, read from it when the first alert
+    /// is written.
+    templates: Option<HashSet<i64>>,
 }
 
 impl Writes {
@@ -234,6 +239,8 @@ pub struct Tuning {
     pub thread_bytes: usize,
     /// Keep the `_all` words of every document.
     pub all: bool,
+    /// Different message templates in one index; 0 for none at all.
+    pub templates: usize,
 }
 
 pub struct Idx {
@@ -253,6 +260,9 @@ pub struct Idx {
     /// refused until a restart rebuilds both from the log.
     broken: AtomicBool,
     pub queued_bytes: AtomicU64,
+    no_message: AtomicU64,
+    over_limit: AtomicU64,
+    text_cut: AtomicU64,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -325,6 +335,7 @@ impl Idx {
                 recent: HashMap::new(),
                 last_refresh: now,
                 meta_dirty: false,
+                templates: None,
             }),
             tv: Mutex::new(Tv {
                 index,
@@ -339,6 +350,9 @@ impl Idx {
             dropped: AtomicBool::new(false),
             broken: AtomicBool::new(false),
             queued_bytes: AtomicU64::new(0),
+            no_message: AtomicU64::new(0),
+            over_limit: AtomicU64::new(0),
+            text_cut: AtomicU64::new(0),
         })
     }
 
@@ -460,7 +474,7 @@ impl Idx {
         cond: Condition,
         source: Arc<Vec<u8>>,
         value: &Value,
-        parsed: Option<(Arc<Mapping>, Parsed)>,
+        mut parsed: Option<(Arc<Mapping>, Parsed)>,
         log: impl FnOnce(u64, u64) -> Result<u64>,
     ) -> Result<Placed> {
         let mut w = lock(&self.writes);
@@ -471,7 +485,8 @@ impl Idx {
             self.current(&w, id)?
         };
         let cur = check(cond, cur, id)?;
-        let parsed = match parsed {
+        let tag = parsed.as_mut().and_then(|(_, p)| p.template.take());
+        let mut parsed = match parsed {
             // Parsed against an older mapping: new fields may exist now.
             Some((m, p))
                 if Arc::ptr_eq(&m, &w.mapping)
@@ -481,6 +496,8 @@ impl Idx {
             }
             _ => w.mapping.parse(value)?,
         };
+        parsed.template = tag.or_else(|| self.tag_in(&w.meta.name, value));
+        self.know_templates(&mut w, &parsed)?;
         if !parsed.added.is_empty() {
             let mut m = (*w.mapping).clone();
             m.apply_added(&parsed.added)?;
@@ -522,9 +539,10 @@ impl Idx {
         version: u64,
         replaces: bool,
         source: Arc<Vec<u8>>,
-        parsed: Parsed,
+        mut parsed: Parsed,
     ) {
         let bytes = source.len() * 3 + 200;
+        self.store_template(w, &mut parsed);
         let doc = self.document(id, seq, version, &source, parsed);
         w.pending.push(Pending {
             id: id.to_string(),
@@ -544,6 +562,80 @@ impl Idx {
                 source: Some(source),
             },
         );
+    }
+
+    /// The template of a document's message, if this index keeps templates.
+    pub fn tag(&self, value: &Value) -> Option<Tag> {
+        self.tag_in(&self.name(), value)
+    }
+
+    fn tag_in(&self, name: &str, value: &Value) -> Option<Tag> {
+        (self.tuning.templates > 0 && templates::wanted(name)).then(|| templates::tag(value))
+    }
+
+    /// Reads which template numbers the index has, before the first alert
+    /// is added to it. Alerts that wait to be indexed are always known.
+    fn know_templates(&self, w: &mut Writes, p: &Parsed) -> Result<()> {
+        if w.templates.is_some() || !matches!(p.template, Some(Tag::Of { .. })) {
+            return Ok(());
+        }
+        let mut known = HashSet::new();
+        if let Some(d) = templates::def(templates::FIELD) {
+            for r in self.searcher().segment_readers() {
+                let c = Col::open(r, templates::FIELD, d)?;
+                for doc in r.doc_ids_alive() {
+                    c.ints(doc, |n| {
+                        known.insert(n);
+                    });
+                }
+            }
+        }
+        w.templates = Some(known);
+        Ok(())
+    }
+
+    /// Puts the template among the document's values, unless the index has
+    /// too many: then only the version, which shows that one was dropped.
+    fn store_template(&self, w: &mut Writes, p: &mut Parsed) {
+        let count = |c: &AtomicU64| c.fetch_add(1, Ordering::Relaxed);
+        let (version, id, text, cut) = match p.template.take() {
+            None => return,
+            Some(Tag::NoMessage) => {
+                count(&self.no_message);
+                return;
+            }
+            Some(Tag::Of {
+                version,
+                id,
+                text,
+                cut,
+            }) => (version, id as i64, text, cut),
+        };
+        let mut put = |name: &str, v| p.vals.push((name.to_string(), v));
+        put(templates::VERSION, Val::Int(i64::from(version)));
+        let known = w.templates.get_or_insert_default();
+        if !known.contains(&id) {
+            if known.len() >= self.tuning.templates {
+                count(&self.over_limit);
+                return;
+            }
+            known.insert(id);
+        }
+        if cut {
+            count(&self.text_cut);
+        }
+        put(templates::FIELD, Val::Int(id));
+        put(templates::TEXT, Val::Kw(text));
+    }
+
+    pub fn template_counts(&self) -> templates::Counts {
+        let read = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        templates::Counts {
+            no_message: read(&self.no_message),
+            over_limit: read(&self.over_limit),
+            text_cut: read(&self.text_cut),
+            distinct: lock(&self.writes).templates.as_ref().map(HashSet::len),
+        }
     }
 
     /// Queues a delete. `None` if there is no such document.
@@ -587,7 +679,9 @@ impl Idx {
             Some(src) => {
                 let v: Value = serde_json::from_slice(&src)
                     .map_err(|e| Error::internal(format!("logged document: {e}")))?;
-                let parsed = w.mapping.parse_accepted(&v)?;
+                let mut parsed = w.mapping.parse_accepted(&v)?;
+                parsed.template = self.tag_in(&w.meta.name, &v);
+                self.know_templates(&mut w, &parsed)?;
                 if !parsed.added.is_empty() {
                     let mut m = (*w.mapping).clone();
                     m.apply_added(&parsed.added)?;
@@ -1022,6 +1116,7 @@ mod tests {
             threads: 1,
             thread_bytes: 20_000_000,
             all: true,
+            templates: 0,
         };
         let ix = Idx::open(d.path(), meta, t).unwrap();
         let mut lsn = 0;

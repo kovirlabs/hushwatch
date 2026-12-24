@@ -32,6 +32,7 @@ Environment (default):
   HUSHWATCH_INDEX_THREADS      indexing threads per index (2)
   HUSHWATCH_INDEX_THREAD_MB    memory of each before it writes a segment (64)
   HUSHWATCH_INDEX_ALL          0: do not index the words of every value for searches that name no field (1)
+  HUSHWATCH_INDEX_TEMPLATES    different message templates to keep in one index of alerts, 0 for none (10000)
 ";
 
 fn var(k: &str) -> Option<String> {
@@ -118,6 +119,7 @@ fn serve() -> Result<(), String> {
         threads: num("THREADS", 2)?.clamp(1, 32) as usize,
         thread_bytes: num("THREAD_MB", 64)?.clamp(16, 2000) as usize * (1 << 20),
         all: num("ALL", 1)? != 0,
+        max_templates: num("TEMPLATES", 10_000)?.min(1_000_000) as usize,
         ..Config::new(var("DATA").unwrap_or("data".into()))
     };
     let start = std::time::Instant::now();

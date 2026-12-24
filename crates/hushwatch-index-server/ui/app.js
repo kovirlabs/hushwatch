@@ -12,7 +12,14 @@ const SETS = [
   ['hushwatch-detections-*', 'hushwatch detections', ['rule', 'confidence', 'entity'], ['rule', 'confidence', 'entity', 'summary']],
   ['*,-.*', 'Everything', ['_none'], []],
 ];
-const state = { index: SETS[0][0], q: '', range: '24h', from: '', to: '', filters: [], facets: null };
+// Columns the index keeps for Wazuh alerts: the number of the message's
+// template, the version of the masks it was made with, and the template.
+const TEMPLATE = '@hushwatch:template';
+const VERSION = `${TEMPLATE}_version`;
+const TEXT = `${TEMPLATE}_text`;
+const GROUPS = 200;
+const SOURCES = 20;
+const state = { index: SETS[0][0], view: 'events', q: '', range: '24h', from: '', to: '', filters: [], facets: null };
 let shown = 0;
 let turn = 0;
 
@@ -27,6 +34,7 @@ function el(name, attrs = {}, ...children) {
 }
 
 const set = () => SETS.find((s) => s[0] === state.index) || SETS[0];
+const grouped = () => state.view === 'templates' && state.index === SETS[0][0];
 const facets = () => (state.facets || set()[2]).filter((f) => f !== '_none');
 const time = (ms) => {
   const d = new Date(ms);
@@ -82,8 +90,9 @@ async function search() {
     const step = STEPS.find((s) => (span[1] - span[0]) / s <= 120) || 365 * 86400e3;
     const aggs = { time: { date_histogram: { field: TIME, fixed_interval: `${step}ms`, min_doc_count: 1 } } };
     facets().forEach((f, i) => { aggs[`f${i}`] = { terms: { field: f, size: 8 } }; });
+    if (grouped()) Object.assign(aggs, GROUPING);
     const r = await ask(path, {
-      size: PAGE, query: query(bounds()), aggs, track_total_hits: true,
+      size: grouped() ? 0 : PAGE, query: query(bounds()), aggs, track_total_hits: true,
       sort: [{ [TIME]: { order: 'desc', unmapped_type: 'date' } }],
     });
     if (mine !== turn) return;
@@ -93,8 +102,12 @@ async function search() {
     drawFacets(r.aggregations);
     shown = 0;
     $('events').tBodies[0].replaceChildren();
-    drawHead();
-    addEvents(r.hits.hits, total);
+    if (grouped()) {
+      drawGroups(r.aggregations);
+    } else {
+      drawHead();
+      addEvents(r.hits.hits, total);
+    }
   } catch (e) {
     if (mine === turn) fail(e);
   }
@@ -177,6 +190,56 @@ function at(o, path) {
 
 const words = (v) => (v === undefined || v === null ? '' : typeof v === 'object' && !Array.isArray(v) ? JSON.stringify(v) : [].concat(v).join(', '));
 
+const GROUPING = {
+  groups: {
+    terms: { field: TEMPLATE, size: GROUPS },
+    aggs: {
+      text: { terms: { field: TEXT, size: 1 } },
+      from: { terms: { field: 'location', size: SOURCES }, aggs: { first: { min: { field: TIME } }, last: { max: { field: TIME } } } },
+    },
+  },
+  versions: { terms: { field: VERSION, size: 10 } },
+  none: { missing: { field: TEMPLATE } },
+  dropped: { filter: { bool: { filter: [{ exists: { field: VERSION } }], must_not: [{ exists: { field: TEMPLATE } }] } } },
+};
+
+// One row for each template and source: the same words from another machine
+// or file are another thing.
+function drawGroups(aggs) {
+  const rows = [];
+  for (const g of aggs.groups.buckets) {
+    const text = g.text.buckets[0]?.key ?? '';
+    let rest = g.doc_count;
+    for (const s of g.from.buckets) {
+      rest -= s.doc_count;
+      rows.push({ n: s.doc_count, first: s.first.value, last: s.last.value, id: g.key, source: s.key, text });
+    }
+    if (rest > 0) rows.push({ n: rest, first: null, last: null, id: g.key, source: null, text });
+  }
+  rows.sort((a, b) => b.n - a.n);
+  const notes = [];
+  const add = (n, what) => { if (n) notes.push(`${n.toLocaleString()} ${what}`); };
+  add(aggs.groups.sum_other_doc_count, 'in rarer groups that are not listed');
+  add(aggs.dropped.doc_count, 'without a group because the day had too many different messages');
+  add(aggs.none.doc_count - aggs.dropped.doc_count, 'without a group: no message, or stored before messages were grouped');
+  if (aggs.versions.buckets.length > 1) notes.push('the rules for grouping changed in this time, so the same message can be listed twice');
+  $('status').append(...notes.map((n) => `; ${n}`));
+  $('events').tHead.replaceChildren(el('tr', {}, ...['Count', 'First seen', 'Last seen', 'location', 'Message'].map((c) => el('th', {}, c))));
+  $('events').tBodies[0].replaceChildren(...rows.map((r) => {
+    const open = () => {
+      state.view = 'events';
+      const add = (field, value) => { if (!state.filters.some((f) => f.field === field && f.value === value && !f.not)) state.filters.push({ field, value, not: false }); };
+      add(TEMPLATE, r.id);
+      if (r.source !== null) add('location', r.source);
+      go();
+    };
+    return el('tr', { class: 'event group', tabindex: 0, title: 'Show these events', onclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); } },
+      el('td', {}, r.n.toLocaleString()), el('td', {}, r.first === null ? '' : time(r.first)), el('td', {}, r.last === null ? '' : time(r.last)),
+      el('td', {}, r.source ?? 'other or none'), el('td', {}, r.text));
+  }));
+  $('more').hidden = true;
+}
+
 function drawHead() {
   $('events').tHead.replaceChildren(el('tr', {}, el('th', {}, 'Time'), ...set()[3].map((c) => el('th', {}, c)), ...(set()[3].length ? [] : [el('th', {}, 'Event')])));
 }
@@ -226,6 +289,8 @@ function detail(h, span) {
 
 function drawForm() {
   $('index').value = state.index;
+  $('view').value = state.view;
+  $('view').hidden = state.index !== SETS[0][0];
   $('query').value = state.q;
   $('range').value = state.range;
   $('from').value = state.from;
@@ -243,10 +308,12 @@ function go() {
 }
 
 function load() {
+  state.view = 'events';
   try {
     const s = JSON.parse(decodeURIComponent(location.hash.slice(1)));
     for (const k of ['index', 'q', 'range', 'from', 'to']) if (typeof s[k] === 'string') state[k] = s[k];
     if (!SETS.some((x) => x[0] === state.index)) state.index = SETS[0][0];
+    if (s.view === 'templates') state.view = s.view;
     if (![...$('range').options].some((o) => o.value === state.range)) state.range = '24h';
     state.filters = (Array.isArray(s.filters) ? s.filters : []).filter((f) => f && typeof f.field === 'string' && typeof f.value !== 'object')
       .map((f) => ({ field: f.field, value: f.value, not: !!f.not }));
@@ -272,6 +339,7 @@ $('form').addEventListener('submit', (e) => {
   go();
 });
 $('index').addEventListener('change', () => { state.index = $('index').value; state.facets = null; go(); });
+$('view').addEventListener('change', () => { state.view = $('view').value; go(); });
 $('range').addEventListener('change', () => { state.range = $('range').value; if (state.range !== 'set') go(); else drawForm(); });
 $('add').addEventListener('submit', (e) => {
   e.preventDefault();
