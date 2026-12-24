@@ -172,17 +172,42 @@ Detections are deleted after `HW_KEEP_DAYS`, so set it to more than 14 first.
 ## Devices on the network
 
 The engine keeps a record of each device it learns of from the sensor and from
-UniFi's events. It raises no alarm.
+UniFi's events, and reports what is new about them, log only:
+
+| `rule` | Meaning |
+| --- | --- |
+| `new_device` | a device never seen before. Those with a made-up address, those of which only lone packets are known, and more than five in a day are in one report a day. Phones that seem to have changed their address are in one a week |
+| `new_contact` | a device reached another one inside for the first time |
+| `new_service` | a device answers on a port for the first time. From port 32768 up, only the first one |
+| `device_conflict` | a device is in two places at once, begins to pass on traffic of others, or uses the address of another one without a lease |
+| `new_destination` | a device with a single purpose asked for a new name; for others this is off |
+| `devices_learned` | the learning is over for these devices: go through what they did |
+| `devices_full` | there was no place for some devices; what they are goes unnoticed |
+
+Each device is learned for 14 days, and so is each input. Within that time only
+`devices_full` and, once the input is known, `new_device` and `device_conflict`
+are reported. After a source was silent for more than a day, it is learned again
+for as long as it was silent. Findings about canaries do not wait for any of this.
+
+**When `devices_learned` comes, go through `$e :` once** (below): whatever was
+done until then counts as normal, also by an intruder.
+
+A report says what it rests on. Anybody on the network can send a lone packet in
+the name of another device, so do not blame a device for one. `reports = false`
+under `[devices]` switches the reports off and keeps the record; switched on
+again, they begin with 14 days of learning.
 
 ```
 e="docker compose --project-directory deploy exec engine hushwatch-engine devices /etc/hushwatch/engine.toml"
 $e                                        # all, one line each
 $e printer                                # everything about those with this in a name or address
+$e :                                      # everything about all
 $e confirm 00:00:5e:00:53:01 "Printer"    # this one is known, and called so
+$e single 00:00:5e:00:53:01               # it does one thing only, as a camera does; `no` after it takes that back
 $e delete 00:00:5e:00:53:01               # forget it and everything about it
 ```
 
-The last two work while the engine runs, and answer when it is on the disk. The
+The last three work while the engine runs, and answer when it is on the disk. The
 lists are up to five minutes behind. What a device calls itself is its own
 choice and proves nothing.
 
@@ -211,9 +236,16 @@ choice and proves nothing.
 - Set `dhcp_servers` to the addresses of your DHCP servers (`$e ADDRESS` of any
   device shows which one it used). Then leases of others are not believed, and
   counted in `leases_from_other_servers`.
-- `delete` does not reach the logs and alerts that are stored elsewhere.
+- `delete` does not reach the logs and alerts that are stored elsewhere, nor
+  reports about the device that are in the index already. They go after
+  `HW_KEEP_DAYS`. They name devices, and for one with a single purpose the names
+  it asked for.
 - `devices` in `/data/status.json` has numbers only. `events_without_room` above
   0 means that some devices found no place.
+
+To count two weeks of reports by rule, day and device, use the command under
+"New and rare messages" with `deploy/count-devices.json`. `doc_count` is the
+number of reports, `things` that of what they name.
 
 ## Signature hits
 

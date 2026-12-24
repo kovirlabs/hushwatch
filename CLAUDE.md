@@ -292,6 +292,15 @@ cargo run --release -p tw-device --example limits -- MACHINE   # memory and file
 hushwatch-engine devices CONFIG [TEXT]                # the list; also confirm and delete
 ```
 
+R4 (reports about devices):
+
+```
+cargo test -p tw-device --test reports                # each report once, a quiet home, floods, forged packets, guests
+SEEDS=300 cargo test -p tw-device --test reports anything   # the random one, for longer
+cargo test -p hushwatch-engine --test delivery what_is_new  # the real program, killed, with an index that comes and goes
+hushwatch-engine devices CONFIG single ADDRESS [no]   # one purpose: new names it asks for are reported
+```
+
 D7a (signature hits as evidence):
 
 ```
