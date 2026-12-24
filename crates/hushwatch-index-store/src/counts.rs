@@ -18,7 +18,8 @@ use rayon::prelude::*;
 use serde_json::json;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use tantivy::columnar::StrColumn;
 
 const HOUR: i64 = 3_600_000;
@@ -335,17 +336,23 @@ fn up_to(targets: &[Target], ask: &Ask, room: usize) -> Result<Counts> {
     let q = query::parse(&json!({"range": {TIME: {"gte": ask.from, "lt": ask.to,
         "format": "strict_date_optional_time||epoch_millis"}}}))?;
     let docs = s.matches(&q)?;
-    let mut all = All::default();
-    for (n, part) in docs.chunks(AT_ONCE).enumerate() {
-        let found: Vec<_> = part
-            .par_iter()
-            .enumerate()
-            .map(|(k, docs)| segment(&s, n * AT_ONCE + k, docs, ask, room))
-            .collect::<Result<_>>()?;
-        for (cols, sums) in found.into_iter().flatten() {
-            all.add(&cols, sums, room)?;
-        }
-    }
+    let next = AtomicUsize::new(0);
+    let all = Mutex::new(All::default());
+    (0..AT_ONCE)
+        .into_par_iter()
+        .try_for_each(|_| -> Result<()> {
+            loop {
+                let i = next.fetch_add(1, Relaxed);
+                let Some(docs) = docs.get(i) else {
+                    return Ok(());
+                };
+                if let Some((cols, sums)) = segment(&s, i, docs, ask, room)? {
+                    let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
+                    all.add(&cols, sums, room)?;
+                }
+            }
+        })?;
+    let all = all.into_inner().unwrap_or_else(PoisonError::into_inner);
     let mut rows: Vec<(Row, Vec<(i64, u64)>)> = all
         .rows
         .into_iter()
