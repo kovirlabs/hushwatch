@@ -626,3 +626,80 @@ fn a_response_filter_cannot_blow_up() {
     assert_eq!(s.send(ADMIN, "GET", "/y", "", None).0, 404);
     s.stop();
 }
+
+/// Hits are sent as text that was never a tree, except where the answer is
+/// filtered or laid out. Both ways must say the same.
+#[test]
+fn an_answer_is_the_same_however_it_is_made() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Server::start(d.path());
+    s.load();
+    let body = json!({"size": 7, "version": true, "sort": [{"timestamp": "desc"}],
+        "docvalue_fields": [{"field": "timestamp", "format": "date_time"}],
+        "_source": {"excludes": ["rule.level"]},
+        "aggs": {"l": {"terms": {"field": "rule.level"}}}})
+    .to_string();
+    let lines = format!(
+        "{{\"index\":\"wazuh-alerts-*\"}}\n{body}\n{{\"index\":\"nope\"}}\n{{}}\n{{}}\n{{\"size\":1}}\n"
+    );
+    let ask = |path: &str, body: &str| {
+        let (_, mut v) = s.send(ADMIN, "POST", path, body, None);
+        let id = v["_scroll_id"].as_str().map(str::to_string);
+        if id.is_some() {
+            v["_scroll_id"] = json!("");
+        }
+        v["took"] = json!(0);
+        for r in v["responses"].as_array_mut().into_iter().flatten() {
+            if r["took"].is_u64() {
+                r["took"] = json!(0);
+            }
+        }
+        (v, id)
+    };
+    for (path, body) in [
+        ("/wazuh-alerts-*/_search?", &body),
+        (
+            "/wazuh-alerts-*/_search?rest_total_hits_as_int=true&",
+            &body,
+        ),
+        ("/wazuh-alerts-*/_search?scroll=1m&", &body),
+        ("/_search?size=0&", &"{}".to_string()),
+        ("/nope/_search?ignore_unavailable=true&", &body),
+        ("/_msearch?", &lines),
+        ("/_msearch?rest_total_hits_as_int=true&", &lines),
+    ] {
+        let (plain, id) = ask(path, body);
+        for how in ["pretty", "filter_path=**"] {
+            let (tree, other) = ask(&format!("{path}{how}"), body);
+            assert_eq!(plain.to_string(), tree.to_string(), "{path}{how}");
+            if let (Some(a), Some(b)) = (&id, other) {
+                let next = |id: &str, how: &str| {
+                    ask(
+                        &format!("/_search/scroll?{how}"),
+                        &json!({"scroll_id": id}).to_string(),
+                    )
+                    .0
+                };
+                let (x, y) = (next(a, ""), next(&b, how));
+                assert_eq!(x["hits"]["hits"].as_array().unwrap().len(), 7);
+                // The first scroll goes on for the second comparison.
+                if how == "pretty" {
+                    assert_eq!(x.to_string(), y.to_string());
+                }
+            }
+        }
+        assert!(plain.get("error").is_none(), "{plain}");
+    }
+    let (v, _) = ask("/wazuh-alerts-*/_search?", &body);
+    assert_eq!(v["hits"]["hits"].as_array().unwrap().len(), 7);
+    assert!(v["hits"]["hits"][0]["_source"]["rule"]["level"].is_null());
+    let (c, v) = s.send(
+        ADMIN,
+        "POST",
+        "/_search?filter_path=hits.hits._id",
+        &body,
+        None,
+    );
+    assert_eq!((c, v.as_object().unwrap().len()), (200, 1), "{v}");
+    s.stop();
+}

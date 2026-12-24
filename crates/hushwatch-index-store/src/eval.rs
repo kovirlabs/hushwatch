@@ -14,12 +14,13 @@ use crate::mapping::{
 };
 use crate::query::{ALL, Bool, Leaf, Q, Range};
 use crate::text::{words, words_at};
+use crate::zones;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 use std::cmp::Ordering;
 use std::net::IpAddr;
 use std::ops::RangeInclusive;
-use tantivy::columnar::{ColumnIndex, DynamicColumn};
+use tantivy::columnar::{Column, ColumnIndex, DynamicColumn};
 use tantivy::postings::Postings;
 use tantivy::query::{EnableScoring, PhrasePrefixQuery, PhraseQuery, Query};
 use tantivy::schema::{Field, IndexRecordOption};
@@ -966,7 +967,9 @@ impl<'a> Seg<'a> {
         {
             match h.open()? {
                 DynamicColumn::I64(c) => {
-                    ranges.iter().for_each(|r| in_range(&c, r.clone(), &mut b))
+                    for r in ranges {
+                        self.whole_in_range(path, &c, r, &mut b);
+                    }
                 }
                 DynamicColumn::U64(c) => {
                     for r in ranges.iter().filter(|r| *r.end() >= 0) {
@@ -980,6 +983,23 @@ impl<'a> Seg<'a> {
             }
         }
         Ok(b)
+    }
+
+    /// As `in_range`, but reads only the blocks that hold an end of the range.
+    fn whole_in_range(&self, path: &str, c: &Column<i64>, r: &RangeInclusive<i64>, b: &mut Bits) {
+        let (min, max) = (c.min_value(), c.max_value());
+        if r.start() > &max || r.end() < &min || r.start() > r.end() {
+            return;
+        }
+        if !matches!(c.index, ColumnIndex::Full) {
+            return in_range(c, r.clone(), b);
+        }
+        if r.start() <= &min && r.end() >= &max {
+            *b = Bits::all(c.num_docs());
+            return;
+        }
+        let z = zones::of(self.reader.segment_id(), path, c);
+        zones::in_range(c, z.as_deref(), r, b);
     }
 
     fn floats(&self, path: &str, ranges: &[RangeInclusive<f64>]) -> Result<Bits> {
@@ -1067,6 +1087,21 @@ impl<'a> Seg<'a> {
         let mut b = self.bits(q)?;
         b.and(mask);
         Ok(b)
+    }
+}
+
+/// Whether scoring evaluates only what finding the matches has evaluated
+/// already. If so, a search that shows no hits can leave the scores out and
+/// still refuse exactly the same queries. Of several `must` clauses the later
+/// ones may have been skipped, once nothing was left to match.
+pub fn scoring_adds_nothing(q: &Q) -> bool {
+    match q {
+        Q::Boost(q, _) => scoring_adds_nothing(q),
+        Q::Bool(b) => {
+            b.must.iter().filter(|q| !matches!(q, Q::All)).count() <= 1
+                && b.must.iter().chain(&b.should).all(scoring_adds_nothing)
+        }
+        _ => true,
     }
 }
 

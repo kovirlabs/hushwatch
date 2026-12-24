@@ -93,8 +93,10 @@ fn schema() -> (Schema, Fields) {
     (b.build(), f)
 }
 
-/// What is kept in the index's `index.json`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+/// What is kept in the index's `index.json`. It cannot be cloned by accident:
+/// a Wazuh mapping has thousands of JSON nodes, and copying one for every
+/// index took most of the time of a search.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Meta {
     pub name: String,
     pub uuid: String,
@@ -129,6 +131,19 @@ impl Meta {
         }
         Some(parse_duration(&s).unwrap_or(Duration::from_secs(1)))
     }
+}
+
+/// `index.query.default_field`: where a query string looks if it names no
+/// field.
+fn default_fields(m: &Meta) -> Arc<Vec<String>> {
+    Arc::new(match m.settings.get("index.query.default_field") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .filter_map(|v| Some(v.as_str()?.to_string()))
+            .collect(),
+        Some(Value::String(s)) => vec![s.clone()],
+        _ => vec![],
+    })
 }
 
 /// `500ms`, `5s`, `1m`, `2h`, `3d`; a bare number is milliseconds.
@@ -177,6 +192,9 @@ struct Pending {
 pub struct Writes {
     pub meta: Meta,
     pub mapping: Arc<Mapping>,
+    /// From the settings. Every search needs them, and Wazuh's template
+    /// names hundreds.
+    default_fields: Arc<Vec<String>>,
     next_seq: u64,
     last_lsn: u64,
     pending: Vec<Pending>,
@@ -185,6 +203,19 @@ pub struct Writes {
     last_refresh: Instant,
     /// `index.json` does not have the mapping as it is now.
     meta_dirty: bool,
+}
+
+impl Writes {
+    fn full_meta(&self) -> Meta {
+        Meta {
+            name: self.meta.name.clone(),
+            uuid: self.meta.uuid.clone(),
+            created_ms: self.meta.created_ms,
+            settings: self.meta.settings.clone(),
+            mapping: self.mapping.json.clone(),
+            aliases: self.meta.aliases.clone(),
+        }
+    }
 }
 
 struct Tv {
@@ -285,6 +316,7 @@ impl Idx {
             searcher: RwLock::new(reader.searcher()),
             writes: Mutex::new(Writes {
                 mapping: Arc::new(mapping),
+                default_fields: default_fields(&meta),
                 meta,
                 next_seq,
                 last_lsn: lsn,
@@ -314,15 +346,23 @@ impl Idx {
         lock(&self.writes).meta.name.clone()
     }
 
+    /// A full copy, with the mapping as it is now. Slow; see `with_meta`.
     pub fn meta(&self) -> Meta {
-        let w = lock(&self.writes);
-        let mut m = w.meta.clone();
-        m.mapping = w.mapping.json.clone();
-        m
+        lock(&self.writes).full_meta()
+    }
+
+    /// Reads names, settings and aliases without a copy. Its `mapping` may
+    /// be out of date: use `mapping()`.
+    pub fn with_meta<T>(&self, f: impl FnOnce(&Meta) -> T) -> T {
+        f(&lock(&self.writes).meta)
     }
 
     pub fn mapping(&self) -> Arc<Mapping> {
         lock(&self.writes).mapping.clone()
+    }
+
+    pub fn default_fields(&self) -> Arc<Vec<String>> {
+        lock(&self.writes).default_fields.clone()
     }
 
     pub fn searcher(&self) -> Searcher {
@@ -335,11 +375,12 @@ impl Idx {
     /// Changes settings, mapping or aliases and makes the change durable.
     pub fn change<T>(&self, f: impl FnOnce(&mut Meta, &mut Mapping) -> Result<T>) -> Result<T> {
         let mut w = lock(&self.writes);
-        let mut meta = w.meta.clone();
+        let mut meta = w.full_meta();
         let mut mapping = (*w.mapping).clone();
         let r = f(&mut meta, &mut mapping)?;
         meta.mapping = mapping.json.clone();
         self.save(&meta)?;
+        w.default_fields = default_fields(&meta);
         w.meta = meta;
         w.mapping = Arc::new(mapping);
         w.meta_dirty = false;
@@ -655,10 +696,9 @@ impl Idx {
             w.pending_bytes = 0;
             self.queued_bytes.store(0, Ordering::Relaxed);
             let dirty = hard && std::mem::take(&mut w.meta_dirty);
-            let mut meta = w.meta.clone();
-            meta.mapping = w.mapping.json.clone();
+            let meta = dirty.then(|| w.full_meta());
             let ops = std::mem::take(&mut w.pending);
-            (ops, w.last_lsn, w.next_seq, dirty.then_some(meta))
+            (ops, w.last_lsn, w.next_seq, meta)
         };
         if !ops.is_empty() {
             self.apply(tv, ops, lsn, next_seq)?;
@@ -983,7 +1023,7 @@ mod tests {
             thread_bytes: 20_000_000,
             all: true,
         };
-        let ix = Idx::open(d.path(), meta.clone(), t).unwrap();
+        let ix = Idx::open(d.path(), meta, t).unwrap();
         let mut lsn = 0;
         let mut put = |ix: &Idx, id: &str, v: Value| {
             lsn += 1;
