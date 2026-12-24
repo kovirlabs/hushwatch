@@ -1,0 +1,1 @@
+{"ts":1796119201.0,"uids":["CzvqU433Z7urPD7VW","CXWvrq1Ky8Re98tcD"],"client_addr":"192.0.2.40","server_addr":"192.0.2.1","mac":"02:00:00:00:00:40","host_name":"lamp","requested_addr":"192.0.2.40","assigned_addr":"192.0.2.40","lease_time":3600.0,"msg_types":["DISCOVER","OFFER","REQUEST","ACK"],"duration":0.029999971389770508}

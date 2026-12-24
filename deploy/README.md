@@ -1,6 +1,6 @@
 # The hushwatch prototype
 
-Five containers under the compose project `hushwatch`:
+Up to six containers under the compose project `hushwatch`:
 
 | Service | What it does | Reached at |
 | --- | --- | --- |
@@ -8,6 +8,7 @@ Five containers under the compose project `hushwatch`:
 | `index` | hushwatch-index: storage, search API and search page, in place of the Java indexer | search page `http://127.0.0.1:5680/_ui/`, API `https://127.0.0.1:9280` |
 | `flowlanes` | IPFIX collector | UDP 2055 on `HW_LISTEN_IP` |
 | `engine` | hushwatch-engine: canary, spraying and stuffing, and fast reconnaissance | nothing |
+| `feed` | hushwatch-feed: fetches the sensor's logs over SSH, only with `HW_SENSOR_HOST` | nothing |
 | `dashboard` | The stock Wazuh dashboard, only with `--dashboard` | `https://127.0.0.1:5681` |
 
 The engine only writes down what it finds. Nothing here blocks or changes
@@ -42,6 +43,53 @@ engine found, with the evidence), `hushwatch-engine-status` (its counters).
 A detection `table_full` means that more sources or targets were active at
 once than the engine can follow, so it may have missed something.
 `hushwatch-engine-status` shows what was counted and what was not.
+
+## Sensor
+
+The sensor (`deploy/sensor`) reads hostile traffic, so it is not trusted: it
+gets no key and no address of this machine. This machine connects to it, with
+a key that can only start one program there, which only reads the logs. What
+`feed` writes goes to a volume; `engine` reads it and gives the space back.
+
+First set up `deploy/sensor/README.md` up to "Account for fetching the logs".
+Then here:
+
+1. Set `HW_SENSOR_HOST` in `deploy/.env`.
+2. Write the sensor's host key to `deploy/local/secrets/feed_known_hosts`. Take
+   it from the sensor's own console, not from the network:
+   `echo "SENSOR-ADDRESS $(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"`.
+   With another port than 22 the first word is `[SENSOR-ADDRESS]:PORT`.
+3. Run `deploy/start.sh`. The first time it makes the key pair, and if the host
+   key is missing it stops and prints the public key. That line goes to the
+   sensor, as described there. Then run `deploy/start.sh` again.
+
+```
+docker compose --project-directory deploy logs feed
+docker compose --project-directory deploy exec feed cat /sensor/feed-status.json
+docker compose --project-directory deploy exec engine cat /data/status.json
+```
+
+The first shows why it cannot connect; that it "could not chdir to home
+directory" is meant to be so. In the second, `files_missed` counts
+files the sensor deleted before they were read to the end. The third has
+`heard` (each source, when it was last heard) and `capture` (packets seen and
+dropped, percent missed).
+
+The first time, each log is read from the start of its newest file. After that
+no line is lost or doubled when either side restarts or the connection breaks,
+as long as the break is shorter than the sensor keeps its logs (72 hours). To
+stop using a sensor, empty `HW_SENSOR_HOST` and run
+`docker compose --project-directory deploy --profile sensor rm -sf feed`.
+
+## Silent sources
+
+A source that has sent before and then is silent for longer than its limit is
+reported once as `source_silent`, and its return as `source_heard_again`. Both
+are stored with the detections; nothing else happens. Limits: Suricata 5
+minutes, Zeek and flowlanes 15 minutes, Wazuh 6 hours. Zeek and Suricata write
+about themselves also when the network is quiet, so that is no silence. For a
+network where nobody is at home for hours, raise the limit of `flowlanes`:
+`silent_secs` in `deploy/engine/engine.toml`.
 
 ## Try it
 
@@ -78,4 +126,8 @@ UDP and nobody sends them again.
 - GeoIP: the pipeline's `geoip` step is accepted and does nothing, so alerts
   have no `GeoLocation` and the dashboard's maps are empty.
 - Flow records reach the engine only; they are not stored for searching.
-- Zeek and Suricata on live traffic need a mirror port and are not here.
+- A scan is found when its connections are reported, which is when they end. A
+  connection that never ends is never reported.
+- If the sensor or the gateway sees only one direction of much of the traffic,
+  answers look like traffic nobody asked for. Raise `unasked_factor` under
+  `[rules]`, or name the server in `ignore_sources`.

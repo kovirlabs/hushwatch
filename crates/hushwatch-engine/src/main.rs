@@ -17,8 +17,8 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
   hushwatch-engine once [--rules FILE] FORMAT:FILE ...
                                     read files once and print detections
 
-Formats: zeek-conn zeek-dns zeek-ssl zeek-http zeek-ssh zeek-x509 suricata-eve
-wazuh-alerts flowlanes opencanary
+Formats: zeek-conn zeek-dns zeek-ssl zeek-http zeek-ssh zeek-x509 zeek-dhcp
+zeek-stats zeek-capture-loss suricata-eve wazuh-alerts flowlanes opencanary
 ";
 
 fn main() -> ExitCode {

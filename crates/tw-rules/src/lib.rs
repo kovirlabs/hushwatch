@@ -9,10 +9,23 @@
 //! | `stuffing` | one account fails to sign in from many sources | medium |
 //! | `host_sweep` | an internal host reaches many hosts | medium |
 //! | `port_sweep` | an internal host tries many ports of one host | medium |
+//! | `late_events` | one of these had many events that came too late to tell whether they belong together | medium |
 //! | `table_full` | more sources, accounts or targets at once than a window can follow, so that another finding may have been missed | medium |
 //!
 //! Time is the events' own, so the same input gives the same detections. An
 //! event from the future is the exception; see [`Rules::see`].
+//!
+//! Several sources report the same connection. Each direction of it counts
+//! once, at the time it began. An answer does not count, but only evidence
+//! makes something an answer: a tool that saw the other side begin, the other
+//! direction seen earlier, or a broadcast that asked for it. Ports are no
+//! evidence, since whoever scans chooses his own; what only looks like an
+//! answer waits for evidence, and without any is counted by itself, as is a
+//! connection that was under way when it was first seen. No source
+//! is ahead of the others, so that the rest still count when one falls silent.
+//!
+//! A connection is told when it ends, so events can be hours late. They are
+//! judged among those of their own time; see `window.rs`.
 //!
 //! Memory is bounded, so a flood that is large enough can always push out
 //! what the rules know of somebody else. It cannot do so unseen: that is what
@@ -21,18 +34,23 @@
 #![forbid(unsafe_code)]
 
 mod config;
+mod known;
+mod window;
 
 pub use config::Config;
+use config::Threshold;
 
+use known::{Counted, Known, Report, Verdict};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::net::IpAddr;
 use std::sync::Arc;
 use tw_event::{Event, Flow, Source, proto};
 use tw_key::EntityId;
-use tw_window::{Distinct, Limits, Lost};
+use tw_window::{Limits, Lost};
+use window::{Hit, Window};
 
 const SECOND: i64 = 1_000_000;
 
@@ -84,7 +102,6 @@ pub struct Stats {
 
 /// An event as text: far smaller than as a parsed value.
 type Raw = Arc<str>;
-type Window<K, V> = Distinct<K, V, Raw>;
 
 pub struct Rules {
     cfg: Config,
@@ -92,14 +109,35 @@ pub struct Rules {
     stuffing: Window<String, IpAddr>,
     hosts: Window<IpAddr, IpAddr>,
     ports: Window<(IpAddr, IpAddr), (u8, u16)>,
+    /// Traffic nobody asked for: hosts by source and port, hosts by source,
+    /// and ports.
+    unasked_hosts_port: Window<(IpAddr, u8, u16), IpAddr>,
+    unasked_hosts: Window<IpAddr, IpAddr>,
+    unasked_ports: Window<(IpAddr, IpAddr), (u8, u16)>,
+    known: Known,
+    waiting: VecDeque<Waiting>,
+    /// The latest time any event has told of.
+    latest: i64,
     /// When each finding was last reported, and how large it was.
     reported: HashMap<(&'static str, String), (i64, usize)>,
     /// The latest believable time of an event, and this machine's time when
     /// it was seen.
     clock: Option<(i64, i64)>,
     /// Entities each window had lost when that was last looked at.
-    lost: [u64; 4],
+    lost: [u64; WINDOWS],
     stats: Stats,
+}
+
+const WINDOWS: usize = 7;
+
+/// Something that may be an answer, until there has been time to hear of the
+/// question.
+struct Waiting {
+    until: i64,
+    ts: i64,
+    report: Report,
+    under_way: bool,
+    raw: Raw,
 }
 
 /// A finding before it is known to be new.
@@ -139,66 +177,208 @@ fn source_of(e: &Event) -> Option<IpAddr> {
         .map(folded)
 }
 
+/// Who did what an event tells of, and in brackets what else helps to find the
+/// device. Names are chosen by the device: they are shown shortened and
+/// escaped, and only say who it is when nothing else does.
+fn culprit(e: &Event) -> (Option<String>, String) {
+    let c = e.client.clone().unwrap_or_default();
+    let addr = source_of(e).or(c.addr);
+    let name = [&c.host_name, &c.alias].into_iter().flatten().next();
+    let id = match (addr, c.mac, name) {
+        (Some(a), ..) => EntityId::address(a).to_string(),
+        (None, Some(m), _) => EntityId::Mac(m).to_string(),
+        (None, None, Some(n)) => {
+            let n = format!("{:?}", short(&n.to_lowercase()));
+            let id = EntityId::Claimed(n.trim_matches('"').to_string());
+            return (Some(id.to_string()), String::new());
+        }
+        (None, None, None) => return (None, String::new()),
+    };
+    let shown = |n: &String| {
+        let more = if n.chars().count() > 40 { "..." } else { "" };
+        format!("{:?}{more}", n.chars().take(40).collect::<String>())
+    };
+    let mac = c.mac.filter(|_| addr.is_some());
+    let alias = c.alias.as_ref().filter(|a| c.host_name.as_ref() != Some(a));
+    let about: Vec<String> = [
+        mac.map(|m| EntityId::Mac(m).to_string()),
+        (c.host_name.as_ref()).map(|n| format!("calls itself {}", shown(n))),
+        alias.map(|n| format!("in UniFi {}", shown(n))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if about.is_empty() {
+        return (Some(id), String::new());
+    }
+    (Some(id), format!(" ({})", about.join(", ")))
+}
+
 /// First port of the range clients take their own port from. Linux starts
 /// at 32768; Windows and macOS at 49152.
 const EPHEMERAL: u16 = 32768;
 
-/// Whether this is a reply. IPFIX reports each direction as a flow of its
-/// own, without saying who began. Then a low port talking to a client's
-/// port is taken for the server, unless the flow is an unanswered opening
-/// packet.
-///
-/// A scan sent from a low port and answered is taken for replies: that is a
-/// known gap for flow records. Zeek and Suricata say who began.
-fn is_reply(e: &Event, f: &Flow) -> bool {
-    if e.source != Source::Flowlanes {
-        return false;
+/// What the report of a connection says about who began it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Began {
+    /// The source saw the first side begin.
+    First,
+    /// It did not see the beginning, or does not say. The first side is the
+    /// one that was heard first.
+    Unknown,
+    /// Data went both ways, but nobody saw the beginning: a connection from
+    /// before the sensor was started.
+    UnderWay,
+}
+
+/// The flow with the side first that began it, or was heard first.
+fn sides(e: &Event, mut f: Flow) -> (Flow, Began) {
+    let r = &e.raw;
+    let known = |b| if b { Began::First } else { Began::Unknown };
+    let flags = |p| text(r, p).and_then(|x| u8::from_str_radix(x, 16).ok());
+    let began = match (e.source, f.proto, r["history"].as_str()) {
+        (Source::Zeek, _, None) => Began::First,
+        // Capital letters are the first side's: S is its opening packet, H one
+        // that answers such a packet, D data. Small ones are the other's.
+        (Source::Zeek, proto::TCP, Some(h)) if h.contains('S') => Began::First,
+        // Data both ways, which nobody sends who was only knocked at. If the
+        // other side has accepted, this one had asked.
+        (Source::Zeek, proto::TCP, Some(h)) if h.contains('D') && h.contains('d') => {
+            if h.contains('h') {
+                Began::First
+            } else {
+                Began::UnderWay
+            }
+        }
+        // Zeek has turned it around, only because of the ports. The small
+        // letters are from who was heard first, and h proves nothing: anyone
+        // can send a SYN-ACK.
+        (Source::Zeek, _, Some(h)) if h.contains('^') => {
+            std::mem::swap(&mut f.src_ip, &mut f.dst_ip);
+            std::mem::swap(&mut f.src_port, &mut f.dst_port);
+            Began::Unknown
+        }
+        (Source::Zeek, proto::TCP, _) => Began::Unknown,
+        (Source::Zeek, _, Some(h)) => known(h.contains('d')),
+        (Source::Suricata, proto::TCP, _) => {
+            let (a, b) = (flags("tcp.tcp_flags_ts"), flags("tcp.tcp_flags_tc"));
+            match (a.unwrap_or(0), b.unwrap_or(0)) {
+                (a, _) if a & 0x02 != 0 => Began::First,
+                (a, b) if a & b & 0x08 != 0 => Began::UnderWay,
+                _ => Began::Unknown,
+            }
+        }
+        (Source::Suricata, _, _) => {
+            known(r["flow"]["pkts_toclient"].as_u64().is_some_and(|n| n > 0))
+        }
+        // An opening packet that nobody answered.
+        (Source::Flowlanes, proto::TCP, _) => {
+            let bits = r["fields"]["tcpControlBits"].as_u64();
+            known(bits.is_some_and(|b| b & 0x12 == 0x02))
+        }
+        _ => Began::Unknown,
+    };
+    (f, began)
+}
+
+/// Whether this ICMP message neither asks a host nor answers one: errors, which
+/// nobody answers, and looking for neighbours, which routers do all the time
+/// and which is what ARP is for IPv4. This is what the message is, not a guess.
+/// Requests are echo, router solicitation, timestamp, information, mask and
+/// extended echo; for IPv6 echo, node information and extended echo.
+fn no_request(f: &Flow) -> bool {
+    let requests: &[u8] = if f.proto == proto::ICMP6 {
+        &[128, 139, 160]
+    } else {
+        &[8, 10, 13, 15, 17, 42]
+    };
+    f.icmp.is_some_and(|i| !requests.contains(&i.icmp_type)) && !known::icmp_answer(f)
+}
+
+/// Packets of the first side, as far as told.
+fn packets(e: &Event) -> u64 {
+    let n = match e.source {
+        Source::Zeek => &e.raw["orig_pkts"],
+        Source::Suricata => &e.raw["flow"]["pkts_toserver"],
+        _ => &e.raw["fields"]["packetDeltaCount"],
+    };
+    n.as_u64().unwrap_or(1).max(1)
+}
+
+/// Whether the ports are those of a server that answers a client.
+fn looks_like_answer(f: &Flow) -> bool {
+    if f.icmp.is_some() {
+        return known::icmp_answer(f);
     }
-    if let Some(i) = f.icmp {
-        // Echo reply and errors, not requests.
-        return !matches!(i.icmp_type, 8 | 128);
-    }
-    let flags = e.raw["fields"]["tcpControlBits"].as_u64();
-    if f.proto == proto::TCP && flags.is_some_and(|b| b & 0x12 == 0x02) {
-        return false;
-    }
-    match (f.src_port, f.dst_port) {
-        (Some(a), Some(b)) => (a < 1024 && b >= 1024) || (a < EPHEMERAL && b >= EPHEMERAL),
+    match (f.proto, f.src_port, f.dst_port) {
+        // DHCP.
+        (proto::UDP, Some(67), Some(68)) | (proto::UDP, Some(547), Some(546)) => true,
+        (_, Some(a), Some(b)) => (a < 1024 && b >= 1024) || (a < EPHEMERAL && b >= EPHEMERAL),
         _ => false,
+    }
+}
+
+/// Whether they are those of a client that asks a server.
+fn looks_like_question(f: &Flow) -> bool {
+    let turned = Flow {
+        src_port: f.dst_port,
+        dst_port: f.src_port,
+        ..*f
+    };
+    match f.icmp {
+        Some(_) => !looks_like_answer(f),
+        None => f.src_port.is_none() || looks_like_answer(&turned),
+    }
+}
+
+/// Whether the event is somebody using a name. Others only repeat it: an alert
+/// or a file goes from server to client, and a certificate belongs to nobody.
+fn uses_name(e: &Event) -> bool {
+    match e.source {
+        Source::Zeek => matches!(e.kind.as_str(), "dns" | "ssl" | "http"),
+        Source::Suricata => matches!(e.kind.as_str(), "dns" | "tls" | "http"),
+        _ => true,
     }
 }
 
 impl Rules {
     pub fn new(cfg: Config) -> Rules {
         let l = &cfg.limits;
-        let max = |threshold: usize| Limits {
-            keys: l.max_entities,
-            close: threshold.div_ceil(2).max(2),
-            values: l.max_values,
-            total: l.max_total_values,
-            evidence: cfg.evidence_max,
-            bytes: l.max_evidence_bytes,
-        };
+        fn window<K, V>(cfg: &Config, t: Threshold, factor: usize, share: usize) -> Window<K, V>
+        where
+            K: Clone + Eq + Hash + Ord,
+            V: Clone + Eq + Hash + Ord,
+        {
+            let l = &cfg.limits;
+            let most = l.max_values.min(l.max_total_values);
+            let threshold = t.threshold.saturating_mul(factor).min(most);
+            let max = Limits {
+                keys: l.max_entities,
+                close: threshold.div_ceil(2).max(2),
+                values: l.max_values,
+                total: (l.max_total_values / share).max(threshold),
+                evidence: cfg.evidence_max,
+                bytes: l.max_evidence_bytes / share,
+            };
+            Window::new(threshold, t.window_secs * SECOND, max)
+        }
+        // Normally there is little that nobody asked for, so it gets a quarter
+        // of the room.
+        let more = cfg.unasked_factor;
         Rules {
-            spraying: Distinct::new(
-                cfg.spraying.window_secs * SECOND,
-                max(cfg.spraying.threshold),
-            ),
-            stuffing: Distinct::new(
-                cfg.stuffing.window_secs * SECOND,
-                max(cfg.stuffing.threshold),
-            ),
-            hosts: Distinct::new(
-                cfg.host_sweep.window_secs * SECOND,
-                max(cfg.host_sweep.threshold),
-            ),
-            ports: Distinct::new(
-                cfg.port_sweep.window_secs * SECOND,
-                max(cfg.port_sweep.threshold),
-            ),
+            spraying: window(&cfg, cfg.spraying, 1, 1),
+            stuffing: window(&cfg, cfg.stuffing, 1, 1),
+            hosts: window(&cfg, cfg.host_sweep, 1, 1),
+            ports: window(&cfg, cfg.port_sweep, 1, 1),
+            unasked_hosts_port: window(&cfg, cfg.host_sweep, 1, 4),
+            unasked_hosts: window(&cfg, cfg.host_sweep, more, 4),
+            unasked_ports: window(&cfg, cfg.port_sweep, more, 4),
+            known: Known::new(l.max_connections),
+            waiting: VecDeque::new(),
+            latest: i64::MIN,
             reported: HashMap::new(),
             clock: None,
-            lost: [0; 4],
+            lost: [0; WINDOWS],
             stats: Stats::default(),
             cfg,
         }
@@ -206,17 +386,13 @@ impl Rules {
 
     pub fn stats(&self) -> Stats {
         let mut s = self.stats.clone();
-        for l in [
-            self.spraying.lost,
-            self.stuffing.lost,
-            self.hosts.lost,
-            self.ports.lost,
-        ] {
+        for (_, l, _, late) in self.windows() {
+            // Being late for the live window is no loss.
             let Lost {
-                late,
                 values,
                 keys,
                 evidence,
+                late: _,
             } = l;
             for (k, n) in [
                 ("late", late),
@@ -230,6 +406,26 @@ impl Rules {
             }
         }
         s
+    }
+
+    /// Name, losses, entities and late events of each window.
+    fn windows(&self) -> [(&'static str, Lost, usize, u64); WINDOWS] {
+        fn of<K, V>(name: &'static str, w: &Window<K, V>) -> (&'static str, Lost, usize, u64)
+        where
+            K: Clone + Eq + Hash + Ord,
+            V: Clone + Eq + Hash + Ord,
+        {
+            (name, w.live.lost, w.live.keys(), w.late)
+        }
+        [
+            of("spraying", &self.spraying),
+            of("stuffing", &self.stuffing),
+            of("host_sweep", &self.hosts),
+            of("port_sweep", &self.ports),
+            of("host_sweep", &self.unasked_hosts_port),
+            of("host_sweep", &self.unasked_hosts),
+            of("port_sweep", &self.unasked_ports),
+        ]
     }
 
     /// The time to use for an event dated `ts`, if there is one.
@@ -263,12 +459,30 @@ impl Rules {
             return self.skip("no_time");
         };
         let believed = self.believable(ts, now);
+        // It cannot have ended later than now, whatever it says.
+        let told = believed.max(believed.and(e.end_micros).map(|t| t.min(now)));
+        self.latest = self.latest.max(told.unwrap_or(i64::MIN));
+        let mut out = self.judge_waiting(false);
+        out.extend(self.look(e, believed, now));
+        out
+    }
+
+    /// Judges what still waits for a report of the question. Call it when
+    /// there are no more events.
+    pub fn finish(&mut self) -> Vec<Detection> {
+        self.judge_waiting(true)
+    }
+
+    fn look(&mut self, e: &Event, believed: Option<i64>, now: i64) -> Vec<Detection> {
         if let Some(a) = source_of(e)
             && self.cfg.ignore_sources.iter().any(|n| n.contains(&a))
         {
             return self.skip("ignored_source");
         }
         let mut found: Vec<Found> = Vec::new();
+        if self.asks_for_others(e) {
+            return self.skip("resolver");
+        }
         let canary = self.canary(e);
         // Nothing has told the time yet: only a rule without a window can
         // look at it. The next event that can be believed changes that.
@@ -284,7 +498,7 @@ impl Rules {
             return self.skip("sign_in_without_source_or_account");
         }
         if self.is_connection(e)
-            && let Err(why) = self.recon(e, ts, &mut found)
+            && let Err(why) = self.recon(e, ts, now, &mut found)
         {
             return self.skip(why);
         }
@@ -358,13 +572,9 @@ impl Rules {
 
     /// Says so when a window has had to forget an entity it was following.
     fn table_full(&mut self, found: &mut Vec<Found>) {
-        let now = [
-            ("spraying", self.spraying.lost.keys, self.spraying.keys()),
-            ("stuffing", self.stuffing.lost.keys, self.stuffing.keys()),
-            ("host_sweep", self.hosts.lost.keys, self.hosts.keys()),
-            ("port_sweep", self.ports.lost.keys, self.ports.keys()),
-        ];
-        for ((rule, lost, keys), before) in now.into_iter().zip(&mut self.lost) {
+        let now = self.windows();
+        for ((rule, lost, keys, _), before) in now.into_iter().zip(&mut self.lost) {
+            let lost = lost.keys;
             if std::mem::replace(before, lost) == lost {
                 continue;
             }
@@ -387,6 +597,18 @@ impl Rules {
 
     // ---- 1: canary ----
 
+    fn canary_name<'a>(&self, e: &'a Event) -> Option<&'a String> {
+        let names = &self.cfg.canary.domains;
+        let hit = |d: &&String| names.iter().any(|x| x.eq_ignore_ascii_case(d));
+        e.domains.iter().filter(|_| uses_name(e)).find(hit)
+    }
+
+    /// Whether a resolver passes on somebody's question for a canary name.
+    fn asks_for_others(&self, e: &Event) -> bool {
+        let resolver = |a| self.cfg.canary.resolvers.iter().any(|n| n.contains(&a));
+        e.kind == "dns" && source_of(e).is_some_and(resolver) && self.canary_name(e).is_some()
+    }
+
     fn canary(&self, e: &Event) -> Option<Found> {
         let c = &self.cfg.canary;
         let what = if e.source == Source::Opencanary {
@@ -407,26 +629,33 @@ impl Rules {
             let hit = c.accounts.iter().any(|x| x.eq_ignore_ascii_case(a));
             hit.then(|| format!("canary account {a}"))
         };
-        let domain = || {
-            let hit = |d: &String| c.domains.iter().any(|x| x.eq_ignore_ascii_case(d));
-            let d = e.domains.iter().find(|d| hit(d))?;
-            Some(format!("canary name {d}"))
-        };
+        let domain = || Some(format!("canary name {}", self.canary_name(e)?));
         let rule = || {
             let id = text(&e.raw, "rule.id").filter(|_| e.source == Source::Wazuh)?;
             let hit = c.wazuh_rules.iter().any(|x| x == id);
             hit.then(|| format!("canary rule {id}"))
         };
         let what = what.or_else(account).or_else(domain).or_else(rule)?;
-        let who = match source_of(e) {
-            Some(a) => EntityId::address(a).to_string(),
-            None => EntityId::host(&short(e.host.as_deref().unwrap_or("unknown")))?.to_string(),
+        let (who, about) = culprit(e);
+        let (entity, summary) = match who {
+            Some(who) => {
+                let s = format!("{who}{about} touched {what}");
+                (who, s)
+            }
+            None => {
+                let host = short(e.host.as_deref().unwrap_or("unknown"));
+                let host = EntityId::host(&host).map_or("host:unknown".into(), |h| h.to_string());
+                let s = format!(
+                    "{what} was touched, reported by {host}; the event does not say by whom"
+                );
+                (host, s)
+            }
         };
         Some(Found {
             rule: "canary",
             confidence: Confidence::High,
-            summary: format!("{who} touched {what}"),
-            entity: who,
+            summary,
+            entity,
             counted: "canary touches",
             threshold: 1,
             window_secs: 0,
@@ -457,52 +686,25 @@ impl Rules {
             return false;
         };
         let account = short(&account);
-        let max = self.cfg.evidence_max;
         let raw = self.raw(e);
+        let clock = self.latest;
+        let max = self.cfg.evidence_max;
+        let who = EntityId::address(src).to_string();
         let t = self.cfg.spraying;
-        let n = self.spraying.add(&src, ts, account.clone(), raw.clone());
-        if n >= t.threshold {
-            let who = EntityId::address(src).to_string();
-            let summary = format!(
-                "{who} failed to sign in to {n} accounts in {} s",
-                t.window_secs
-            );
-            let (values, evidence) = shown(&self.spraying, &src, max, |a| a.clone());
-            found.push(Found {
-                rule: "spraying",
-                confidence: Confidence::Medium,
-                entity: who,
-                summary,
-                counted: "accounts",
-                threshold: t.threshold,
-                window_secs: t.window_secs,
-                observed: n,
-                values,
-                evidence,
-            });
-        }
+        let hit = (self.spraying).add(&src, ts, clock, account.clone(), raw.clone());
+        found.extend(hit.map(|h| {
+            let what = |n, s| format!("{who} failed to sign in to {n} accounts in {s} s");
+            finding("spraying", &who, "accounts", t, h, max, what, |a| a.clone())
+        }));
+        let who = format!("account:{account}");
         let t = self.cfg.stuffing;
-        let n = self.stuffing.add(&account, ts, src, raw);
-        if n >= t.threshold {
-            let who = format!("account:{account}");
-            let summary = format!(
-                "{who} failed to sign in from {n} sources in {} s",
-                t.window_secs
-            );
-            let (values, evidence) = shown(&self.stuffing, &account, max, |a| a.to_string());
-            found.push(Found {
-                rule: "stuffing",
-                confidence: Confidence::Medium,
-                entity: who,
-                summary,
-                counted: "sources",
-                threshold: t.threshold,
-                window_secs: t.window_secs,
-                observed: n,
-                values,
-                evidence,
-            });
-        }
+        let hit = self.stuffing.add(&account, ts, clock, src, raw);
+        found.extend(hit.map(|h| {
+            let what = |n, s| format!("{who} failed to sign in from {n} sources in {s} s");
+            finding("stuffing", &who, "sources", t, h, max, what, |a| {
+                a.to_string()
+            })
+        }));
         true
     }
 
@@ -518,73 +720,207 @@ impl Rules {
             }
     }
 
-    fn recon(&mut self, e: &Event, ts: i64, found: &mut Vec<Found>) -> Result<(), &'static str> {
+    fn recon(
+        &mut self,
+        e: &Event,
+        ts: i64,
+        now: i64,
+        found: &mut Vec<Found>,
+    ) -> Result<(), &'static str> {
         let Some(f) = e.flow else {
             return Err("not_relevant");
         };
-        let (src, dst) = (folded(f.src_ip), folded(f.dst_ip));
-        let inside = |a: &IpAddr| self.cfg.internal.iter().any(|n| n.contains(a));
-        if !inside(&src) {
-            return Err("source_not_internal");
-        }
-        let group = match dst {
+        let (mut f, began) = sides(e, f);
+        (f.src_ip, f.dst_ip) = (folded(f.src_ip), folded(f.dst_ip));
+        // Not later than the time of day: a forged end would make every later
+        // connection between these ports look like this one.
+        let end = e.end_micros.map_or(ts, |t| t.min(now)).max(ts);
+        let group = match f.dst_ip {
             IpAddr::V4(a) => a.is_multicast() || a.is_broadcast() || a.octets()[3] == 255,
             IpAddr::V6(a) => a.is_multicast(),
         };
         if group {
+            if f.proto == proto::UDP {
+                self.known.note_ask(&f, e.source, packets(e), ts, end);
+            }
             return Err("multicast_or_broadcast");
         }
-        if is_reply(e, &f) {
+        if no_request(&f) {
             return Err("reply");
         }
-        let max = self.cfg.evidence_max;
-        let raw = self.raw(e);
+        let report = Report {
+            flow: f,
+            begin: ts,
+            end,
+            sure: began == Began::First,
+            source: e.source,
+        };
+        // Also from outside, since the inside may only be answering.
+        self.known.note(&report);
+        if !self.cfg.internal.iter().any(|n| n.contains(&f.src_ip)) {
+            return Err("source_not_internal");
+        }
+        // Whoever looks like asking is counted, so there is nothing to wait
+        // for. That can be wrong, but it hides nobody.
+        let under_way = began == Began::UnderWay;
+        if report.sure || (looks_like_question(&f) && !under_way) {
+            if !report.sure && self.known.verdict(&report) == Verdict::Answered {
+                return Err("reply");
+            }
+            let raw = self.raw(e);
+            return self.reaches(&report, ts, raw, Counted::Yes, false, found);
+        }
+        self.waiting.push_back(Waiting {
+            until: self.latest + self.cfg.unasked_wait_secs * SECOND,
+            ts,
+            report,
+            under_way,
+            raw: self.raw(e),
+        });
+        Ok(())
+    }
+
+    /// Judges what has waited long enough, or everything.
+    fn judge_waiting(&mut self, all: bool) -> Vec<Detection> {
+        let mut out = Vec::new();
+        loop {
+            let full = self.waiting.len() > self.cfg.limits.max_waiting;
+            let due = |w: &Waiting| all || full || w.until <= self.latest;
+            if !self.waiting.front().is_some_and(due) {
+                return out;
+            }
+            let Some(w) = self.waiting.pop_front() else {
+                return out;
+            };
+            let how = match self.known.verdict(&w.report) {
+                Verdict::Answered => None,
+                Verdict::Began => Some(Counted::Yes),
+                Verdict::Unknown if w.under_way || looks_like_answer(&w.report.flow) => {
+                    Some(Counted::Unasked)
+                }
+                Verdict::Unknown => Some(Counted::Yes),
+            };
+            let mut found = Vec::new();
+            let r = match how {
+                None => Err("reply"),
+                Some(how) => self.reaches(&w.report, w.ts, w.raw, how, w.under_way, &mut found),
+            };
+            if let Err(why) = r {
+                self.skip(why);
+            }
+            self.table_full(&mut found);
+            out.extend(found.into_iter().filter_map(|f| self.report(f, w.ts)));
+        }
+    }
+
+    /// Counts that somebody inside reached out to a host and a port.
+    #[allow(clippy::too_many_arguments)]
+    fn reaches(
+        &mut self,
+        r: &Report,
+        ts: i64,
+        raw: Raw,
+        how: Counted,
+        under_way: bool,
+        found: &mut Vec<Found>,
+    ) -> Result<(), &'static str> {
+        if !self.known.count(r, how) {
+            return Err("same_connection");
+        }
+        let (src, dst, proto) = (r.flow.src_ip, r.flow.dst_ip, r.flow.proto);
+        let who = EntityId::address(src).to_string();
+        let unasked = how == Counted::Unasked;
+        let from = match r.flow.src_port.filter(|_| unasked) {
+            Some(p) => format!(" from port {p}, with no question or beginning seen,"),
+            None => String::new(),
+        };
+        let (clock, max) = (self.latest, self.cfg.evidence_max);
         // Browsing reaches many outside hosts; only inside hosts are counted
         // unless the configuration says otherwise.
-        if self.cfg.host_sweep_external || inside(&dst) {
-            let t = self.cfg.host_sweep;
-            let n = self.hosts.add(&src, ts, dst, raw.clone());
-            if n >= t.threshold {
-                let who = EntityId::address(src).to_string();
-                let summary = format!("{who} reached {n} hosts in {} s", t.window_secs);
-                let (values, evidence) = shown(&self.hosts, &src, max, |a| a.to_string());
-                found.push(Found {
-                    rule: "host_sweep",
-                    confidence: Confidence::Medium,
-                    entity: who,
-                    summary,
-                    counted: "hosts",
-                    threshold: t.threshold,
-                    window_secs: t.window_secs,
-                    observed: n,
-                    values,
-                    evidence,
-                });
-            }
+        let inside = self.cfg.internal.iter().any(|n| n.contains(&dst));
+        if self.cfg.host_sweep_external || inside {
+            let mut t = self.cfg.host_sweep;
+            let hit = if unasked {
+                let port = (src, proto, r.flow.dst_port.unwrap_or(0));
+                // After a restart of the sensor a hub is seen in the middle of
+                // talking to all its devices, on one port.
+                let one = if under_way {
+                    None
+                } else {
+                    (self.unasked_hosts_port).add(&port, ts, clock, dst, raw.clone())
+                };
+                let any = (self.unasked_hosts).add(&src, ts, clock, dst, raw.clone());
+                if one.is_none() {
+                    t.threshold = self.unasked_hosts.threshold();
+                }
+                one.or(any)
+            } else {
+                self.hosts.add(&src, ts, clock, dst, raw.clone())
+            };
+            found.extend(hit.map(|h| {
+                let what = |n, s| format!("{who} reached{from} {n} hosts in {s} s");
+                finding("host_sweep", &who, "hosts", t, h, max, what, |a| {
+                    a.to_string()
+                })
+            }));
         }
-        if let Some(port) = f.dst_port {
-            let t = self.cfg.port_sweep;
-            let key = (src, dst);
-            let n = self.ports.add(&key, ts, (f.proto, port), raw);
-            if n >= t.threshold {
-                let who = EntityId::address(src).to_string();
-                let summary = format!("{who} tried {n} ports of {dst} in {} s", t.window_secs);
-                let (values, evidence) = shown(&self.ports, &key, max, |(p, n)| format!("{p}/{n}"));
-                found.push(Found {
-                    rule: "port_sweep",
-                    confidence: Confidence::Medium,
-                    entity: who,
-                    summary,
-                    counted: "ports",
-                    threshold: t.threshold,
-                    window_secs: t.window_secs,
-                    observed: n,
-                    values,
-                    evidence,
-                });
-            }
+        if let Some(port) = r.flow.dst_port {
+            let mut t = self.cfg.port_sweep;
+            let w = if unasked {
+                t.threshold = self.unasked_ports.threshold();
+                &mut self.unasked_ports
+            } else {
+                &mut self.ports
+            };
+            let hit = w.add(&(src, dst), ts, clock, (proto, port), raw);
+            found.extend(hit.map(|h| {
+                let what = |n, s| format!("{who} tried{from} {n} ports of {dst} in {s} s");
+                let port = |(p, n): &(u8, u16)| format!("{p}/{n}");
+                finding("port_sweep", &who, "ports", t, h, max, what, port)
+            }));
         }
         Ok(())
+    }
+}
+
+/// Makes a finding of a threshold that was reached. `what` says it in words,
+/// given the number and the seconds.
+#[allow(clippy::too_many_arguments)]
+fn finding<V>(
+    rule: &'static str,
+    who: &str,
+    counted: &'static str,
+    t: Threshold,
+    h: Hit<V>,
+    max: usize,
+    what: impl Fn(usize, i64) -> String,
+    name: impl Fn(&V) -> String,
+) -> Found {
+    let mut bytes = 0;
+    let evidence = h.evidence.iter().take(max).take_while(|e| {
+        bytes += e.len();
+        bytes <= MAX_SHOWN
+    });
+    let (rule, summary) = if h.late {
+        let n = h.n;
+        let s = format!(
+            "{who}: {n} {counted} were reported too late to tell whether this is a {rule}; connections may have been held open to hide one"
+        );
+        ("late_events", s)
+    } else {
+        (rule, what(h.n, t.window_secs))
+    };
+    Found {
+        rule,
+        confidence: Confidence::Medium,
+        entity: who.into(),
+        summary,
+        counted,
+        threshold: t.threshold,
+        window_secs: t.window_secs,
+        observed: h.n,
+        values: h.values.iter().take(max).map(name).collect(),
+        evidence: evidence.map(parsed).collect(),
     }
 }
 
@@ -624,29 +960,4 @@ fn short(name: &str) -> String {
     name.hash(&mut h);
     let start = start_of(name, 100);
     format!("{start}...{:016x}", h.finish())
-}
-
-fn shown<K, V>(
-    w: &Window<K, V>,
-    k: &K,
-    max: usize,
-    f: impl Fn(&V) -> String,
-) -> (Vec<String>, Vec<Value>)
-where
-    K: Clone + Eq + Hash + Ord,
-    V: Clone + Eq + Hash + Ord,
-{
-    let all = w.values(k);
-    let values = all.iter().take(max).map(|v| f(v.0)).collect();
-    let mut bytes = 0;
-    let evidence = all
-        .iter()
-        .filter_map(|v| v.2)
-        .take(max)
-        .take_while(|e| {
-            bytes += e.len();
-            bytes <= MAX_SHOWN
-        })
-        .map(parsed);
-    (values, evidence.collect())
 }

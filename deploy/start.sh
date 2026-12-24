@@ -7,7 +7,7 @@ umask 077
 profile= build=--build
 for a in "$@"; do
   case $a in
-    --dashboard) profile="--profile dashboard" ;;
+    --dashboard) profile="$profile --profile dashboard" ;;
     --no-build) build= ;;
     *) sed -n '2,3p' "$0"; exit 2 ;;
   esac
@@ -49,6 +49,24 @@ cmp -s local/secrets/users.new local/secrets/users || cat local/secrets/users.ne
 rm local/secrets/users.new
 printf 'INDEXER_PASSWORD=%s\nAPI_PASSWORD=%s\n' "$(s wazuh_password)" "$(s wazuh_api_password)" > local/secrets/manager.env
 printf 'DASHBOARD_PASSWORD=%s\nAPI_PASSWORD=%s\n' "$(s dashboard_password)" "$(s wazuh_api_password)" > local/secrets/dashboard.env
+
+sensor=$(get HW_SENSOR_HOST)
+if [ -n "$sensor" ]; then
+  profile="$profile --profile sensor"
+  key=local/secrets/feed_key
+  [ -s $key ] || ssh-keygen -q -t ed25519 -N '' -C hushwatch-feed -f $key
+  [ -s local/secrets/feed_known_hosts ] || {
+    echo "The sensor's host key is missing: write it to deploy/local/secrets/feed_known_hosts." >&2
+    echo "The sensor needs this key: $(cat $key.pub)" >&2
+    echo "Both are described in deploy/README.md, under Sensor." >&2
+    exit 1
+  }
+  # ssh accepts a key that others can read only if it belongs to somebody
+  # else, which it does for the user in the container.
+  chmod 755 local/secrets
+  chmod 644 $key local/secrets/feed_known_hosts
+  chmod 700 local
+fi
 
 ca=local/certs/ca
 if [ ! -s $ca.pem ]; then

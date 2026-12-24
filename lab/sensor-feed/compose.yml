@@ -1,0 +1,50 @@
+# Throwaway: a stand-in sensor, the real hushwatch-feed and hushwatch-engine,
+# and a stand-in index. run.py starts and removes it. No ports are opened.
+name: hushwatch-r1-e2e
+
+x-common: &common
+  cpuset: "${HW_CPUSET:-}"
+  mem_limit: 512m
+  init: true
+
+services:
+  sensor:
+    <<: *common
+    build: { context: ../.., dockerfile: lab/sensor-feed/Dockerfile }
+    image: hushwatch-r1-e2e/sensor
+    networks: [lan]
+  feed:
+    <<: *common
+    image: hushwatch-r1-e2e/feed
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [lan]
+    environment:
+      HUSHWATCH_FEED_HOST: sensor
+      HUSHWATCH_FEED_LOGS: zeek/conn zeek/dns zeek/dhcp zeek/stats suricata/eve
+      HUSHWATCH_FEED_MAX_MB: "${MAX_MB:-2000}"
+    volumes: ["spool:/sensor"]
+    secrets: [feed_key, feed_known_hosts]
+  engine:
+    <<: *common
+    image: hushwatch-r1-e2e/engine
+    read_only: true
+    cap_drop: [ALL]
+    networks: [inside]
+    volumes: ["spool:/sensor", "state:/data", "${WORK}/engine.toml:/etc/hushwatch/engine.toml:ro"]
+    secrets: [password, ca]
+  index:
+    <<: *common
+    image: hushwatch-r1-e2e/sensor
+    command: ["python3", "-u", "/index.py"]
+    networks: [inside]
+    volumes: ["./index.py:/index.py:ro"]
+
+networks: { lan: {}, inside: {} }
+volumes: { spool: {}, state: {} }
+secrets:
+  feed_key: { file: "${WORK}/feed_key" }
+  feed_known_hosts: { file: "${WORK}/known_hosts" }
+  password: { file: "${WORK}/password" }
+  ca: { file: "${WORK}/ca.pem" }

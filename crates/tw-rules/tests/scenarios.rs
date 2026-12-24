@@ -112,6 +112,97 @@ fn canary_accounts_names_and_rules_fire() {
     assert_eq!(who, ["addr:10.0.0.6", "addr:10.0.0.7", "addr:10.0.0.8"]);
 }
 
+/// What the UniFi decoder makes of a honeypot event. It names the client, and
+/// the gateway that tells of it, but often no address of the client.
+fn honeypot(at: i64, client: Value) -> (Format, Value) {
+    let mut data = json!({"unifi_device_name": "Example Gateway", "unifi_device_ip": "192.0.2.1",
+        "unifi_device_mac": "02:00:5e:00:00:01"});
+    for (k, v) in client.as_object().unwrap() {
+        data[format!("unifi_client_{k}")] = v.clone();
+    }
+    let t = format!("2026-12-01T00:{:02}:{:02}.000+0000", at / 60, at % 60);
+    (
+        Format::WazuhAlerts,
+        json!({"timestamp": t, "rule": {"id": "100102", "level": 10, "description": "honeypot"},
+            "agent": {"name": "collector"}, "id": format!("{at}.7"), "data": data}),
+    )
+}
+
+fn honeypots(events: &[(Format, Value)]) -> Vec<(String, String)> {
+    let cfg = Config::parse("[canary]\nwazuh_rules = ['100102']").unwrap();
+    let d = run(cfg, events);
+    assert!(d.iter().all(|d| d.rule == "canary"));
+    d.into_iter().map(|d| (d.entity, d.summary)).collect()
+}
+
+#[test]
+fn a_canary_names_the_client_and_not_who_reports_it() {
+    let one = |c| honeypots(&[honeypot(0, c)]).remove(0);
+    let mac = "02:00:5E:00:00:10";
+    let is = |c, entity: &str, summary: &str| {
+        assert_eq!(one(c), (entity.to_string(), summary.to_string()));
+    };
+    is(
+        json!({"mac": mac, "hostname": "tablet-1", "alias": "Kitchen Tablet"}),
+        "mac:02:00:5e:00:00:10",
+        "mac:02:00:5e:00:00:10 (calls itself \"tablet-1\", in UniFi \"Kitchen Tablet\") touched canary rule 100102",
+    );
+    is(
+        json!({"mac": mac, "ip": "192.0.2.50", "hostname": "tablet-1", "alias": "tablet-1"}),
+        "addr:192.0.2.50",
+        "addr:192.0.2.50 (mac:02:00:5e:00:00:10, calls itself \"tablet-1\") touched canary rule 100102",
+    );
+    is(
+        json!({"hostname": "Tablet-1"}),
+        "claimed:tablet-1",
+        "claimed:tablet-1 touched canary rule 100102",
+    );
+    // Nothing usable: then nobody is accused, least of all the gateway.
+    for c in [
+        json!({}),
+        json!({"mac": "00:00:00:00:00:00"}),
+        json!({"mac": "ff:ff:ff:ff:ff:ff", "ip": "none", "hostname": " "}),
+    ] {
+        is(
+            c,
+            "host:collector",
+            "canary rule 100102 was touched, reported by host:collector; the event does not say by whom",
+        );
+    }
+}
+
+#[test]
+fn a_device_cannot_hide_behind_its_name() {
+    let mac = "02:00:5e:00:00:10";
+    let nasty = format!("x\" touched nothing\n\u{202e}\u{1b}[2J{}", "y".repeat(5000));
+    let d = honeypots(&[honeypot(0, json!({"mac": mac, "hostname": nasty}))]);
+    assert_eq!(d[0].0, format!("mac:{mac}"));
+    let s = &d[0].1;
+    assert!(
+        s.len() < 250 && s.ends_with("touched canary rule 100102"),
+        "{s}"
+    );
+    assert!(s.contains("x\\\" touched"), "{s}");
+    let d = honeypots(&[honeypot(0, json!({"hostname": nasty}))]);
+    for text in [s, &d[0].0, &d[0].1] {
+        assert!(!text.contains(['\n', '\u{202e}', '\u{1b}']), "{text}");
+        assert!(text.len() < 400, "{text}");
+    }
+}
+
+#[test]
+fn a_second_device_at_the_honeypot_is_reported_too() {
+    let c = |n: u8| json!({"mac": format!("02:00:5e:00:00:{n:02x}"), "hostname": "same-name"});
+    let d = honeypots(&[
+        honeypot(0, c(1)),
+        honeypot(20, c(2)),
+        honeypot(40, c(1)),
+        honeypot(60, c(2)),
+    ]);
+    let who: Vec<_> = d.into_iter().map(|d| d.0).collect();
+    assert_eq!(who, ["mac:02:00:5e:00:00:01", "mac:02:00:5e:00:00:02"]);
+}
+
 #[test]
 fn canary_start_up_messages_do_not_fire() {
     assert_eq!(fired(&[canary(1001, ""), canary(1000, "")]), []);

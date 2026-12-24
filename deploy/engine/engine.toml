@@ -3,6 +3,10 @@
 state = "/data"
 replay_secs = 900
 
+# A source that has sent before and is silent for longer than its limit is
+# reported once. The limit depends on the format, or is set with
+# `silent_secs`; see crates/hushwatch-engine/src/config.rs.
+
 [index]
 url = "https://hushwatch-index:9200"
 user = "engine"
@@ -12,26 +16,95 @@ ca_file = "/run/secrets/ca"
 [[input]]
 path = "/wazuh-logs/alerts/alerts.json"
 format = "wazuh-alerts"
+source = "wazuh"
 
 # Nobody else reads the flows, so their disk space is given back once they
 # have been looked at.
 [[input]]
 path = "/flows/flowlanes.json"
 format = "flowlanes"
+source = "flowlanes"
 consume = true
 
-# Generated events of demo.sh.
+# The sensor's logs, as hushwatch-feed copies them. The sensor reads hostile
+# traffic, so its lines are kept short. All of Zeek's are one source: on a
+# quiet network only `stats` and `capture_loss` grow.
+[[input]]
+path = "/sensor/zeek-conn.log"
+format = "zeek-conn"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/zeek-dns.log"
+format = "zeek-dns"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/zeek-ssl.log"
+format = "zeek-ssl"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/zeek-http.log"
+format = "zeek-http"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/zeek-ssh.log"
+format = "zeek-ssh"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/zeek-x509.log"
+format = "zeek-x509"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/zeek-dhcp.log"
+format = "zeek-dhcp"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/zeek-stats.log"
+format = "zeek-stats"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/zeek-capture_loss.log"
+format = "zeek-capture-loss"
+source = "sensor-zeek"
+max_line_bytes = 262144
+consume = true
+[[input]]
+path = "/sensor/suricata-eve.json"
+format = "suricata-eve"
+source = "sensor-suricata"
+max_line_bytes = 262144
+consume = true
+
+# Generated events of demo.sh, which nobody misses.
 [[input]]
 path = "/demo/opencanary.json"
 format = "opencanary"
+silent_secs = 0
 consume = true
 [[input]]
 path = "/demo/wazuh-alerts.json"
 format = "wazuh-alerts"
+silent_secs = 0
 consume = true
 [[input]]
 path = "/demo/conn.log"
 format = "zeek-conn"
+silent_secs = 0
 consume = true
 
 [rules.canary]

@@ -643,6 +643,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hushwatch-feed"
+version = "0.1.0"
+dependencies = [
+ "fs4 1.1.1",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+]
+
+[[package]]
 name = "hushwatch-index-bench"
 version = "0.1.0"
 dependencies = [
@@ -1931,6 +1943,7 @@ dependencies = [
  "tw-event",
  "tw-ingest",
  "tw-key",
+ "tw-testgen",
  "tw-window",
 ]
 

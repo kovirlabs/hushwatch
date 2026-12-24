@@ -2,7 +2,8 @@
 
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
-use crate::tail::{Place, Tail, free};
+use crate::tail::{MAX_LINE, Place, Tail, free};
+use crate::watch::{Captures, Heard, News, State, Watch};
 use serde_json::{Value, json};
 use stagelanes_arch::{Priority, Topology};
 use stagelanes_pipe::{CorePlan, StageCtx, StageSpec, link, spawn_stage};
@@ -13,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use tw_event::Event;
-use tw_ingest::{Counts, Format, Reject, Tally, read_line};
+use tw_ingest::{Counts, Format, Reject, Tally, capture, read_bytes};
 use tw_rules::{Detection, Rules};
 
 /// Entries between two stages. Few, because each can hold a large event.
@@ -68,6 +69,14 @@ struct Shared {
     without_evidence: AtomicU64,
     set_aside: AtomicU64,
     failed_writes: AtomicU64,
+    /// New lines per input, since `deliver` last looked.
+    heard: Mutex<BTreeMap<usize, Heard>>,
+    /// When the reader last began to go through all inputs.
+    round: Mutex<Option<Instant>>,
+    captures: Mutex<Captures>,
+    names: Vec<String>,
+    /// The sources, as [`Watch::status`] gives them.
+    sources: Mutex<Value>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -126,20 +135,27 @@ impl Engine {
         let client = Client::new(&cfg.index)?;
         std::fs::create_dir_all(&cfg.state).map_err(|e| format!("{}: {e}", cfg.state.display()))?;
         let places = read_places(&cfg.state)?;
-        let shared = Arc::new(Shared::default());
+        let heard = State::read(&cfg.state);
+        let name = |i: &crate::config::Input| i.path.display().to_string();
+        let shared = Arc::new(Shared {
+            names: cfg.inputs.iter().map(name).collect(),
+            ..Shared::default()
+        });
 
         let mut inputs = Vec::new();
         for i in &cfg.inputs {
             let format = Format::from_name(&i.format).ok_or("unknown format")?;
             let name = i.path.display().to_string();
-            let t = Tail::new(i.path.clone(), places.get(&name).copied());
+            let t = Tail::new(i.path.clone(), places.get(&name).copied())
+                .max_line(i.max_line_bytes.unwrap_or(MAX_LINE));
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
                 eprintln!(
                     "hushwatch-engine: {name} was replaced while the engine was stopped; lines may be missing"
                 );
             }
-            inputs.push((name, format, t));
+            let news = News::new(heard.place(&name).filter(|_| !t.lost_place));
+            inputs.push((name, format, t, news));
         }
         let formats: Vec<Format> = inputs.iter().map(|i| i.1).collect();
 
@@ -167,10 +183,28 @@ impl Engine {
             ctx.ready();
             while !s.stop.load(Relaxed) {
                 let mut n = 0;
-                for (input, (_, _, tail)) in inputs.iter_mut().enumerate() {
-                    let r = tail.read(|text, place| line_tx.send(Line { input, text, place }));
+                *lock(&s.round) = Some(Instant::now());
+                for (input, (_, _, tail, news)) in inputs.iter_mut().enumerate() {
+                    let mut new = None;
+                    let r = tail.read(|text, place| {
+                        if news.is_new(place) {
+                            new = Some(place);
+                        }
+                        line_tx.send(Line { input, text, place });
+                    });
+                    if let Some(place) = new {
+                        let h = Heard {
+                            at: Instant::now(),
+                            wall_micros: now_micros(),
+                            place,
+                        };
+                        lock(&s.heard).insert(input, h);
+                    }
                     match r {
-                        Ok(k) => n += k,
+                        Ok(k) => {
+                            news.round(k);
+                            n += k;
+                        }
                         Err(_) => {
                             s.read_errors.fetch_add(1, Relaxed);
                         }
@@ -180,7 +214,7 @@ impl Engine {
                     looked = Instant::now();
                     let b = inputs
                         .iter()
-                        .map(|(n, _, t)| (n.clone(), t.behind()))
+                        .map(|(n, _, t, _)| (n.clone(), t.behind()))
                         .collect();
                     *lock(&s.behind) = b;
                     s.truncated
@@ -203,9 +237,7 @@ impl Engine {
                 let got = line_rx.recv_with(256, |l| {
                     let c = counts.entry(l.input).or_default();
                     c.lines_in += 1;
-                    let r = std::str::from_utf8(&l.text)
-                        .map_err(|_| Reject::Malformed)
-                        .and_then(|t| read_line(formats[l.input], t));
+                    let r = read_bytes(formats[l.input], &l.text);
                     let event = match r {
                         Ok(e) => {
                             c.events_out += 1;
@@ -213,6 +245,14 @@ impl Engine {
                         }
                         Err(e) => {
                             *c.rejects.entry(e.reason()).or_default() += 1;
+                            let text = std::str::from_utf8(&l.text).ok();
+                            let skipped = matches!(e, Reject::Skipped(_));
+                            if let Some(x) = text
+                                .filter(|_| skipped)
+                                .and_then(|t| capture(formats[l.input], t))
+                            {
+                                lock(&s.captures).add(l.input, now_micros(), x);
+                            }
                             None
                         }
                     };
@@ -306,8 +346,10 @@ impl Engine {
             }));
         }
         let s = shared.clone();
+        let grace = Duration::from_secs(cfg.silence_grace_secs);
+        let watch = Watch::new(&cfg.inputs, grace, heard, Instant::now());
         threads.push(std::thread::spawn(move || {
-            deliver(&s, &cfg, &client, places)
+            deliver(&s, &cfg, &client, places, watch)
         }));
         Ok(Engine { shared, threads })
     }
@@ -335,6 +377,8 @@ impl Shared {
             "balanced": tally.balanced(),
             "sources": tally.by_source,
             "rules": *lock(&self.rules),
+            "heard": *lock(&self.sources),
+            "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
             "detections_stored": self.stored.load(Relaxed),
             "detections_waiting": lock(&self.waiting).found.len() as u64 + self.held.load(Relaxed),
@@ -375,7 +419,7 @@ fn set_aside(state: &Path, d: &Doc, why: &str) {
 }
 
 /// Stores detections, then records how far the inputs are done with.
-fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places) {
+fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut watch: Watch) {
     let mut marks: BTreeMap<usize, VecDeque<(Instant, Place)>> = BTreeMap::new();
     let mut batch = Waiting::default();
     let mut prepared = false;
@@ -388,6 +432,19 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places) {
         if batch.found.is_empty() {
             batch = std::mem::take(&mut *lock(&s.waiting));
         }
+        let heard = std::mem::take(&mut *lock(&s.heard));
+        let round = lock(&s.round).unwrap_or_else(Instant::now);
+        let reports = if stop {
+            vec![]
+        } else {
+            watch.check(heard, round, Instant::now(), now_micros())
+        };
+        let reported = !reports.is_empty();
+        for d in &reports {
+            eprintln!("hushwatch-engine: {}", d.summary);
+            batch.found.push_back(Doc::new(d));
+        }
+        *lock(&s.sources) = watch.status(now_micros());
         let r = (|| {
             if !prepared {
                 client.prepare()?;
@@ -417,6 +474,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places) {
             sleep(SECOND * 2);
             continue;
         }
+        watch.save(&cfg.state, reported || ended);
         let now = Instant::now();
         let mut changed = false;
         for (i, p) in std::mem::take(&mut batch.done) {
@@ -488,6 +546,7 @@ pub fn once(
     events.sort_by_key(|e| e.ts_micros);
     let mut rules = Rules::new(rules);
     let now = now_micros();
-    let found = events.iter().flat_map(|e| rules.see(e, now)).collect();
+    let mut found: Vec<_> = events.iter().flat_map(|e| rules.see(e, now)).collect();
+    found.extend(rules.finish());
     Ok((found, tally, rules.stats()))
 }

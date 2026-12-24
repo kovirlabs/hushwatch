@@ -68,6 +68,39 @@ to write to other users' folders.
 keeps 72 hours and at most 40,000 MB. `bash test-clean-logs.sh` tests it on
 dummy files.
 
+## Account for fetching the logs
+
+hushwatch's machine fetches the logs over SSH (`deploy/README.md`, Sensor). It
+gets an account that can start one program, which reads the logs and writes
+nothing. Build the program on that machine, in the folder above `deploy`, and
+copy it over:
+
+```
+docker build -f deploy/Dockerfile --target sensor-feed --output out .
+scp out/hushwatch-feed deploy/sensor/feed-sshd.conf SENSOR:
+```
+
+On the sensor:
+
+```
+sudo install -m 755 hushwatch-feed /usr/local/bin/hushwatch-feed
+sudo useradd --system --shell /bin/sh --home-dir /nonexistent hushwatch-feed
+sudo chgrp hushwatch-feed logs logs/zeek logs/suricata
+sudo chmod o+x /home/sensor
+sudo install -m 644 feed-sshd.conf /etc/ssh/sshd_config.d/hushwatch-feed.conf
+echo 'from="HUSHWATCH-ADDRESS",restrict PUBLIC-KEY' | sudo tee /etc/ssh/hushwatch-feed.keys
+sudo chmod 644 /etc/ssh/hushwatch-feed.keys
+sudo sshd -t && sudo systemctl reload ssh
+```
+
+`PUBLIC-KEY` is the line that `deploy/start.sh` prints, `HUSHWATCH-ADDRESS` the
+address that machine connects from. The logs are expected in
+`/home/sensor/hushwatch/logs`; otherwise change the path in `feed-sshd.conf` and
+the folders that must be passable. If a firewall is on, allow port 22 from
+that address only.
+
+After a change of `hushwatch.zeek`: `sudo docker compose up -d --force-recreate zeek`.
+
 ## Checks
 
 ```
@@ -90,5 +123,4 @@ The gateway's own flow records cover the first case in part.
 
 ## Not here yet
 
-- Sending the logs to hushwatch-engine.
 - HASSH in Zeek (Suricata writes it).

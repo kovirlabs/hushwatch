@@ -93,6 +93,9 @@ pub struct Distinct<K, V, E> {
     total: usize,
     bytes: usize,
     pub lost: Lost,
+    /// Keys that were let go to make room, whether or not that lost anything.
+    /// For the caller to empty.
+    pub dropped: Vec<K>,
 }
 
 impl<K, V, E> Distinct<K, V, E>
@@ -119,7 +122,13 @@ where
             total: 0,
             bytes: 0,
             lost: Lost::default(),
+            dropped: Vec::new(),
         }
+    }
+
+    /// The time of the newest event of a key.
+    pub fn newest(&self, key: &K) -> Option<i64> {
+        self.slots.get(key).map(|s| s.newest)
     }
 
     /// Records a value and returns how many different ones the key has had
@@ -235,7 +244,7 @@ where
             .into_iter()
             .filter_map(|of| Self::oldest(of, except))
             .find(|k| self.slots.get(k).is_some_and(|s| s.touched <= start));
-        passed.is_some_and(|k| self.take(&k).is_some())
+        passed.is_some_and(|k| self.let_go(k))
     }
 
     fn make_room(&mut self, except: &K) -> bool {
@@ -247,7 +256,13 @@ where
             return false;
         };
         self.lost.keys += 1;
-        self.take(&k).is_some()
+        self.let_go(k)
+    }
+
+    fn let_go(&mut self, k: K) -> bool {
+        let had = self.take(&k).is_some();
+        self.dropped.push(k);
+        had
     }
 
     /// The values of a key now in the window, oldest first, with time and

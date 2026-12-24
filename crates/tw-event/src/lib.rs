@@ -12,7 +12,9 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 
+mod link;
 mod time;
+pub use link::{Client, Dhcp, Link, Mac};
 pub use time::{parse_timestamp, parse_zeek_ts};
 
 /// IANA protocol numbers used by the readers.
@@ -168,8 +170,19 @@ pub struct Event {
     /// flowlanes `event` field, `opencanary.<logtype>`.
     pub kind: String,
     /// Event time, microseconds since the Unix epoch, UTC.
+    ///
+    /// For a record about a whole connection, when it began: sources write
+    /// such a record when it is over, some of them much later.
     pub ts_micros: Option<i64>,
+    /// When the connection was last seen, for a record about a whole one.
+    pub end_micros: Option<i64>,
     pub flow: Option<Flow>,
+    /// Hardware addresses and VLAN of `flow`, where the source has them.
+    pub link: Option<Link>,
+    /// The device it is about, where the source names one apart from `flow`.
+    pub client: Option<Client>,
+    /// Set for a DHCP exchange.
+    pub dhcp: Option<Dhcp>,
     /// Community ID exactly as the source wrote it, if it wrote one.
     pub reported_community_id: Option<String>,
     /// The source's own record or session ID (Zeek `uid`, Suricata
@@ -204,7 +217,11 @@ impl Event {
             source,
             kind: kind.into(),
             ts_micros: None,
+            end_micros: None,
             flow: None,
+            link: None,
+            client: None,
+            dhcp: None,
             reported_community_id: None,
             source_id: None,
             host: None,

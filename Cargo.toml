@@ -8,6 +8,7 @@ members = [
     "crates/tw-window",
     "crates/tw-rules",
     "crates/hushwatch-engine",
+    "crates/hushwatch-feed",
     "crates/hushwatch-index-store",
     "crates/hushwatch-index-server",
     "crates/hushwatch-index-bench",

@@ -2,6 +2,8 @@
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tw_ingest::Format;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -13,6 +15,52 @@ pub struct Input {
     /// nobody else reads.
     #[serde(default)]
     pub consume: bool,
+    /// Longer lines are counted as malformed. A parsed line takes many times
+    /// its size in memory, so set it low for a source that is not trusted.
+    pub max_line_bytes: Option<usize>,
+    /// Name of what writes it. Inputs with the same name are one source: it is
+    /// alive while any of them grows. Default: the path.
+    pub source: Option<String>,
+    /// Report the source when nothing new comes for this long; 0 is never. If
+    /// its inputs differ, the shortest counts. The default depends on the
+    /// format; see [`usual_silence`].
+    pub silent_secs: Option<u64>,
+}
+
+/// How long a source of this format can be silent before something is wrong,
+/// or `None` if it may be silent for ever.
+fn usual_silence(f: Format) -> Option<u64> {
+    match f {
+        // Suricata writes `stats` every 8 seconds.
+        Format::SuricataEve => Some(300),
+        // Written every 5 minutes, also when the network is quiet.
+        Format::ZeekStats | Format::ZeekCaptureLoss => Some(900),
+        // Busy on any network that is in use. For Zeek, add its `stats` log
+        // under the same source name to tell a quiet network from a dead tool.
+        Format::ZeekConn | Format::Flowlanes => Some(900),
+        // Only alerts, and at night there may be few.
+        Format::WazuhAlerts => Some(6 * 3600),
+        Format::ZeekDns
+        | Format::ZeekSsl
+        | Format::ZeekHttp
+        | Format::ZeekSsh
+        | Format::ZeekX509
+        | Format::ZeekDhcp
+        | Format::Opencanary => None,
+    }
+}
+
+impl Input {
+    pub fn source_name(&self) -> String {
+        let path = || self.path.display().to_string();
+        self.source.clone().unwrap_or_else(path)
+    }
+
+    pub fn silent_after(&self) -> Option<Duration> {
+        let usual = || Format::from_name(&self.format).and_then(usual_silence);
+        let secs = self.silent_secs.or_else(usual)?;
+        (secs > 0).then_some(Duration::from_secs(secs))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -40,6 +88,10 @@ pub struct Config {
     /// before new events arrive. Should be at least the longest window.
     #[serde(default = "replay")]
     pub replay_secs: u64,
+    /// After a start, wait this long before calling a source silent, so that
+    /// what has piled up can be read first.
+    #[serde(default = "grace")]
+    pub silence_grace_secs: u64,
     pub index: Index,
     #[serde(rename = "input")]
     pub inputs: Vec<Input>,
@@ -52,13 +104,17 @@ fn replay() -> u64 {
     900
 }
 
+fn grace() -> u64 {
+    300
+}
+
 impl Config {
     pub fn read(p: &Path) -> Result<Config, String> {
         let s = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
         let c: Config = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
         c.rules.check().map_err(|e| format!("[rules] {e}"))?;
         for i in &c.inputs {
-            if tw_ingest::Format::from_name(&i.format).is_none() {
+            if Format::from_name(&i.format).is_none() {
                 return Err(format!("unknown input format {:?}", i.format));
             }
         }

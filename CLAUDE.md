@@ -111,6 +111,7 @@ crates/
   tw-respond/   SEPARATE BINARY: playbooks, tiers, never-touch, rate limit,
                 audit; adapters: UniFi, CrowdSec, later OPNsense      (D4)
   tw-beat/      keyed hopping heartbeat agent, no_std core            (S6)
+  hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
 console/        Tauri app (D10)
@@ -241,6 +242,15 @@ cargo check --workspace --all-targets --target x86_64-unknown-linux-gnu
 
 The Zeek and Suricata commands that made `testdata/d2/zeek` and
 `testdata/d2/suricata` are in `testdata/d2/README.md`.
+
+R1 (sensor feed; needs Docker):
+
+```
+cargo test -p hushwatch-feed                          # both ends killed over and over; every line once
+cargo test -p tw-rules                                # one connection counts once; ways to hide a scan
+cargo run -p tw-testgen -- mirror testdata/r1         # regenerate; then the tools, see testdata/r1/README.md
+python3 lab/sensor-feed/run.py                        # end to end with sshd, in throwaway containers
+```
 
 D9 (hushwatch-index; the lab checks need Docker and `hushwatch/index:local`):
 
