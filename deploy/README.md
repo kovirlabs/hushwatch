@@ -63,7 +63,8 @@ docker compose --project-directory deploy exec feed cat /sensor/feed-status.json
 docker compose --project-directory deploy exec engine cat /data/status.json
 ```
 
-The first shows why it cannot connect. In the second, `files_missed` counts
+The first shows why it cannot connect; that it "could not chdir to home
+directory" is meant to be so. In the second, `files_missed` counts
 files the sensor deleted before they were read to the end. The third has
 `heard` (each source, when it was last heard) and `capture` (packets seen and
 dropped, percent missed).
