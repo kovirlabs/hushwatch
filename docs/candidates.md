@@ -51,7 +51,7 @@ alerts are false.
 | Markov chains | Unlikely order of actions | Templates | After T3, before D7 |
 | Vectors for whole sessions | Sessions like a known tool or a past incident | Labelled lab captures. Not for single alerts: they are labelled already, and vectors blur values that matter | D7 |
 | Graph measures | A device that joins two groups that never talked | Entity graph | D5 |
-| Low-rank models (robust PCA) | Devices that leave the shared daily pattern | Many devices and weeks of data | S4 |
+| Low-rank models (robust PCA) | Devices that leave the shared daily pattern | Many devices and weeks of data | S4; plain principal components are in [L1](SPEC-learned.md) |
 | Self-exciting processes (Hawkes) | One event setting off others, as in spreading | Much data, tuning | After S4 |
 | Game theory for decoys | Where a canary is most likely to be touched | Network map | When canaries are extended |
 

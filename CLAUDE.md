@@ -105,6 +105,7 @@ crates/
   tw-rules/     built-in detections; rulelanes for Wazuh syntax; Sigma (D3+)
   tw-graph/     embedded entity graph, first-seen edges               (D5)
   tw-signal/    CUSUM, spectrogram, Lomb-Scargle, fusion via bytelanes (S1-S5)
+  tw-learn/     models trained on each network: linfa, then Burn      (L1-L3)
   tw-vector/    session embeddings, nearest neighbour                 (D7)
   tw-triage/    evidence bundle, LLM summary, text out only           (D8)
   tw-respond/   SEPARATE BINARY: playbooks, tiers, never-touch, rate limit,
@@ -277,7 +278,8 @@ deploy/demo.sh                  # generated attacks through the running engine
 ## Milestones in this repo
 
 Main spec D0 to D10, with the signal milestones S1 to S6 between D6 and
-D7 and S7 after D10. Changes from the spec:
+D7 and S7 after D10. The learned models, L1 to L3 (`docs/SPEC-learned.md`),
+come after S4 and before D7. Changes from the spec:
 
 - **D0** adds: a reuse map against `rulelanes` and `flowlanes`; a
   per-profile resource budget (`pi`, `mini`, `1u`); the UniFi Network API

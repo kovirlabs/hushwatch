@@ -228,7 +228,7 @@ The stack is useful from D1, before any Rust is written. Each later milestone ad
 | D9 | `hushwatch-index` on embedded Tantivy replaces the Wazuh indexer | Wazuh dashboard works unchanged against hushwatch-index; RAM use recorded against the Java indexer |
 | D10 | tw-console in Tauri: alerts, hunting, cases, approvals | Runs on Windows, macOS and Linux on both architectures; a tier-2 approval made in the console is executed by tw-respond and logged |
 
-Milestones S1 to S6 from the [companion spec](SPEC-signal.md) run between D6 and D7; its late tier, S7 (user behaviour), comes after D10.
+Milestones S1 to S6 from the [companion spec](SPEC-signal.md) run between D6 and D7; its late tier, S7 (user behaviour), comes after D10. The [learned models](SPEC-learned.md), L1 to L3 (linfa, then Burn), run after S4 and before D7.
 
 All attack replays happen in an isolated lab segment against your own machines. Your red-team node is the natural source for D3, D5, D6 and D7 test traffic.
 
