@@ -1,10 +1,11 @@
 //! Writes detections and the engine's own counters to hushwatch-index.
 
 use crate::config;
+use crate::keep::{self, Kept};
 use base64::Engine as _;
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 use tw_rules::Detection;
@@ -19,6 +20,9 @@ pub struct Client {
 /// Most detections, and about how many bytes, in one request.
 const MOST: usize = 200;
 const MOST_BYTES: usize = 4 << 20;
+/// Stored detections looked at in one request, and most bytes of an answer.
+const LOOK: usize = 50;
+const ANSWER: u64 = 64 << 20;
 
 fn time(ts_micros: i64) -> jiff::Timestamp {
     jiff::Timestamp::from_microsecond(ts_micros).unwrap_or_default()
@@ -58,6 +62,7 @@ pub fn document(d: &Detection) -> Value {
         "observed": d.observed,
         "threshold": d.threshold,
         "window_secs": d.window_secs,
+        "weight": d.weight,
         "values": d.values,
         "evidence": d.evidence,
         "mode": "log-only",
@@ -102,6 +107,10 @@ pub struct Stored {
     pub stored: u64,
     /// Of these, the ones whose evidence the index refused.
     pub without_evidence: u64,
+    /// Not written, because the index has it already, or a stronger one.
+    pub already: u64,
+    /// Written without knowing what the index had.
+    pub not_compared: u64,
     /// Refused for good, with the reason.
     pub refused: Vec<(Doc, String)>,
 }
@@ -168,7 +177,8 @@ impl Client {
         })
     }
 
-    fn send(&self, put: bool, path: &str, body: &str) -> Result<Value, Failed> {
+    /// The status and the text of an answer.
+    fn ask(&self, put: bool, path: &str, body: &str) -> Result<(u16, String), String> {
         let url = format!("{}{path}", self.url);
         let r = if put {
             self.agent.put(url)
@@ -180,11 +190,20 @@ impl Client {
             .header("content-type", "application/json")
             .send(body)
             .map_err(|e| e.to_string())?;
-        let status = r.status();
-        let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
-        if !status.is_success() {
+        let text = r.body_mut().with_config().limit(ANSWER).read_to_string();
+        let text = match text {
+            // Asking again would not make it shorter.
+            Err(ureq::Error::BodyExceedsLimit(_)) => String::new(),
+            t => t.map_err(|e| e.to_string())?,
+        };
+        Ok((r.status().as_u16(), text))
+    }
+
+    fn send(&self, put: bool, path: &str, body: &str) -> Result<Value, Failed> {
+        let (status, text) = self.ask(put, path, body)?;
+        if !(200..300).contains(&status) {
             return Err(Failed {
-                for_good: for_good(status.as_u16()),
+                for_good: for_good(status),
                 why: format!("{status}: {}", text.chars().take(300).collect::<String>()),
             });
         }
@@ -201,6 +220,7 @@ impl Client {
                 "@timestamp": {"type": "date"}, "rule": word, "confidence": word, "entity": word,
                 "summary": {"type": "text"}, "counted": word, "values": word, "mode": word,
                 "observed": {"type": "long"}, "threshold": {"type": "long"}, "window_secs": {"type": "long"},
+                "weight": {"type": "long"}, "earlier": {"type": "text"},
                 "evidence": {"type": "object", "enabled": false}, "evidence_refused": {"type": "boolean"}
             }}}
         });
@@ -225,7 +245,10 @@ impl Client {
                 bytes += d.body.len();
                 bytes <= MOST_BYTES
             });
-            let n = fits.count().max(1);
+            let n = self.compare(queue, fits.count().max(1), out)?;
+            if n == 0 {
+                continue;
+            }
             let answers = match self.write(&queue.make_contiguous()[..n]) {
                 Ok(a) => a,
                 Err(e) if !e.for_good => return Err(e.why),
@@ -266,6 +289,64 @@ impl Client {
             }
         }
         Ok(())
+    }
+
+    /// Looks up what the index has of the first `n` detections, so that none is
+    /// replaced by a weaker one. Those that it has are taken out, and the
+    /// number of the others is returned. Only an index that is away stops this:
+    /// one that cannot answer must not keep detections from being stored.
+    fn compare(
+        &self,
+        queue: &mut VecDeque<Doc>,
+        n: usize,
+        out: &mut Stored,
+    ) -> Result<usize, String> {
+        let now = now_micros();
+        let mut known: HashMap<(String, String), Result<Option<String>, ()>> = HashMap::new();
+        for docs in queue.make_contiguous()[..n].chunks(LOOK) {
+            let name = |d: &Doc| json!({"_index": index_name(d.ts_micros, now), "_id": d.id});
+            let body = json!({"docs": docs.iter().map(name).collect::<Vec<_>>()});
+            let (status, text) = self.ask(false, "/_mget", &body.to_string())?;
+            if status >= 500 || status == 408 || status == 429 {
+                let text: String = text.chars().take(300).collect();
+                return Err(format!("{status}: {text}"));
+            }
+            let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
+            for (d, s) in docs.iter().zip(keep::stored(&text, &ids)) {
+                known.insert((index_name(d.ts_micros, now), d.id.clone()), s);
+            }
+        }
+        let mut left = Vec::new();
+        for mut d in queue.drain(..n) {
+            let Some(s) = known.get_mut(&(index_name(d.ts_micros, now), d.id.clone())) else {
+                left.push(d);
+                continue;
+            };
+            match s {
+                Ok(Some(s)) => match keep::keep(&d.body, s) {
+                    Ok(Kept::Stored) => {
+                        out.already += 1;
+                        continue;
+                    }
+                    Ok(Kept::New) => {}
+                    Ok(Kept::Both(b)) => {
+                        d.bare = d.bare.and_then(|_| keep::bare(&b).ok());
+                        d.body = b;
+                    }
+                    Err(_) => out.not_compared += 1,
+                },
+                Ok(None) => {}
+                Err(()) => out.not_compared += 1,
+            }
+            // Another version may follow in the same request.
+            *s = Ok(Some(d.body.clone()));
+            left.push(d);
+        }
+        let n = left.len();
+        for d in left.into_iter().rev() {
+            queue.push_front(d);
+        }
+        Ok(n)
     }
 
     /// One request. Fails as a whole, or says what became of each.

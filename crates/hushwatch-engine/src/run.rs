@@ -147,6 +147,8 @@ struct Shared {
     /// Taken from `waiting` and not stored yet.
     held: AtomicU64,
     without_evidence: AtomicU64,
+    already: AtomicU64,
+    not_compared: AtomicU64,
     set_aside: AtomicU64,
     failed_writes: AtomicU64,
     /// New lines per input, since `deliver` last looked.
@@ -504,6 +506,8 @@ impl Shared {
             "detections_stored": self.stored.load(Relaxed),
             "detections_waiting": lock(&self.waiting).found.len() as u64 + self.held.load(Relaxed),
             "detections_without_evidence": self.without_evidence.load(Relaxed),
+            "detections_already_stored": self.already.load(Relaxed),
+            "detections_not_compared": self.not_compared.load(Relaxed),
             "detections_set_aside": self.set_aside.load(Relaxed),
             "failed_writes": self.failed_writes.load(Relaxed),
             "read_errors": self.read_errors.load(Relaxed),
@@ -588,6 +592,13 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             s.held.store(batch.found.len() as u64, Relaxed);
             s.stored.fetch_add(out.stored, Relaxed);
             s.without_evidence.fetch_add(out.without_evidence, Relaxed);
+            s.already.fetch_add(out.already, Relaxed);
+            let odd = s.not_compared.fetch_add(out.not_compared, Relaxed);
+            if odd == 0 && out.not_compared > 0 {
+                eprintln!(
+                    "hushwatch-engine: the index does not say what it has; a stronger report may be replaced"
+                );
+            }
             for (d, why) in &out.refused {
                 set_aside(&cfg.state, d, why);
                 s.set_aside.fetch_add(1, Relaxed);

@@ -281,6 +281,7 @@ fn report(
         observed: usize::try_from(secs).unwrap_or(0),
         threshold: s.limit.map_or(0, |l| l.as_secs() as usize),
         window_secs: 0,
+        weight: vec![],
         values: vec![],
         evidence: vec![],
     }

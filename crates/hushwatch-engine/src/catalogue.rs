@@ -505,6 +505,7 @@ impl Kept {
             observed: usize::try_from(n).unwrap_or(usize::MAX),
             threshold,
             window_secs: kind.covers() / SECOND,
+            weight: vec![],
             values: r.examples.clone(),
             evidence: r.evidence.iter().map(|e| tw_rules::shown(e)).collect(),
         }

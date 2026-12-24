@@ -1263,6 +1263,14 @@ impl Signatures {
             observed: told.signatures,
             threshold: 1,
             window_secs: secs,
+            weight: vec![
+                u64::from(u8::MAX - told.worst),
+                told.followed.into(),
+                told.same.into(),
+                told.events,
+                told.kinds as u64,
+                told.dropped,
+            ],
             values: told.names.iter().map(|n| n.to_string()).collect(),
             evidence: evidence.map(parsed).collect(),
         }

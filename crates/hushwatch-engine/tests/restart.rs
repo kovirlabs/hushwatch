@@ -175,7 +175,7 @@ impl Lab {
         self.dir.path().join(n)
     }
 
-    fn start(&self) -> Child {
+    fn start(&self) -> Engine {
         let log = std::fs::File::options()
             .append(true)
             .create(true)
@@ -186,6 +186,7 @@ impl Lab {
             .arg(self.path("c.toml"))
             .stderr(Stdio::from(log))
             .spawn()
+            .map(Engine)
             .unwrap()
     }
 
@@ -275,9 +276,18 @@ fn compress(p: &Path) -> PathBuf {
     to
 }
 
-fn kill(mut e: Child) {
-    e.kill().unwrap();
-    e.wait().unwrap();
+/// Killed (SIGKILL) at the latest when a test fails.
+struct Engine(Child);
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn kill(e: Engine) {
+    drop(e);
 }
 
 #[test]
@@ -478,4 +488,197 @@ fn a_backlog_neither_holds_up_what_is_live_nor_is_taken_for_it() {
             .iter()
             .any(|d| others.iter().any(|r| d["rule"] == *r))
     );
+}
+
+// ---- A stored report never gets weaker ----
+
+impl Lab {
+    /// Adds a hit on `who` by the signature with this number.
+    fn hit(&self, who: &str, sid: u64, severity: u64, followed: bool) {
+        let mut v = json!({"timestamp": stamp(now()), "event_type": "alert", "src_ip": who, "src_port": 40000,
+            "dest_ip": "203.0.113.9", "dest_port": 53, "proto": "UDP",
+            "alert": {"gid": 1, "signature_id": sid, "signature": format!("invented {sid}"), "category": "x", "severity": severity}});
+        if followed {
+            v["proto"] = json!("TCP");
+            v["app_proto"] = json!("http");
+            v["flow"] = json!({"pkts_toserver": 5, "pkts_toclient": 5});
+        }
+        append(&self.path("eve.json"), &format!("{v}\n"));
+    }
+
+    /// Waits until what was read up to now will not be read again.
+    fn passed(&self) {
+        self.hit("10.9.9.9", 1, 3, false);
+        append(
+            &self.path("alerts/alerts.json"),
+            &alert(now(), "1", "nothing", json!({})),
+        );
+        for f in ["eve.json", "alerts/alerts.json"] {
+            let n = std::fs::metadata(self.path(f)).unwrap().len();
+            self.until("a place", || {
+                let b = std::fs::read(self.path("state/places.json")).unwrap_or_default();
+                let v: Value = serde_json::from_slice(&b).unwrap_or_default();
+                v[self.path(f).display().to_string()]["offset"] == n
+            });
+        }
+    }
+
+    /// Goes through all versions of all reports, and returns how many there are
+    /// of spraying.
+    fn never_weaker(&self) -> usize {
+        let k = self.kept.lock().unwrap();
+        for v in k.docs.values() {
+            for w in v.windows(2) {
+                let rank = |d: &Value| {
+                    let c = ["low", "medium", "high"];
+                    c.iter().position(|c| d["confidence"] == *c).unwrap()
+                };
+                let (a, b) = (&w[0], &w[1]);
+                assert!(rank(a) <= rank(b), "{a}\n{b}");
+                let n = |d: &Value| d["observed"].as_u64().unwrap();
+                assert!(n(a) <= n(b), "{a}\n{b}");
+                let names = |d: &Value| d["values"].as_array().unwrap().clone();
+                let kept = names(a).iter().all(|x| names(b).contains(x));
+                assert!(kept || names(b).len() >= 20, "{a}\n{b}");
+            }
+        }
+        let of = |v: &&Vec<Value>| v[0]["rule"] == "spraying";
+        k.docs.values().filter(of).map(Vec::len).sum()
+    }
+}
+
+/// An engine that has reported a canary with ten signatures and is killed. When
+/// it starts again it finds the canary once more, but not the hits.
+fn ten_signatures_forgotten() -> Lab {
+    let lab = Lab::new("");
+    lab.rotate(0);
+    let e = lab.start();
+    for sid in 100..110 {
+        lab.hit("10.1.0.1", sid, 1, true);
+    }
+    lab.passed();
+    append(&lab.path("alerts/alerts.json"), &canary(now(), "10.1.0.1"));
+    lab.until("the report", || {
+        !lab.reports("signature_and_canary").is_empty()
+    });
+    kill(e);
+    let r = &lab.reports("signature_and_canary")[0];
+    assert_eq!(
+        (&r["observed"], &r["confidence"]),
+        (&json!(10), &json!("high"))
+    );
+    lab
+}
+
+#[test]
+fn a_report_made_again_after_a_kill_does_not_replace_a_stronger_one() {
+    let lab = ten_signatures_forgotten();
+    let before = lab.reports("signature_and_canary");
+    lab.hit("10.1.0.1", 200, 3, false);
+    let e = lab.start();
+    lab.until("the canary", || {
+        let s = lab.status();
+        s["detections_already_stored"] == 1 && s["detections_stored"] == 1
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    kill(e);
+    lab.never_weaker();
+    let after = lab.reports("signature_and_canary");
+    assert_eq!(after.len(), 1);
+    // The hit that is new is named, and all that was said before still stands.
+    let r = &after[0];
+    assert_eq!(
+        (&r["observed"], &r["confidence"]),
+        (&json!(10), &json!("high"))
+    );
+    assert!(r["summary"].as_str().unwrap().contains("severity 1"), "{r}");
+    assert!(r["values"].to_string().contains("invented 200"), "{r}");
+    let events = |d: &Value| d["evidence"].as_array().unwrap().clone();
+    assert!(events(r).starts_with(&events(&before[0])), "{r}");
+}
+
+#[test]
+fn what_is_worse_after_a_kill_is_added_to_what_was_known() {
+    let lab = Lab::new("");
+    lab.rotate(0);
+    let e = lab.start();
+    for sid in 100..110 {
+        lab.hit("10.1.0.1", sid, 3, false);
+    }
+    lab.passed();
+    append(&lab.path("alerts/alerts.json"), &canary(now(), "10.1.0.1"));
+    let one = || lab.reports("signature_and_canary").pop();
+    lab.until("the report", || one().is_some());
+    kill(e);
+    assert_eq!(one().unwrap()["confidence"], "medium");
+    lab.hit("10.1.0.1", 200, 1, true);
+    let e = lab.start();
+    lab.until("the worse one", || one().unwrap()["confidence"] == "high");
+    kill(e);
+    lab.never_weaker();
+    let r = one().unwrap();
+    assert_eq!(r["observed"], 10);
+    let names = r["values"].to_string();
+    for sid in [100, 109, 200] {
+        assert!(names.contains(&format!("invented {sid}")), "{r}");
+    }
+    assert!(
+        r["summary"].as_str().unwrap().contains("invented 200"),
+        "{r}"
+    );
+    assert!(
+        r["earlier"]
+            .to_string()
+            .contains("10 hits of 10 signatures"),
+        "{r}"
+    );
+    let evidence = r["evidence"].to_string();
+    assert!(evidence.contains("invented 200") && evidence.contains("invented 100"));
+}
+
+#[test]
+fn a_window_that_is_half_forgotten_does_not_replace_a_full_one() {
+    let lab = Lab::new("");
+    let live = lab.rotate(0);
+    let e = lab.start();
+    // All in one millisecond, so the report has one id.
+    let t = now();
+    let some = |from: i64, to: i64| -> String {
+        let one = |i| failed(t, "192.0.2.50", &format!("a{i}"));
+        (from..to).map(one).collect()
+    };
+    append(&live, &some(0, 8));
+    lab.passed();
+    append(&live, &some(8, 16));
+    let last = || -> Vec<u64> {
+        let r = lab.reports("spraying");
+        let mut n: Vec<u64> = r.iter().map(|d| d["observed"].as_u64().unwrap()).collect();
+        n.sort();
+        n
+    };
+    lab.until("the doubled report", || last() == [16]);
+    kill(e);
+    // It reads the last eight again, and they are enough for a report.
+    let e = lab.start();
+    lab.until("a status", || {
+        lab.status()["rules"]["detections"]["spraying"] == 1
+    });
+    std::thread::sleep(Duration::from_secs(2));
+    kill(e);
+    assert_eq!(lab.never_weaker(), 2);
+    assert_eq!(last(), [16]);
+}
+
+#[test]
+fn an_index_that_cannot_answer_what_it_has_holds_up_nothing() {
+    let lab = Lab::new("");
+    lab.kept.lock().unwrap().dumb = true;
+    let live = lab.rotate(0);
+    append(&live, &canary(now(), "192.0.2.1"));
+    let e = lab.start();
+    lab.until("the canary", || lab.entities("canary").len() == 1);
+    lab.until("the status", || {
+        lab.status()["detections_not_compared"].as_u64() > Some(0)
+    });
+    kill(e);
 }
