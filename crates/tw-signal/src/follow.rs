@@ -49,7 +49,7 @@ impl Follow {
     }
 
     /// Whether whoever `new` leaves out was left out by this one, too.
-    fn covers(&self, new: &Follow) -> bool {
+    pub(crate) fn covers(&self, new: &Follow) -> bool {
         let ignore = |n: &IpNet| self.ignore.iter().any(|o| o.contains(n));
         self.guests.covers(&new.guests) && new.ignore.iter().all(ignore)
     }
@@ -66,11 +66,18 @@ impl Follow {
         // there is no proof that nothing happened.
         let mut open: Vec<Kind> = vec![];
         let n = d.records.len();
+        let mut moved = false;
+        for r in d.records.values_mut() {
+            if r.addr.is_some_and(|a| !self.home(a.1, None)) {
+                r.addr = None;
+                moved = true;
+            }
+        }
         d.records.retain(|k, r| {
             let by = |v: Option<u16>| match k {
                 Key::Host(a) => self.home(*a, v),
                 Key::Pair(a, b) => self.home(*a, v) && self.other(*b, v),
-                Key::Agent(_) | Key::Sensor(_) => true,
+                Key::Agent(_) | Key::Sensor(_) | Key::Stream(..) => true,
                 Key::Account(_)
                 | Key::AccountAt(..)
                 | Key::Fingerprint(_)
@@ -98,7 +105,7 @@ impl Follow {
         }
         d.records.shrink_to_fit();
         d.recount();
-        d.records.len() < n
+        moved || d.records.len() < n
     }
 }
 

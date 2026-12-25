@@ -132,13 +132,22 @@ consume = true
 # reports = true                      # what is new about them, log only
 
 # Behaviour over time: counts by hour and minute, and what is usual for an hour
-# of the week. It reports nothing. Off unless switched on, because it tells who
-# did something when; see docs/status/S1.md. All settings are in
+# of the week. Off unless switched on, because it tells who did something when;
+# see docs/status/S1.md. All settings are in
 # crates/tw-signal/src/lib.rs. Guests named under [devices] are left out.
 # [series]
 # enabled = true
 # time_zone = "Europe/Berlin"   # of the hours of the week; default UTC
 # ignore = ["192.0.2.0/24"]     # more networks to leave out
+
+# What was expected and did not come: a silent agent, blocked lookups, an
+# unplugged mirror port, a missed backup. Log only. Works once [series] is
+# enabled. All settings are in crates/tw-signal/src/absence.rs.
+# [absence]
+# enabled = true
+# gap_minutes = 60       # nobody is reported before; a restart should fit in
+# always_hours = 6       # whoever is silent for longer at times is not judged
+# job_late_minutes = 60  # how late a backup may begin
 
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.

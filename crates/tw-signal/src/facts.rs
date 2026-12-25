@@ -2,7 +2,7 @@
 //! settings, so that it is the same whenever the event is read.
 
 use crate::follow::Follow;
-use crate::key::{Feature, Key, bit, name};
+use crate::key::{Feature, Key, bit, mark, name};
 use crate::{Settings, Site};
 use ipnet::IpNet;
 use serde_json::Value;
@@ -16,6 +16,12 @@ pub(crate) struct Fact {
     pub strong: bool,
     pub vlan: Option<u16>,
     pub adds: Vec<(Feature, u64)>,
+    /// It belongs to the time at which the event ended, and not to its beginning.
+    pub at_end: bool,
+    /// The sets of slots it is noted in.
+    pub marks: &'static [usize],
+    /// The address of an agent's machine.
+    pub addr: Option<IpAddr>,
 }
 
 fn within(nets: &[IpNet], a: IpAddr) -> bool {
@@ -35,6 +41,10 @@ struct Conn {
     answered: bool,
     /// The one who asked has also received the answer.
     proved: bool,
+    /// And then both sent data. Whoever forges the packets of one side only does
+    /// not get this far: the other one takes no data without the number that it
+    /// sent before.
+    exchanged: bool,
     out: u64,
     back: u64,
 }
@@ -51,6 +61,7 @@ fn conn(e: &Event, tcp: bool) -> Option<Conn> {
             Some(Conn {
                 answered: has('d') || tcp && has('h'),
                 proved: tcp && has('S') && has('h') && has('A'),
+                exchanged: tcp && "ShADd".chars().all(has),
                 // Bytes of whole packets. Zeek's `orig_bytes` comes from
                 // sequence numbers, which one odd packet can make huge.
                 out: n(&r["orig_ip_bytes"]),
@@ -62,6 +73,8 @@ fn conn(e: &Event, tcp: bool) -> Option<Conn> {
             let flags =
                 |k: &str| u8::from_str_radix(r["tcp"][k].as_str().unwrap_or(""), 16).unwrap_or(0);
             let shaken = flags("tcp_flags_tc") & 0x12 == 0x12;
+            // Acknowledged, and with data to be passed on at once.
+            let data = |k| flags(k) & 0x1a == 0x1a;
             Some(Conn {
                 answered: if tcp {
                     shaken || n(&f["bytes_toclient"]) > 0 && flags("tcp_flags_tc") & 0x04 == 0
@@ -69,6 +82,7 @@ fn conn(e: &Event, tcp: bool) -> Option<Conn> {
                     n(&f["pkts_toclient"]) > 0
                 },
                 proved: tcp && shaken && flags("tcp_flags_ts") & 0x12 == 0x12,
+                exchanged: tcp && data("tcp_flags_ts") && data("tcp_flags_tc"),
                 out: n(&f["bytes_toserver"]),
                 back: n(&f["bytes_toclient"]),
             })
@@ -151,18 +165,24 @@ fn from(e: &Event) -> Result<Vec<IpAddr>, Unreadable> {
 pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> Vec<Fact> {
     let mut out = Vec::new();
     let vlan = e.link.and_then(|l| l.vlan);
-    let mut add = |key, strong, adds: &[(Feature, u64)]| {
-        out.push(Fact {
-            key,
-            strong,
-            vlan,
-            adds: adds.to_vec(),
-        });
+    let fact = |key, strong, adds: &[(Feature, u64)]| Fact {
+        key,
+        strong,
+        vlan,
+        adds: adds.to_vec(),
+        at_end: false,
+        marks: &[],
+        addr: None,
     };
     if e.source == Source::Wazuh {
         let agent = e.host.as_deref().and_then(name);
         if let Some(a) = &agent {
-            add(Key::Agent(a.clone()), true, &[(Feature::Events, 1)]);
+            let addr = address(&e.raw["agent"]["ip"]).unwrap_or(None);
+            out.push(Fact {
+                marks: &[mark::THERE],
+                addr: addr.filter(|a| single(*a) && follow.home(*a, None)),
+                ..fact(Key::Agent(a.clone()), true, &[(Feature::Events, 1)])
+            });
         }
         // Who cannot be placed is treated like a guest.
         let guest = match from(e) {
@@ -186,9 +206,16 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
             });
             let adds = [(Feature::Events, 1), (Feature::Failures, u64::from(failed))];
             // Anybody can fail to sign in under any name.
-            add(Key::Account(who.clone()), !failed, &adds);
+            out.push(fact(Key::Account(who.clone()), !failed, &adds));
             if let Some(a) = agent {
-                add(Key::AccountAt(who, a), !failed, &adds);
+                out.push(Fact {
+                    marks: if failed {
+                        &[]
+                    } else {
+                        &[mark::START, mark::END]
+                    },
+                    ..fact(Key::AccountAt(who, a), !failed, &adds)
+                });
             }
         }
         return out;
@@ -208,10 +235,28 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
                     (Feature::BytesIn, c.back),
                     (Feature::Destinations, bit(dst)),
                 ];
-                add(Key::Host(src), c.proved, &adds);
+                out.push(fact(Key::Host(src), c.proved, &adds));
+                if c.exchanged {
+                    out.push(Fact {
+                        at_end: true,
+                        marks: &[mark::TOOK_PART, mark::BEGAN],
+                        ..fact(Key::Host(src), true, &[(Feature::Exchanges, 1)])
+                    });
+                }
                 if single(dst) && kept(dst) {
                     let adds = [(Feature::Connections, 1), (Feature::BytesOut, c.out)];
-                    add(Key::Pair(src, dst), c.proved, &adds);
+                    let pair = Key::Pair(src, dst);
+                    if c.exchanged {
+                        out.push(Fact {
+                            at_end: true,
+                            marks: &[mark::END],
+                            ..fact(pair.clone(), true, &[])
+                        });
+                    }
+                    out.push(Fact {
+                        marks: if c.exchanged { &[mark::START] } else { &[] },
+                        ..fact(pair, c.proved, &adds)
+                    });
                 }
             }
             // An address that says nothing may not exist: a scan asks them all.
@@ -221,13 +266,26 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
                     (Feature::BytesOut, c.back),
                     (Feature::BytesIn, c.out),
                 ];
-                add(Key::Host(dst), c.proved, &adds);
+                out.push(fact(Key::Host(dst), c.proved, &adds));
+                if c.exchanged {
+                    out.push(Fact {
+                        at_end: true,
+                        marks: &[mark::TOOK_PART],
+                        ..fact(Key::Host(dst), true, &[])
+                    });
+                }
             }
         } else if e.kind == "dns" && host(src) && f.dst_port == Some(53) {
             // Suricata writes the answer too.
             let answer = matches!(e.raw["dns"]["type"].as_str(), Some("response" | "answer"));
             if !answer {
-                add(Key::Host(src), false, &[(Feature::Queries, 1)]);
+                // Zeek writes one line for question and answer. Of Suricata's the
+                // question has to do.
+                let answered = e.source != Source::Zeek || !e.raw["rcode"].is_null();
+                out.push(Fact {
+                    marks: if answered { &[mark::LOOKUP] } else { &[] },
+                    ..fact(Key::Host(src), false, &[(Feature::Queries, 1)])
+                });
             }
         }
     }
@@ -237,10 +295,10 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
         if let Some(ja4) = ja4 {
             let inside = host(src);
             let adds = [(Feature::Connections, 1), (Feature::Destinations, bit(dst))];
-            add(Key::Fingerprint(ja4.clone()), inside, &adds);
+            out.push(fact(Key::Fingerprint(ja4.clone()), inside, &adds));
             if host(dst) {
                 let adds = [(Feature::Connections, 1)];
-                add(Key::FingerprintAt(ja4, dst), inside, &adds);
+                out.push(fact(Key::FingerprintAt(ja4, dst), inside, &adds));
             }
         }
     }
@@ -273,8 +331,75 @@ mod tests {
         };
         facts(&e, set, &site(), &Follow::new(set, &site()))
             .iter()
+            .filter(|f| !f.at_end)
             .map(show)
             .collect()
+    }
+
+    /// Whose slots an event is noted in.
+    fn marks(set: &Settings, f: Format, v: Value) -> Vec<String> {
+        let e = read_line(f, &v.to_string()).unwrap();
+        let all = facts(&e, set, &site(), &Follow::new(set, &site()));
+        let all = all.iter().filter(|f| !f.marks.is_empty());
+        all.map(|f| {
+            let end = if f.at_end { " at its end" } else { "" };
+            format!("{} {:?}{end}", f.key, f.marks)
+        })
+        .collect()
+    }
+
+    #[test]
+    fn only_what_takes_both_sides_is_noted() {
+        let mut set = Settings::default();
+        let c = |p, h| marks(&set, Format::ZeekConn, zeek("10.0.0.1", "10.0.0.2", p, h));
+        assert_eq!(
+            c("tcp", "ShADadFf"),
+            [
+                "host 10.0.0.1 [0, 1] at its end",
+                "pair 10.0.0.1 > 10.0.0.2 [1] at its end",
+                "pair 10.0.0.1 > 10.0.0.2 [0]",
+                "host 10.0.0.2 [0] at its end"
+            ]
+        );
+        // Lone packets, a handshake that one side can fake, an answer to UDP.
+        for (p, h) in [
+            ("tcp", "S"),
+            ("tcp", "ShA"),
+            ("tcp", "ShADa"),
+            ("udp", "Dd"),
+        ] {
+            assert_eq!(c(p, h).len(), 0, "{h}");
+        }
+        let ask = |more: Value| {
+            let mut v = json!({"ts": 1.0, "uid": "C", "id.orig_h": "10.0.0.1", "id.orig_p": 5,
+                "id.resp_h": "10.0.0.2", "id.resp_p": 53, "proto": "udp", "query": "a.example"});
+            let more = more.as_object().unwrap().clone();
+            v.as_object_mut().unwrap().extend(more);
+            marks(&set, Format::ZeekDns, v)
+        };
+        assert_eq!(ask(json!({"rcode": 3})), ["host 10.0.0.1 [2]"]);
+        assert_eq!(ask(json!({})).len(), 0, "nobody answered");
+        let v = |ip: &str| {
+            json!({"timestamp": "2026-12-01T10:00:00.000+0000", "agent": {"name": "PC", "ip": ip},
+                "rule": {"id": "1", "groups": []}, "data": {}})
+        };
+        let at = |ip: &str| {
+            let e = read_line(Format::WazuhAlerts, &v(ip).to_string()).unwrap();
+            facts(&e, &set, &site(), &Follow::new(&set, &site()))[0].addr
+        };
+        assert_eq!(at("10.0.0.1"), "10.0.0.1".parse().ok());
+        assert_eq!((at("127.0.0.1"), at("any")), (None, None));
+        set.network_from = Tool::Suricata;
+        let flow = |a: &str, b: &str| {
+            let v = json!({"timestamp": "2026-12-01T10:00:00.000000+0000", "event_type": "flow",
+                "src_ip": "10.0.0.1", "src_port": 5, "dest_ip": "192.0.2.2", "dest_port": 443,
+                "proto": "TCP", "tcp": {"tcp_flags_ts": a, "tcp_flags_tc": b}});
+            marks(&set, Format::SuricataEve, v).len()
+        };
+        assert_eq!(
+            (flow("1b", "1b"), flow("13", "1b"), flow("1b", "12")),
+            (3, 0, 0)
+        );
     }
 
     fn zeek(src: &str, dst: &str, proto: &str, history: &str) -> Value {

@@ -33,6 +33,8 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
                                     list whose behaviour is followed, or those
                                     with TEXT in their name; for a whole name as
                                     listed, every hour
+  hushwatch-engine absence CONFIG   list whose silence would be noticed, and
+                                    what is missing now
   hushwatch-engine once [--rules FILE] FORMAT:FILE ...
                                     read files once and print detections
 
@@ -63,6 +65,7 @@ fn main() -> ExitCode {
         ["devices", c, only] => devices(c, only),
         ["series", c] => series(c, ""),
         ["series", c, only] => series(c, only),
+        ["absence", c] => absence(c),
         ["once", ref rest @ ..] => replay(rest),
         _ => {
             print!("{HELP}");
@@ -126,6 +129,18 @@ fn series(c: &str, only: &str) -> Result<(), String> {
     }
     let site = hushwatch_engine::series::site(&c);
     let list = tw_signal::list(&c.state, &c.series, &site, only)?;
+    let _ = std::io::stdout().write_all(list.as_bytes());
+    Ok(())
+}
+
+fn absence(c: &str) -> Result<(), String> {
+    use std::io::Write;
+    let c = Config::read(Path::new(c))?;
+    if !c.series.enabled || !c.absence.enabled {
+        return Err("it needs [series] enabled and [absence] enabled".into());
+    }
+    let site = hushwatch_engine::series::site(&c);
+    let list = tw_signal::absent(&c.state, &c.series, &c.absence, &site)?;
     let _ = std::io::stdout().write_all(list.as_bytes());
     Ok(())
 }

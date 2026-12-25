@@ -305,7 +305,7 @@ fn every_event_is_counted_where_it_belongs() {
         .filter(|r| r[0] == "host 10.0.0.3")
         .flat_map(|r| {
             let h: Vec<u64> = serde_json::from_value(r[3].clone()).unwrap();
-            h.chunks(8).map(|c| c[1]).collect::<Vec<_>>()
+            h.chunks(9).map(|c| c[1]).collect::<Vec<_>>()
         })
         .sum();
     assert_eq!(all, want);

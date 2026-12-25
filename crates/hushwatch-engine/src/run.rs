@@ -5,7 +5,7 @@ use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::page;
 use crate::respond::{self, Asker};
-use crate::series::{self, Said};
+use crate::series::{self, CaughtUp, Said, Use, Useful};
 use crate::tail::{MAX_LINE, Place, Tail, free};
 use crate::watch::{Captures, Heard, News, State, Watch};
 use serde_json::{Value, json};
@@ -45,6 +45,8 @@ struct Parsed {
     message: Option<Box<Message>>,
     /// A capture tool speaks of itself.
     said: Option<Said>,
+    /// It should have been an event and is none.
+    unread: bool,
     place: Place,
 }
 
@@ -173,6 +175,8 @@ struct Shared {
     devices: Option<Book>,
     series: Option<tw_signal::Book>,
     respond: Option<Arc<respond::Counts>>,
+    absence: Option<tw_signal::Watcher>,
+    useful: Mutex<Useful>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -279,12 +283,14 @@ impl Engine {
             }
             None => (None, None),
         };
+        let absence = series::absence(&cfg, series.as_ref())?;
         let shared = Arc::new(Shared {
             respond: asker.as_ref().map(Asker::counts),
             names: cfg.inputs.iter().map(name).collect(),
             catalogue: catalogue.map(Mutex::new),
             devices,
             series,
+            absence,
             recorded: Mutex::new(Recorded {
                 places: places.clone(),
                 ..Recorded::default()
@@ -416,6 +422,7 @@ impl Engine {
                     let message = (formats[l.input] == Format::WazuhAlerts)
                         .then(|| Box::new(Message::new(r.as_ref(), &l.text)));
                     let mut said = None;
+                    let mut unread = false;
                     let event = match r {
                         Ok(e) => {
                             c.events_out += 1;
@@ -425,6 +432,7 @@ impl Engine {
                             *c.rejects.entry(e.reason()).or_default() += 1;
                             let text = std::str::from_utf8(&l.text).ok();
                             let skipped = matches!(e, Reject::Skipped(_));
+                            unread = !skipped && e != Reject::Empty;
                             if let Some(x) = text
                                 .filter(|_| skipped)
                                 .and_then(|t| capture(formats[l.input], t))
@@ -440,6 +448,7 @@ impl Engine {
                         event,
                         message,
                         said,
+                        unread,
                         place: l.place,
                     });
                 });
@@ -482,10 +491,24 @@ impl Engine {
                     if let Some(b) = &s.series {
                         let line = (&s.names[p.input][..], p.place.line);
                         let source = &sources[p.input];
-                        if let Some(e) = &p.event {
-                            b.see(line, source, e, now, began);
+                        let taken = if let Some(e) = &p.event {
+                            match b.see(line, source, e, now, began) {
+                                true => Use::Yes,
+                                false if e.ts_micros.is_none() => Use::Unread,
+                                false => Use::Ahead,
+                            }
                         } else if let Some(x) = &p.said {
-                            b.said(line, source, (x.at, x.packets), now, began);
+                            match b.said(line, source, (x.at, x.packets), now, began) {
+                                true => Use::Yes,
+                                false => Use::Ahead,
+                            }
+                        } else if p.unread {
+                            Use::Unread
+                        } else {
+                            Use::Yes
+                        };
+                        if s.absence.is_some() {
+                            lock(&s.useful).add(source, taken, began);
                         }
                     }
                     if let Some(e) = &p.event {
@@ -632,6 +655,7 @@ impl Shared {
             "devices": self.devices.as_ref().map(Book::status),
             "series": self.series.as_ref().map(tw_signal::Book::status),
             "respond": self.respond.as_ref().map(|c| c.status()),
+            "absence": self.absence.as_ref().map(tw_signal::Watcher::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
             "detections_stored": self.stored.load(Relaxed),
@@ -681,6 +705,8 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
     let mut batch = Waiting::default();
     let mut due: Option<Due> = None;
     let mut handed: Option<tw_device::Handed> = None;
+    let mut missed: Option<tw_signal::Handed> = None;
+    let mut caught = CaughtUp::default();
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
     let mut tries_left = 5;
@@ -728,6 +754,20 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             b.clock(now_micros(), Instant::now());
             if may_save {
                 b.work(Instant::now(), ended);
+            }
+            // As with the devices.
+            if let Some(a) = s.absence.as_ref().filter(|_| may_save && missed.is_none()) {
+                let now = Instant::now();
+                if !stop {
+                    let waits = caught.check(&lock(&s.behind), now);
+                    for (name, lines, minutes, why) in lock(&s.useful).bad(a.patience(), now) {
+                        a.unusable(&name, lines, minutes, why, now_micros());
+                    }
+                    a.look(b, waits, now_micros(), now);
+                }
+                let h = a.reports();
+                batch.found.extend(h.reports.iter().map(Doc::lasting));
+                missed = Some(h);
             }
         }
         drop(recorded);
@@ -787,6 +827,13 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             // A report was handed out, so where reading began is on the disk.
             if ended && lock(&s.recorded).may_save() {
                 d.work(round, now_micros(), Instant::now(), true);
+            }
+        }
+        if let (Some(a), Some(h)) = (&s.absence, missed.take()) {
+            a.stored(&h);
+            if ended {
+                // So that it is in the file, too.
+                a.save();
             }
         }
         let now = Instant::now();
