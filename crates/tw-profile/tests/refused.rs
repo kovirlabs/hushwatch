@@ -403,6 +403,10 @@ fn files_made_to_do_harm() {
     };
     assert!(load(vec![many(200)], None).is_ok());
     quick(many(201), "201 are more than 200");
+    // The rules of such a file are not even looked at.
+    let mut f = many(201);
+    f.text = f.text.replace("because of its job", " ");
+    assert_eq!(verdict(vec![f]).unwrap_err().0.len(), 1);
     let ports = (1..=101)
         .map(|p| p.to_string())
         .collect::<Vec<_>>()
