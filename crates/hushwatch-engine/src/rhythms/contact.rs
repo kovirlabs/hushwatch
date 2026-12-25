@@ -111,7 +111,7 @@ mod tests {
     fn zeek() {
         let conn = |proto: &str, h: &str| {
             let v = json!({"ts": 5.25, "uid": "C", "id.orig_h": "::ffff:10.0.0.1", "id.orig_p": 5,
-                "id.resp_h": "192.0.2.1", "id.resp_p": 443, "proto": proto, "history": h,
+                "id.resp_h": "::ffff:192.0.2.1", "id.resp_p": 443, "proto": proto, "history": h,
                 "duration": 900.0});
             let c = read(Format::ZeekConn, v)?;
             assert_eq!((c.at, c.from.is_ipv4()), (5_250_000, true));

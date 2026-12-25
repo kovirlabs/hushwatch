@@ -100,21 +100,26 @@ fn chance_is_no_rhythm() {
     assert_eq!(called, 0);
 }
 
-/// Awake for sixteen hours of the day: not a beat of twelve hours.
+/// Awake for sixteen hours and busier in the evening: not a beat of twelve hours.
 #[test]
 fn the_day_of_a_person_is_no_rhythm() {
-    for seed in 0..60 {
+    for seed in 0..100 {
         let mut r = Rng::new(seed);
-        let mut v = vec![];
-        for day in 0..12 {
-            let mut t = f64::from(day) * 86_400.0 + 7.0 * 3600.0;
-            while t < f64::from(day) * 86_400.0 + 23.0 * 3600.0 {
-                t += wait(&mut r, 2400.0);
+        let (mut v, mut t) = (vec![], 0.0);
+        while v.len() < 128 {
+            t += wait(&mut r, 5000.0);
+            let hour = (t / 3600.0) % 24.0;
+            if hour < 7.0 {
+                t += (7.0 - hour) * 3600.0;
+            } else if hour >= 17.0 || even(&mut r) > 0.6 {
                 v.push(t);
             }
         }
-        let f = find(&micros(&v), &Search::default());
-        assert!(f.is_none(), "seed {seed}: {f:?}");
+        let v = micros(&v);
+        for n in (16..=128).step_by(8) {
+            let f = find(&v[..n], &Search::default());
+            assert!(f.is_none(), "seed {seed}, {n}: {f:?}");
+        }
     }
 }
 
@@ -127,6 +132,14 @@ fn an_exact_beat_has_its_own_period_and_not_a_part_of_it() {
             assert!(close(f.period, period), "{period} {n}: {f:?}");
         }
     }
+}
+
+/// It is not enough to be unlikely in one place: there are many to look at.
+#[test]
+fn how_many_beats_it_takes_at_least() {
+    let v = micros(&beats(&mut Rng::new(1), 300.0, 0.0, true, 7));
+    assert!(find(&v[..6], &Search::default()).is_none());
+    assert!(find(&v, &Search::default()).is_some());
 }
 
 #[test]

@@ -260,6 +260,40 @@ fn forged_packets_take_no_report_away() {
     }
 }
 
+/// One device that asks very many, answered or not, takes no room from another.
+#[test]
+fn a_flood_leaves_room_for_the_others() {
+    for history in ["ShADad", "S"] {
+        for real in ["ShADad", "S"] {
+            let d = tempfile::tempdir().unwrap();
+            let set = Settings {
+                groups: 400,
+                ..at_once()
+            };
+            let mut s = Sim::new(d.path(), set);
+            let flood = |i: i64| (START + i * SECOND, format!("fd00:1::{i}"));
+            for i in 0..2000 {
+                let (t, _) = flood(i);
+                let e = conn(t, "fd00::9", &outside(8, i as u64), "tcp", 443, history);
+                s.see(t, &e);
+            }
+            let groups = s.book.status()["groups"].as_u64().unwrap();
+            assert!(groups <= 100, "{history}: one device has {groups}");
+            let at = beacon(300.0, 0.0, false).times(&mut Rng::new(1), START + HOUR, 20);
+            s.run(&plain(&at, VICTIM, ADDRESS, real));
+            let found = s.reports("regular_contact", VICTIM);
+            assert_eq!(found.len(), 1, "{history} {real}: {:?}", s.index);
+            // Many devices that nobody answers leave three quarters to the others.
+            for i in 0..2000 {
+                let (t, src) = flood(i + 5000);
+                s.see(t, &conn(t, &src, "2001:db8:8::1", "tcp", 443, "S"));
+            }
+            let groups = s.book.status()["groups"].as_u64().unwrap();
+            assert!(groups <= 200, "{history}: there are {groups}");
+        }
+    }
+}
+
 #[test]
 fn a_server_that_is_down_does_not_hide_the_beat() {
     let d = tempfile::tempdir().unwrap();
