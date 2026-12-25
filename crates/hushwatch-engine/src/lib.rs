@@ -20,6 +20,7 @@ pub mod index;
 pub mod keep;
 pub mod page;
 pub mod platform;
+pub mod rhythms;
 pub mod run;
 pub mod series;
 pub mod tail;
