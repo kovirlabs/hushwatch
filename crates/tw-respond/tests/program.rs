@@ -463,6 +463,35 @@ fn a_firewall_that_never_answers() {
     s.good(&["stop"]);
 }
 
+/// CrowdSec on a slow disk: longer than one answer may take.
+#[test]
+fn undo_waits_for_a_slow_firewall() {
+    let mut s = Set::new(false, LIVE);
+    s.start();
+    s.ask(&touch(A, now()).to_string());
+    s.wait_blocked(&[A]);
+    s.stand.get().hang = true;
+    let undo = s.command(&["undo", A]).stdout(Stdio::piped()).spawn();
+    std::thread::sleep(Duration::from_secs(20));
+    s.stand.get().hang = false;
+    let o = undo.unwrap().wait_with_output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    s.wait_blocked(&[]);
+
+    // And if it takes too long for that, it says what happens now.
+    s.ask(&touch("5.5.5.5", now()).to_string());
+    s.wait_blocked(&["5.5.5.5"]);
+    s.stand.get().hang = true;
+    let o = s.run(&["undo-all"]);
+    let said = String::from_utf8_lossy(&o.stderr).into_owned();
+    assert!(
+        !o.status.success() && said.contains("NOT UNDONE YET"),
+        "{said}"
+    );
+    s.stand.get().hang = false;
+    s.wait_blocked(&[]);
+}
+
 #[test]
 fn dry_run_sends_nothing() {
     for unifi in [false, true] {

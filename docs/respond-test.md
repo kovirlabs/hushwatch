@@ -39,6 +39,9 @@ alias respond='docker compose -f compose.yml -f respond/compose.yml --profile re
 It works even if the program hangs. It ends with "Stopped": if you do not see that, use
 the way by hand:
 
+If an undo ends with "NOT UNDONE YET", the gateway did not answer. It goes on trying by
+itself; look again with `respond list` after a minute.
+
 **By hand, without hushwatch:** open your UniFi page, go to the firewall policies, and
 **pause the policy BLOCK-POLICY**. All blocks are gone at once.
 

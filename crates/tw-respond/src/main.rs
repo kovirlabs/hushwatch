@@ -172,10 +172,24 @@ fn finish(core: &Core, ids: &[String]) -> Result<(), String> {
             }
         }
     }
-    if !core.wait_over(ids, Duration::from_secs(8)) {
-        // It hangs, or waits for something.
-        core.clear_some(ids)?;
-        println!("The running program did not do it, so it was done without it.");
+    // The firewall may be slow, so not only once.
+    let mut tries = 0;
+    while !core.wait_over(ids, Duration::from_secs(8)) {
+        // The running program hangs, or waits for something.
+        tries += 1;
+        match core.clear_some(ids) {
+            Ok(()) => {
+                println!("The running program did not do it, so it was done without it.");
+                break;
+            }
+            Err(e) if tries == 3 => {
+                return Err(format!(
+                    "NOT UNDONE YET: {e}\nIt is noted, and tw-respond goes on trying while it runs. \
+                     Look again with: tw-respond list"
+                ));
+            }
+            Err(_) => {}
+        }
     }
     println!("Undone: {}", ids.join(", "));
     println!(
