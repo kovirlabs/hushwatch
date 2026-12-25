@@ -31,6 +31,9 @@ use std::net::IpAddr;
 
 /// Days looked at for silences. One that began earlier is an old story.
 const LOOK_BACK: i64 = 14;
+/// Something is regular if in its longest usual gap no more than this would have
+/// been expected by the average.
+const REGULAR: f64 = 2.0;
 /// If a machine was gone for longer, its address may be that of another one.
 const GONE: i64 = DAY_SLOTS;
 const HOUR_SLOTS: i64 = HOUR / SLOT;
@@ -51,7 +54,8 @@ pub struct Settings {
     pub settle_minutes: u32,
     /// A silence has to be so many times as long as the longest usual one.
     pub factor: u32,
-    /// And, at the usual rate, less probable than this.
+    /// And, at the usual rate, less probable than this, unless it comes at regular
+    /// times.
     pub chance: f64,
     /// Whoever is usually silent for longer than this is not always there, and is
     /// not judged by its silence alone.
@@ -740,11 +744,17 @@ fn too_long(v: &View, h: &Habit, slots: &[At], from: Slot, r: &Run) -> Option<u3
         .least()
         .max(i64::from(v.set.factor) * (i64::from(h.usual) + 1));
     let (mut n, mut expected) = (0, 0.0);
+    // By chance the longest gap is many times the average one. If it is not, there
+    // is a clock behind it, and the gap alone tells.
+    let mut regular = false;
     for s in r.start.max(from)..r.end.unwrap_or(v.end) {
         if slots[(s - from) as usize] == At::Quiet {
             n += 1;
             expected += h.expected(s, v.zone);
-            if i64::from(n) >= least && expected >= -v.set.chance.ln() {
+            if n == h.usual + 1 {
+                regular = expected <= REGULAR;
+            }
+            if i64::from(n) >= least && (regular || expected >= -v.set.chance.ln()) {
                 return Some(n);
             }
         }

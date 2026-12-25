@@ -474,6 +474,70 @@ fn a_log_of_connections_that_stops_is_no_missed_backup() {
     assert!(d.summary.contains("kind conn"), "{}", d.summary);
 }
 
+/// A machine that is switched off is missed for its agent, not for its backup too.
+#[test]
+fn a_machine_that_is_off_misses_no_backup() {
+    let all = life(6, 19);
+    let cut = START + 17 * DAY + 20 * HOUR;
+    let r = play(&all, 15, |x| {
+        (x.t < cut || x.host != SERVER).then(|| x.clone())
+    });
+    assert_eq!(r.rules(), [("agent_silent", "host:pc10")]);
+    let d = &r.told[0].1;
+    assert_eq!(d.confidence, Confidence::Medium);
+    assert!(d.summary.contains("switched off"), "{}", d.summary);
+}
+
+/// The usual days, and an agent more that raises an alert at these times and stops
+/// on day 16. Returns after how many minutes that was told.
+fn missed_after(seed: u64, times: impl Iterator<Item = i64>) -> i64 {
+    let mut all = life(seed, 18);
+    let e = alert(70, "pc70");
+    let cut = START + 16 * DAY + 11 * HOUR;
+    let one = |t| Ev {
+        t,
+        what: What::Agent,
+        host: 70,
+        e: Some(e.clone()),
+        packets: 0,
+    };
+    all.extend(times.take_while(|t| *t < cut).map(one));
+    all.sort_by_key(|e| (e.t, e.what, e.host));
+    let r = play(&all, 15, |x| Some(x.clone()));
+    assert_eq!(r.rules(), [("agent_silent", "host:pc70")]);
+    (r.told[0].0 - last_of(&all, cut, What::Agent, 70)) / MINUTE
+}
+
+/// What comes like clockwork is missed soon.
+#[test]
+fn what_is_regular_is_missed_after_twice_its_usual_gap() {
+    for (every, most) in [(5, 60), (10, 60), (60, 150)] {
+        let after = missed_after(38, (1..).map(|i| START + i * every * MINUTE + SECOND));
+        println!("every {every} minutes: after {after} minutes");
+        assert!(after <= most, "every {every} minutes: after {after}");
+    }
+}
+
+/// What comes by chance has long gaps now and then, so it takes longer, until by
+/// chance alone 14 would have come.
+#[test]
+fn what_comes_by_chance_is_missed_when_that_is_improbable() {
+    let mut early = 0;
+    for seed in 40..44 {
+        let mut rng = Rng::new(seed);
+        let mut t = START;
+        let times = std::iter::from_fn(|| {
+            let u = rng.range(1, 1_000_000) as f64 / 1e6;
+            t += (-u.ln() * 45.0 * MINUTE as f64) as i64 + 1;
+            Some(t)
+        });
+        let after = missed_after(seed, times);
+        println!("by chance: after {after} minutes");
+        early += u32::from(after < 550);
+    }
+    assert_eq!(early, 0);
+}
+
 /// Nor does anybody if it stops shortly before the backup, or during it.
 #[test]
 fn a_log_that_stops_around_the_backup_is_no_missed_backup() {
@@ -538,7 +602,7 @@ fn a_source_that_stops_is_no_silence_of_those_behind_it() {
 /// of holidays, the end of summer time and restarts, looked at all the time.
 #[test]
 fn ordinary_life_is_quiet() {
-    for seed in 100..100 + seeds(3) {
+    for seed in 100..100 + seeds() {
         let all = life(seed, 45);
         let r = play(&all, 0, |x| Some(x.clone()));
         let said: Vec<_> = r.told.iter().map(|(_, d)| &d.summary).collect();
@@ -625,17 +689,19 @@ fn forged(seed: u64, from: i64, to: i64) -> Vec<Ev> {
     out
 }
 
-/// How many random sets, `SEEDS` in the environment.
-fn seeds(usual: u64) -> u64 {
+/// How many random sets: `SEEDS` in the environment, or few, as it is slow
+/// without `--release`.
+fn seeds() -> u64 {
     let n = std::env::var("SEEDS").ok();
-    n.map_or(usual, |n| n.parse().unwrap())
+    let few = if cfg!(debug_assertions) { 1 } else { 3 };
+    n.map_or(few, |n| n.parse().unwrap())
 }
 
 /// The same days with and without the forger: whatever is told without him is
 /// told with him, of the same time.
 #[test]
 fn a_forger_hides_nothing() {
-    for seed in 20..20 + seeds(3) {
+    for seed in 20..20 + seeds() {
         let all = life(seed, 18);
         let cut = START + 16 * DAY + 13 * HOUR;
         let none = dns(SLOW, false);
