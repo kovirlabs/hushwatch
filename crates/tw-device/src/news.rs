@@ -9,6 +9,7 @@ use crate::device::{Days, LONG};
 use crate::{DAY, SECOND};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Instant;
 use tw_event::Mac;
@@ -266,8 +267,10 @@ pub(crate) struct Back {
     pub(crate) told: Option<i64>,
     /// In between it was seen, but only in what can be forged.
     pub(crate) forged: bool,
-    /// Whoever showed it was silent, too, and knew the device before.
-    pub(crate) silent: bool,
+    /// The inputs that knew the device from before and showed it now, but had been
+    /// silent themselves. For all they know it was there all the time.
+    #[serde(default)]
+    pub(crate) silent: BTreeSet<String>,
 }
 
 /// Whether a report that began at `start` covers `t`.
@@ -512,6 +515,8 @@ pub(crate) struct News {
     pub(crate) proven: i64,
     /// It is back after a long absence, and this is not yet told, or only just.
     pub(crate) back: Option<Back>,
+    /// When an input first showed the device, if that was after its record began.
+    pub(crate) first: BTreeMap<String, i64>,
     /// That its learning is over was noted.
     pub(crate) learned: bool,
     pub(crate) routes: Routes,

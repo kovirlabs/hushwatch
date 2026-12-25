@@ -872,6 +872,210 @@ fn a_silent_source_does_not_hide_a_return_from_the_others() {
     }
 }
 
+/// A third tool, which has listened all the time and hardly ever sees the television.
+struct Third(u64);
+
+impl Third {
+    fn sees(&mut self, s: &Sim, a: (Mac, &str), how: &str) {
+        let mut v = conn(s.ts(), a, (router(), "203.0.113.7"), 443, 20);
+        match how {
+            "packet" => {
+                v["history"] = "S".into();
+                v["conn_state"] = "S0".into();
+                v["resp_pkts"] = 0.into();
+            }
+            "UDP" => {
+                v["proto"] = "udp".into();
+                v["history"] = "Dd".into();
+            }
+            _ => {}
+        }
+        self.0 += 1;
+        let e = tw_ingest::read_line(Format::ZeekConn, &v.to_string()).unwrap();
+        s.b().see(("third", self.0), &e, s.wall(), s.now());
+    }
+}
+
+fn without_tv_once(s: &mut Sim) {
+    for x in [NAS, CAMERA, PC] {
+        let (m, ip) = dev(x);
+        s.dhcp(m, ip, "x");
+        s.conn((m, ip), (router(), "203.0.113.7"), 443, 20);
+    }
+}
+
+/// Suricata and Zeek know the television, the third tool does not. Suricata is silent
+/// for as long as the television is away.
+fn away_with_a_third(third: &mut Third) -> Sim {
+    let mut s = Sim::new(Settings::default());
+    for _ in 0..4 * 20 {
+        usual(&mut s);
+        by_suricata(&mut s, dev(TV));
+        third.sees(&s, dev(PC), "connection");
+        s.pass(6 * HOUR);
+    }
+    for _ in 0..4 * 35 {
+        without_tv_once(&mut s);
+        third.sees(&s, dev(PC), "connection");
+        s.pass(6 * HOUR);
+    }
+    s.index.clear();
+    s
+}
+
+const HOW: [&str; 3] = ["connection", "packet", "UDP"];
+
+fn silent_one_sees(s: &mut Sim, how: &str) {
+    match how {
+        "connection" => suricata(s, dev(TV), "TCP"),
+        "UDP" => suricata(s, dev(TV), "UDP"),
+        _ => {
+            let now = tw_time(s.wall());
+            let flow = json!({"timestamp": now, "event_type": "flow",
+                "src_ip": TV.1, "src_port": 50000, "dest_ip": "203.0.113.7", "dest_port": 443, "proto": "TCP",
+                "ether": {"src_macs": [dev(TV).0], "dest_macs": [router()]},
+                "flow": {"pkts_toserver": 1, "pkts_toclient": 0, "start": now, "end": now},
+                "tcp": {"tcp_flags_ts": "02", "tcp_flags_tc": "00"}});
+            s.say(Format::SuricataEve, flow);
+        }
+    }
+}
+
+/// The silent one shows it first, then one that did not know it, and only then one
+/// that knew it and has listened: that one tells it, whatever the others saw, how
+/// often, and over a restart.
+#[test]
+fn a_source_that_did_not_know_it_does_not_use_up_a_return() {
+    for first in HOW {
+        for second in HOW {
+            let mut third = Third(0);
+            let mut s = away_with_a_third(&mut third);
+            silent_one_sees(&mut s, first);
+            s.pass(60);
+            quiet(&s);
+            for n in 0..4 {
+                third.sees(&s, dev(TV), second);
+                s.pass(HOUR);
+                assert!(
+                    s.found("device_returned").is_empty(),
+                    "{first} {second} {n}"
+                );
+                if n == 1 {
+                    s.restart();
+                }
+            }
+            s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
+            s.pass(HOUR);
+            let d = &s.found("device_returned");
+            assert_eq!(d.len(), 1, "{first} {second}: {:#?}", s.index);
+            assert!(d[0].summary.contains("35 days"), "{}", d[0].summary);
+        }
+    }
+}
+
+/// Nobody who listened knew it. That the others see it, for weeks, says nothing about
+/// an absence, and neither does the silent one when it has been heard again for long.
+#[test]
+fn neither_the_silent_source_nor_a_stranger_tells_it_later() {
+    for (days, stranger) in [(1, true), (10, true), (1, false), (10, false)] {
+        let mut s = Sim::new(Settings {
+            back_days: days,
+            ..Settings::default()
+        });
+        let mut third = Third(0);
+        let other = (mac(false, 78), "10.20.0.78");
+        for _ in 0..4 * 20 {
+            usual(&mut s);
+            by_suricata(&mut s, other);
+            third.sees(&s, dev(PC), "connection");
+            s.pass(6 * HOUR);
+        }
+        let silent = u64::from(days) + 2;
+        for n in 0..4 * (silent + 25) {
+            usual(&mut s);
+            third.sees(&s, dev(PC), "connection");
+            if n >= 4 * silent {
+                by_suricata(&mut s, other);
+                if stranger {
+                    third.sees(&s, other, "connection");
+                }
+            }
+            s.pass(6 * HOUR);
+        }
+        assert!(
+            s.found("device_returned").is_empty(),
+            "{days}: {:#?}",
+            s.index
+        );
+    }
+}
+
+/// Somebody forges packets while it is away, and the third tool sees only those. So it
+/// did not know it from before, either.
+#[test]
+fn who_knows_it_only_from_forged_packets_did_not_know_it() {
+    let mut s = Sim::new(Settings::default());
+    let mut third = Third(0);
+    let other = (mac(false, 78), "10.20.0.78");
+    for _ in 0..4 * 20 {
+        usual(&mut s);
+        by_suricata(&mut s, other);
+        third.sees(&s, dev(PC), "connection");
+        s.pass(6 * HOUR);
+    }
+    for _ in 0..4 * 35 {
+        usual(&mut s);
+        third.sees(&s, dev(PC), "connection");
+        third.sees(&s, other, "packet");
+        s.pass(6 * HOUR);
+    }
+    s.index.clear();
+    by_suricata(&mut s, other);
+    s.pass(60);
+    third.sees(&s, other, "connection");
+    s.pass(HOUR);
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+}
+
+/// A tool that is new knows nothing of an absence, so it does not cast doubt on one:
+/// whoever has listened for long and never saw the device may tell it.
+#[test]
+fn a_new_source_casts_no_doubt_on_a_return() {
+    let mut s = Sim::new(Settings::default());
+    let mut third = Third(0);
+    for n in 0..4 * 55 {
+        if n < 4 * 20 {
+            usual(&mut s);
+        } else {
+            without_tv_once(&mut s);
+        }
+        third.sees(&s, dev(PC), "connection");
+        s.pass(6 * HOUR);
+    }
+    s.index.clear();
+    by_suricata(&mut s, dev(TV));
+    s.pass(60);
+    quiet(&s);
+    third.sees(&s, dev(TV), "connection");
+    s.pass(HOUR);
+    let d = only(&s, "device_returned");
+    assert!(d.summary.contains("35 days"), "{}", d.summary);
+}
+
+/// What was seen a week ago is no news.
+#[test]
+fn a_return_that_nobody_could_tell_is_forgotten_after_a_week() {
+    for (days, told) in [(6, 1), (8, 0)] {
+        let mut s = away_with_a_third(&mut Third(0));
+        silent_one_sees(&mut s, "connection");
+        without_tv(&mut s, days);
+        s.index.clear();
+        s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
+        s.pass(HOUR);
+        assert_eq!(s.found("device_returned").len(), told, "{days}");
+    }
+}
+
 /// A line without a hardware address is laid to whoever had the address last. So
 /// somebody who takes the address of a device that is away is not its return, and
 /// does not hide it.

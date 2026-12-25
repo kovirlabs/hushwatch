@@ -22,6 +22,7 @@ use crate::register::{Contact, End, Pass, Register};
 use crate::{DAY, SECOND};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use tw_event::{Event, Mac, proto};
@@ -39,6 +40,10 @@ const FEW: usize = 5;
 const ROUTER_DAYS: u8 = 3;
 /// If an input is silent for longer, what is usual there is learned anew.
 const AWAY: i64 = 15 * DAY;
+/// A return that only a silent source and strangers have seen waits so long for one
+/// that listened and knew the device. Whoever does not see it within a week sees it
+/// too seldom for its silence to say something.
+const WAITS: i64 = 7 * DAY;
 /// From here on ports are drawn at random.
 const RANDOM: u16 = 32768;
 /// A report that grows is stored again after this long.
@@ -181,6 +186,10 @@ impl Register {
     /// was laid to it because of an IP address, which somebody else may use by now:
     /// it neither proves nor tells anything here.
     pub(crate) fn returned(d: &mut Device, p: &Pass, away: i64) {
+        if !d.lines.contains_key(p.input) {
+            d.news.first.insert(p.input.into(), p.t);
+        }
+        let first = d.news.first.get(p.input).copied();
         let own = p.shows(d.mac);
         let sure = p.basis.sure() && own;
         let proven = d.news.proven;
@@ -190,13 +199,16 @@ impl Register {
         if away == 0 {
             return;
         }
-        // For a day something better may still come, up to a connection.
-        let over = |b: &mut Back| b.told.is_some_and(|t| p.t - t >= COVERS);
+        // For a day something better may still come, up to a connection. What only a
+        // silent source and strangers have seen is no news after a week.
+        let over = |b: &mut Back| match b.told {
+            Some(t) => p.t - t >= COVERS,
+            None => !b.silent.is_empty() && p.t - b.came >= WAITS,
+        };
         d.news.back.take_if(over);
         // A connection is told when it ends, and may have gone on for weeks.
         let began = p.event.ts_micros.map_or(p.t, |t| t.min(p.t));
         let gone = |last: i64| began - last >= away;
-        let knew = d.lines.contains_key(p.input);
         let forged = !gone(d.last);
         if !forged || d.news.back.is_none() && sure && proven != 0 && gone(proven) {
             d.news.back = Some(Back {
@@ -204,16 +216,24 @@ impl Register {
                 came: p.t,
                 told: None,
                 forged,
-                // It was silent itself, so it may not have been the device.
-                silent: !p.open && knew,
+                silent: BTreeSet::new(),
             });
+        }
+        let Some(b) = &mut d.news.back else { return };
+        // Whether this input had shown the device before it was away.
+        let knew = first.is_none_or(|t| t <= b.before);
+        if b.told.is_none() && knew && !p.open {
+            b.silent.insert(p.input.into());
         }
         if !p.open || !(own || p.basis == Basis::Told) {
             return;
         }
-        // Then only one who listened all the time and knew the device can say it.
-        (d.news.back).take_if(|b| b.silent && b.told.is_none() && !knew);
-        let Some(b) = &mut d.news.back else { return };
+        // Then it may not have been the device that was silent, and only one who
+        // listened and knew it can say it. It stays open for that one.
+        let doubt = b.told.is_none() && !b.silent.is_empty();
+        if doubt && (!knew || b.silent.contains(p.input)) {
+            return;
+        }
         b.told.get_or_insert(p.t);
         let days = plural(((b.came - b.before) / DAY).max(0) as u64, "day", "days");
         let since = crate::list::day(day_of(b.before));
