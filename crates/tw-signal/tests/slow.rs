@@ -104,6 +104,120 @@ fn two_percent_to_one_address_for_ten_days_is_told_once() {
     assert!(told_of * 2 > cases);
 }
 
+/// An address that always got something is only news when it gets more than twice as
+/// much and a megabyte.
+#[test]
+fn an_address_that_was_used_before_has_to_get_twice_as_much() {
+    let base = device("server", 10, 21, 55);
+    let steady = |days, bytes| {
+        let mut r = Dice::new(2);
+        theft(&base, 10, days, bytes, How::Once, true, &mut r)
+    };
+    for (then, now, news) in [(4e6, 5.5e6, 0), (4e6, 16e6, 1), (0.1e6, 0.9e6, 0)] {
+        let all = [&base[..], &steady((0, 40), then), &steady((40, 15), now)].concat();
+        let told = play(&all, 55);
+        assert_eq!(told.len(), news, "{then} and then {now}: {told:#?}");
+        if let Some((_, r)) = told.first() {
+            assert!(r.summary.contains("4.0 MB were usual"), "{}", r.summary);
+        }
+    }
+}
+
+/// A service that moves gets about as much at its new address. Whatever gets more
+/// cannot hide behind one that stops.
+#[test]
+fn only_an_address_that_gets_as_much_takes_the_place_of_another() {
+    let base = device("server", 10, 22, 55);
+    let mut old = theft(&base, 10, (0, 40), 2e6, How::Once, true, &mut Dice::new(3));
+    old.iter_mut().for_each(|c| c.dst = 998);
+    for (now, news) in [(2.5e6, 0), (20e6, 1)] {
+        let new = theft(&base, 10, (40, 15), now, How::Once, true, &mut Dice::new(4));
+        let told = play(&[&base[..], &old, &new].concat(), 55);
+        assert_eq!(told.len(), news, "{now}: {told:#?}");
+    }
+}
+
+/// What goes to an address that was told is no news about the device as a whole.
+#[test]
+fn one_upload_is_one_report() {
+    let mut all = device("camera", 10, 23, 60);
+    let bytes = usual(&all, 10, START + 40 * DAY) * 0.3;
+    let more = theft(
+        &all,
+        10,
+        (40, 20),
+        bytes,
+        How::Once,
+        true,
+        &mut Dice::new(5),
+    );
+    all.extend(more);
+    let told = play(&all, 60);
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert!(told[0].1.summary.contains(&address(999)));
+}
+
+/// More pairs than there is room for, all of them made up.
+#[test]
+fn a_flood_of_made_up_pairs_hides_no_upload() {
+    let mut all = device("plug", 10, 24, 55);
+    let more = theft(&all, 10, (40, 10), 5e6, How::Once, true, &mut Dice::new(6));
+    all.extend(more);
+    let mut r = Dice::new(7);
+    for d in 0..55 {
+        for i in 0..60 {
+            all.push(Conn {
+                t: START + d * DAY + r.0.range(0, 86_000) as i64 * SECOND,
+                src: 10,
+                dst: 60_000 + (d * 60 + i) as u32,
+                out: 500,
+                back: 0,
+                tcp: true,
+                whole: false,
+            });
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut set = set();
+    set.pairs = 40;
+    let now = Instant::now();
+    let book = Book::open(dir.path(), set, site(), now).unwrap();
+    let w = Watcher::open(dir.path(), quiet(), Slow::default(), &book).unwrap();
+    let mut told = vec![];
+    for d in 0..55 {
+        see(&book, &all, d, now);
+        told.extend(look(&book, &w, d + 1, now));
+    }
+    assert!(book.store().status()["kinds"]["pair"]["days_without_room"].as_u64() > Some(20));
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert!(told[0].summary.contains(&address(999)));
+}
+
+/// On some days the sensor ran, but not when it happened.
+#[test]
+fn a_day_that_was_partly_seen_is_no_quiet_day() {
+    let mut all = device("plug", 10, 25, 55);
+    let mut more = theft(&all, 10, (40, 10), 5e6, How::Once, true, &mut Dice::new(8));
+    more.iter_mut()
+        .for_each(|c| c.t = c.t / DAY * DAY + 20 * HOUR);
+    all.extend(more);
+    let dir = tempfile::tempdir().unwrap();
+    let (book, w) = open(dir.path());
+    let now = Instant::now();
+    let mut told = vec![];
+    for d in 0..55 {
+        if (43..46).contains(&d) {
+            let noon = START + d * DAY + 12 * HOUR;
+            let half: Vec<Conn> = all.iter().filter(|c| c.t < noon).copied().collect();
+            see_until(&book, &half, d, 24, now);
+        } else {
+            see(&book, &all, d, now);
+        }
+        told.extend(look(&book, &w, d + 1, now));
+    }
+    assert_eq!(told.len(), 1, "{told:#?}");
+}
+
 /// Without an address to hold on to it takes hours that were empty, or more.
 #[test]
 fn a_new_address_each_time_is_found_by_the_hours_and_by_the_days() {
@@ -252,6 +366,13 @@ fn nothing_is_said_before_enough_is_known() {
         .collect();
     let all = [&device("plug", 11, 4, 60)[..], &new].concat();
     assert_eq!(play(&all, 60), vec![]);
+    // One that is known for longer than a week and not for two.
+    let mut all = device("server", 10, 6, 55);
+    all.retain(|c| c.t >= START + 31 * DAY);
+    let more = theft(&all, 10, (45, 10), 1e7, How::Once, true, &mut Dice::new(1));
+    all.extend(more);
+    let all = [&device("plug", 11, 4, 55)[..], &all].concat();
+    assert_eq!(play(&all, 55), vec![]);
 }
 
 /// Killed after each step: every report gets out, always as the same one.

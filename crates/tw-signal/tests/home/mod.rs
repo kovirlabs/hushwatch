@@ -255,8 +255,13 @@ pub fn set() -> Settings {
 /// Lets the series see the connections of day `d`, and that the sensor was alive.
 /// Each day is an input of its own, so that it can be told twice.
 pub fn see(book: &Book, all: &[Conn], d: i64, now: Instant) {
+    see_until(book, all, d, 48, now);
+}
+
+/// The same, with a sensor that stops after so many half hours.
+pub fn see_until(book: &Book, all: &[Conn], d: i64, halves: i64, now: Instant) {
     let day = START + d * DAY;
-    for i in 0..48 {
+    for i in 0..halves {
         let t = day + i * 30 * MINUTE;
         book.said(
             (&format!("stats{d}"), i as u64 + 1),

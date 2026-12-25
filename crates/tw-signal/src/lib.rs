@@ -1,7 +1,7 @@
 //! Behaviour as series over time (S1): how often a device, an account or a pair
 //! of devices did something, by hour and by minute, when exactly a pair spoke,
 //! and what is usual for an hour of the week. And what of the usual is missing
-//! (S2): see [`Watcher`].
+//! (S2), or who sends more than before, day after day (S3): see [`Watcher`].
 //!
 //! **A day stands by itself.** All that is kept belongs to the day (UTC) in
 //! which it happened, by the time in the event. Each day has a file of its own,
