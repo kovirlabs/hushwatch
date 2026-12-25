@@ -73,7 +73,7 @@ crates/
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2)
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
-  tw-reflex/    fast score per host, in memory; takes no action, not wired in
+  tw-reflex/    level per host from named signs that expire; the engine only logs it
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
@@ -260,10 +260,12 @@ cargo test -p hushwatch-engine --test page            # engine and index togethe
 UI_BROWSER=firefox lab/index/devices.sh               # in a real browser, with hostile names; also chromium, webkit
 ```
 
-Reflex (fast score per host; nothing calls it yet):
+Reflex (Quiet, Watch or Act per host; log only, off by default):
 
 ```
-cargo test -p tw-reflex                               # forged evidence, wrong clocks, behaviour
+cargo test -p tw-reflex                               # the table, end times, forged evidence, wrong clocks
+cargo test -p hushwatch-engine --test reflex --test reflex_run   # what may vote and what not, restarts, kill -9
+cargo test -p tw-rules --test single                  # what the rules say about one event to reflex
 ```
 
 D6 (contacts at regular times):

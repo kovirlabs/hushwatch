@@ -95,6 +95,15 @@ source = "sensor-suricata"
 max_line_bytes = 262144
 consume = true
 
+# The decoy kit (deploy/decoys): one entry for each file of a decoy. Only [reflex]
+# uses it; the kit sends its own alerts. Mount its folder events/ read-only first.
+# [[input]]
+# path = "/decoys/nas.jsonl"
+# format = "decoys"
+# [[input]]
+# path = "/decoys/nas.packets.jsonl"
+# format = "decoys"
+
 # Generated events of demo.sh, which nobody misses.
 [[input]]
 path = "/demo/opencanary.json"
@@ -167,6 +176,20 @@ consume = true
 # enabled = true
 # learn_days = 14               # nothing is reported before; what is there is usual
 # ignore = ["192.0.2.0/24"]     # networks outside not to look at: VPN, time servers
+
+# A level for each host, Quiet, Watch or Act, from everything above. LOG ONLY: it
+# reports what it would have called for, and nothing is ever blocked because of it.
+# Off unless switched on; see docs/status/reflex.md. All settings are in
+# crates/hushwatch-engine/src/reflex.rs. Guests and `ignore_sources` are left out.
+# [reflex]
+# enabled = true
+# log_accounts = 8              # failed logins to so many accounts from one source
+# log_secs = 600                # within so many seconds are a vote
+# reports_per_day = 20          # of Watch; more are put into one
+# hold_minutes = 60             # a sign stands so long after it was last seen (10 to 1440)
+# holds = { canary = 240 }      # the same for single signs
+# strong = ["host_sweep", "port_sweep", "decoy_touched", "spraying", "canary",
+#   "device_returned", "device_conflict"]   # Watch alone; of others it takes two
 
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
