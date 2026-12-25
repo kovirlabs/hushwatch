@@ -963,6 +963,37 @@ fn a_machine_that_was_replaced_is_not_missed() {
     assert_eq!(r.rules(), vec![]);
 }
 
+/// Two agents behind one address, as with containers: the one that was there
+/// before is no replacement for the one that stops, however late it came.
+#[test]
+fn two_agents_at_one_address_do_not_hide_each_other() {
+    let life = life(39, 20);
+    let cut = START + 16 * DAY + 13 * HOUR;
+    let other = alert(SERVER, "neighbour");
+    let run = |came: i64| {
+        let mut all = life.clone();
+        all.extend((0..2 * 24 * 60 * 20).map(|i| Ev {
+            t: START + i * MINUTE / 2 * 2 + 7 * SECOND,
+            what: What::Agent,
+            host: 90,
+            e: Some(other.clone()),
+            packets: 0,
+        }));
+        all.retain(|x| x.host != 90 || x.t >= came && x.t < START + 20 * DAY);
+        all.sort_by_key(|e| (e.t, e.what, e.host));
+        play(&all, 15, |x| {
+            let gone = x.t >= cut && x.what == What::Agent && x.host == SERVER;
+            (!gone).then(|| x.clone())
+        })
+    };
+    // From the first day, and since that morning.
+    for came in [START, cut - 6 * HOUR] {
+        assert_eq!(run(came).rules(), [("agent_silent", "host:pc10")], "{came}");
+    }
+    // This one took its place.
+    assert_eq!(run(cut + 20 * MINUTE).rules(), vec![]);
+}
+
 /// The address of a laptop that has left goes to a machine without an agent.
 #[test]
 fn an_agent_is_not_missed_at_an_address_that_another_machine_has_now() {

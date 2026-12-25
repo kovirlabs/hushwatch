@@ -847,19 +847,35 @@ fn gone(slots: &mut [At], runs: &[Run], from: Slot) {
     }
 }
 
-/// Whether another agent has come to the address of this one since.
+/// Whether another agent has come to the address of this one since. One that was
+/// there before is a neighbour, as behind a router or in a container.
 fn replaced(v: &View, k: &Key, start: Slot) -> bool {
     let Key::Agent(a) = k else { return false };
     let Some(addr) = v.address(a, day_of_slot(v.end)) else {
         return false;
     };
-    let since = v.s.days.range(day_of_slot(start)..);
-    since.into_iter().any(|(d, s)| {
+    let day = day_of_slot(start);
+    let had = |o: &Key, d: i64| v.s.days.get(&d)?.day.records.get(o)?.addr;
+    let before = |o: &Key| {
+        let mut days = v.s.days.range(..day).filter_map(|(d, _)| had(o, *d));
+        if days.any(|x| x.1 == addr) {
+            return true;
+        }
+        // Of a day only the last address is known. If it was seen earlier on that
+        // day, and never anywhere else, that was here.
+        let new = v.s.days.range(..day).all(|(d, _)| had(o, *d).is_none());
+        let r = v.s.days.get(&day).and_then(|s| s.day.records.get(o));
+        let early = (0..(start - first_of(day)) as usize)
+            .any(|i| r.is_some_and(|r| r.seen_in(mark::THERE, i)));
+        new && early && had(o, day).is_some_and(|x| x.1 == addr)
+    };
+    v.s.days.range(day..).any(|(d, s)| {
         s.day.records.iter().any(|(o, r)| {
             let at = |(ms, _): (u32, IpAddr)| d * DAY + i64::from(ms) * 1000;
             matches!(o, Key::Agent(_))
                 && o != k
                 && r.addr.is_some_and(|x| x.1 == addr && at(x) >= start * SLOT)
+                && !before(o)
         })
     })
 }
