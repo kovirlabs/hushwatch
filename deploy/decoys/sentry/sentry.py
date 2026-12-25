@@ -191,6 +191,48 @@ def alive(ports):
     return True
 
 
+def forever(look, pause=1.0):
+    """A fault must not end the sentry: its network, and the decoy, go with it."""
+    while True:
+        try:
+            look()
+        except Exception as e:  # noqa: BLE001 - whatever it is, go on
+            print(f"fault: {type(e).__name__}", flush=True)
+            time.sleep(pause)
+
+
+class Watch:
+    def __init__(self, raw, ports):
+        self.raw, self.ports = raw, ports
+        self.sources = Sources()
+        self.next_beat = self.next_summary = 0.0
+
+    def look(self):
+        """At one packet, or at none for a second."""
+        readable, _, _ = select.select([self.raw], [], [], 1.0)
+        now = time.monotonic()
+        if readable:
+            pkt, (iface, _, kind, _, mac) = self.raw.recvfrom(256)
+            # kind 0: sent to us
+            hit = parse(pkt) if kind == 0 and iface != "lo" else None
+            if hit:
+                src, proto, port = hit
+                for r in self.sources.packet(now, time.time(), src, mac.hex(":"), proto, port):
+                    write(r)
+        if now >= self.next_summary:
+            self.next_summary = now + SUMMARY
+            for r in self.sources.summary(now):
+                write(r)
+        if now >= self.next_beat:
+            self.next_beat = now + BEAT_EVERY
+            if alive(self.ports):
+                try:
+                    with open(BEAT, "w") as f:
+                        f.write(str(time.time()))
+                except OSError as e:
+                    print(f"cannot write: {e.strerror}", flush=True)
+
+
 def main():
     with open("/proc/net/route") as f:
         wrong = check_settings(os.environ, f.read())
@@ -207,31 +249,7 @@ def main():
     drop_privileges()
     print(f"{os.environ['TREE']}: firewall on, watching", flush=True)
 
-    sources = Sources()
-    next_beat = next_summary = 0.0
-    while True:
-        readable, _, _ = select.select([raw], [], [], 1.0)
-        now = time.monotonic()
-        if readable:
-            pkt, (iface, _, kind, _, mac) = raw.recvfrom(256)
-            # kind 0: sent to us
-            hit = parse(pkt) if kind == 0 and iface != "lo" else None
-            if hit:
-                src, proto, port = hit
-                for r in sources.packet(now, time.time(), src, mac.hex(":"), proto, port):
-                    write(r)
-        if now >= next_summary:
-            next_summary = now + SUMMARY
-            for r in sources.summary(now):
-                write(r)
-        if now >= next_beat:
-            next_beat = now + BEAT_EVERY
-            if alive(ports):
-                try:
-                    with open(BEAT, "w") as f:
-                        f.write(str(time.time()))
-                except OSError as e:
-                    print(f"cannot write: {e.strerror}", flush=True)
+    forever(Watch(raw, ports).look)
 
 
 if __name__ == "__main__":

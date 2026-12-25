@@ -21,7 +21,7 @@ class Wait(unittest.TestCase):
         with open(WAIT) as f:
             code = f.read()
         for old, new in (('"\\0hushwatch-decoy-firewall-on"', repr(self.name)),
-                         ('"/raw/canary.log"', repr(self.log)), ("3_000_000", "3000")):
+                         ('"/raw/canary.log"', repr(self.log)), ("3_000_000", "3000"), ("AWAY = 20", "AWAY = 3")):
             self.assertIn(old, code)
             code = code.replace(old, new)
         self.script = d.name + "/wait.py"
@@ -46,6 +46,11 @@ class Wait(unittest.TestCase):
             self.assertLess(time.monotonic(), end)
             time.sleep(0.05)
 
+    @staticmethod
+    def children(pid):
+        with open(f"/proc/{pid}/task/{pid}/children") as f:
+            return f.read().split()
+
     def test_waits_for_the_firewall_and_ends_with_it(self):
         p = self.start(f"import time; open({self.log!r}, 'w').write('on'); time.sleep(60)")
         time.sleep(1)
@@ -54,6 +59,10 @@ class Wait(unittest.TestCase):
         self.until(lambda: os.path.exists(self.log))
         self.assertIsNone(p.poll())
         s.close()
+        # The decoy stops at once. The launcher ends later: Docker gives up on it for
+        # good if the sentry is not back by then.
+        self.until(lambda: not self.children(p.pid), 2.5)
+        self.assertIsNone(p.poll())
         self.assertEqual(p.wait(15), 1)
 
     def test_a_full_log_is_put_away_and_the_decoy_starts_again(self):

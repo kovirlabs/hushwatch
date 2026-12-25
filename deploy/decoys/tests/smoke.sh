@@ -149,12 +149,13 @@ docker network rm "$P-open" >/dev/null
 compose exec -T --user 65534 pc-sentry kill -INT 1 || true
 sleep 5
 check "after a crash of its sentry a decoy comes back by itself" \
-  '[ "$(state pc-sentry)" = "true 1" ] && visit 23 rdp | grep -q True' 60
+  '[ "$(state pc-sentry)" = "true 1" ] && visit 23 rdp | grep -q True' 90
 
 mark=$(date +%s)
 compose stop dev-tree >/dev/null 2>&1
 check "a dead decoy is reported" 'has "" tree_silent "e[\"tree\"] == \"dev\" and e[\"ts\"] > $mark"' 60
-check "living ones are not" '! has "" tree_silent "e[\"tree\"] != \"dev\" and e[\"ts\"] > $mark"'
+# Not the PC: its sentry has just crashed, and that may be reported, too.
+check "a living one is not" '! has "" tree_silent "e[\"tree\"] == \"nas\" and e[\"ts\"] > $mark"'
 compose start dev-tree >/dev/null 2>&1
 check "and so is its return" 'has "" tree_recovered "e[\"tree\"] == \"dev\" and e[\"ts\"] > $mark"' 45
 
@@ -162,5 +163,11 @@ compose stop >/dev/null 2>&1; compose start >/dev/null 2>&1
 check "seen again after all was stopped and started" 'visit 14 touch >/dev/null 2>&1; has "$NET.14" touch' 60
 compose restart watcher >/dev/null 2>&1; sleep 4
 check "no event twice" '[ -z "$(grep -o "\"id\": \"[^\"]*\"" "$EV" | sort | uniq -d)" ]'
+
+# A decoy that was taken over puts something else in the place of its log.
+compose exec -T dev-tree sh -c 'rm -f /raw/canary.log /raw/canary.log.1; mkfifo /raw/canary.log'
+check "a pipe instead of a log is reported" 'has "" unreadable "e[\"tree\"] == \"dev\""' 45
+check "and does not hold up the others" 'visit 25 planted-form | grep -q 200 && has "$NET.25" lead_used' 15
+check "the watcher goes round" 'docker inspect -f "{{.State.Health.Status}}" "$P-watcher-1" | grep -qx healthy' 45
 
 if [ "$fails" = 0 ]; then echo "all $n checks passed"; else echo "$fails of $n checks failed"; exit 1; fi

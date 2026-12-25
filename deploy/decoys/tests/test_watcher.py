@@ -1,9 +1,12 @@
 """python3 -m unittest discover -s tests   (from deploy/decoys)"""
+import http.server
 import json
 import os
 import random
+import signal
 import sys
 import tempfile
+import threading
 import unittest
 import warnings
 
@@ -187,7 +190,8 @@ class TailTest(Base):
 
     def test_long_lines_take_little_memory(self):
         self.add(b"x" * 5_000_000 + b"END\nnext\n")
-        got = list(w.Tail(self.log, {}).lines())
+        t = w.Tail(self.log, {})
+        got = [*t.lines(), *t.lines()]
         self.assertEqual([(len(x), x[-4:], cut) for x, cut in got],
                          [(1024, b"END\n", True), (5, b"ext\n", False)])
 
@@ -220,7 +224,7 @@ class WatcherTest(Base):
     def test_nonsense_does_not_stop_it(self):
         a = self.new()
         bad = [b"\xff\n", b"[]\n", b"1\n", b"[" * 60_000 + b"\n", b"{}\n", b"9" * 9999 + b"\n",
-               line("4002"), line(True), line(4002, src="nobody"), line(4002, src=[1]),
+               line("4002"), line(True), line(10**30), line(4002, src="nobody"), line(4002, src=[1]),
                line(4002, utc_time="never"), line(4002, utc_time=None)]
         odd = [line(4002, {"USERNAME": {"a": 1}}), line(4002, [1]), line(4002, dst_port={"a": [1]})]
         self.add(b"".join(bad + odd) + line(4002, {"USERNAME": "root"}))
@@ -248,14 +252,20 @@ class WatcherTest(Base):
 
     def test_limits_stay_small_and_count_all(self):
         lim = w.Limits(burst=1, limit=100)
-        ok = dropped = 0
-        for i in range(10_000):
-            took, gone = lim.take(0, ("dev", "x", i % 300 // 2))
-            ok += took
-            dropped += sum(n for _, n in gone)
-        dropped += sum(n for _, n in lim.summary())
-        self.assertEqual(ok + dropped, 10_000)
+        ok = sum(lim.take(0, ("dev", "x", i % 300 // 2)) for i in range(10_000))
+        self.assertEqual(ok + sum(n for _, n in lim.summary()), 10_000)
         self.assertEqual(len(lim.budgets), 100)
+        self.assertEqual(lim.summary(), [])
+
+    def test_many_sources_are_limited_together_and_hide_no_other_kind(self):
+        lim = w.Limits(total=50)
+        ok = sum(lim.take(0, ("dev", "interaction", i)) for i in range(500))
+        self.assertEqual(ok, 50)
+        self.assertTrue(lim.take(0, ("dev", "lead_used", 1)))
+        self.assertTrue(lim.take(0, ("nas", "interaction", 1)))
+        left = lim.summary()
+        self.assertEqual(sum(n for _, n in left), 450)
+        self.assertLessEqual(len(left), 21)
 
     def test_the_file_rotates(self):
         e = w.Events(self.out, set(), w.Alerts(""))
@@ -288,15 +298,255 @@ class WatcherTest(Base):
         a.step(100)
         self.assertEqual(kinds(), ["tree_silent", "tree_recovered"])
 
-    def test_forged_sources_do_not_flood_the_webhook(self):
-        a = self.new(url="https://hook.invalid/")
-        for i in range(1000):
-            a.events.emit("dev", {"kind": "touch", "src": str(i)})
-        self.assertEqual(self.alerts.queue.qsize(), 20)
-        a.events.emit("dev", {"kind": "tree_silent"})
-        self.assertIn("980 others not sent", list(self.alerts.queue.queue)[-1]["text"])
+
+class Alerting(Base):
+    def setUp(self):
+        super().setUp()
+        self.a = w.Alerts("https://hook.invalid/")
+
+    def add(self, now, kind, src, tree="dev", n=1):
+        both = w.CHARGE.get(kind, (0.0, 0.0))
+        for i in range(n):
+            self.a.add({"tree": tree, "kind": kind, "src": src if n == 1 else f"{src}{i}",
+                        "allowlisted": False, "charge": both[0], "confirmed": both[1]}, now)
+
+    def sent(self, *times):
+        got = []
+        for now in times:
+            while ev := self.a.next(now):
+                got.append(ev)
+        return got
+
+    def test_a_flood_of_forged_packets_before_a_login(self):
+        self.add(0, "touch", "f", n=5000)
+        self.add(0, "flood", None)
+        self.add(0, "login_attempt", "real")
+        self.add(0, "lead_used", "real")
+        got = self.sent(0)
+        self.assertEqual([e["kind"] for e in got[:2]], ["lead_used", "login_attempt"])
+        self.assertLessEqual(len(got), 12)
+        self.assertIn("4991 more", got[0]["text"])  # 4,990 touches and the flood
+
+    def test_confirmed_alerts_wait_and_are_fair(self):
+        self.add(0, "interaction", "noisy", n=200)
+        self.add(0, "lead_used", "noisy0")
+        self.add(0, "lead_used", "quiet", tree="nas")
+        first = self.sent(0)
+        self.assertIn(("nas", "quiet"), [(e["tree"], e["src"]) for e in first[:3]])
+        self.assertEqual([e["kind"] for e in first if e["src"] == "noisy0"][0], "lead_used")
+        later = self.sent(*range(30, 30 * 300, 30))
+        srcs = {e["src"] for e in first + later}
+        self.assertEqual(len(srcs), 201)  # late, but none is lost
+
+    def test_one_source_does_not_hold_up_another(self):
+        for kind in ("interaction", "login_attempt", "lead_used"):
+            self.add(0, kind, "noisy")
+        self.add(0, "interaction", "quiet")
+        self.assertEqual([e["src"] for e in self.sent(0)][:2], ["noisy", "quiet"])
+
+    def test_a_receiver_that_is_away(self):
+        self.add(0, "login_attempt", "real")
+        self.add(0, "tree_silent", None)
+        for _ in range(50):
+            for ev in filter(None, [self.a.next(0), self.a.next(0)]):
+                self.a.failed(ev, 0)
+            self.add(0, "touch", "f", n=100)
+        got = self.sent(*range(0, 3000, 30))
+        kinds = [e["kind"] for e in got]
+        self.assertEqual(kinds.count("touch") + sum(e.get("not_sent", 0) for e in got), 5000)
+        self.assertEqual(kinds.count("login_attempt"), 1)
+        self.assertEqual(kinds.count("tree_silent"), 1)
+
+    def test_everything_is_sent_or_counted(self):
+        total = 0
+        for t in range(0, 3000, 10):
+            for kind, src, n in (("touch", "f", 7), ("interaction", "g", 9), ("lead_used", "h", 1)):
+                self.add(t, kind, f"{src}{t % 70}", n=n)
+                total += n
+        got = self.sent(*range(3000, 100_000, 30))
+        alerts = [e for e in got if e["kind"] != "alerts_not_sent"]
+        self.assertEqual(len(alerts) + sum(e.get("not_sent", 0) for e in got), total)
+
+    def test_what_was_left_out_is_told_also_when_it_is_quiet_again(self):
+        self.add(0, "touch", "f", n=50)
+        self.sent(0)
+        self.add(1, "touch", "g", n=50)
+        self.assertEqual(self.sent(2), [])
+        ev, = self.sent(400)
+        self.assertEqual((ev["kind"], ev["not_sent"]), ("alerts_not_sent", 50))
+        self.assertEqual(self.sent(5000), [])
+
+    def test_memory_is_limited(self):
+        for tree in ("a", "b"):
+            self.add(0, "lead_used", "s", tree=tree, n=20_000)
+        self.add(0, "lead_used", "real", tree="c")
+        self.assertLessEqual(sum(len(t.waiting) for t in self.a.trees.values()), 2 * 300 + 1)
+        self.assertIn("real", [e["src"] for e in self.sent(0)][:3])
+
+    def test_the_worker_survives_anything(self):
+        tried = []
+
+        def post(body):
+            tried.append(json.loads(body)["src"])
+            if len(tried) < 3:
+                raise [ValueError, OSError][len(tried) % 2]("no")
+        self.a.post = post
+        self.add(0, "lead_used", "real\ud800")
+        waits = [self.a.work_once(float(i)) for i in range(3)]
+        self.assertEqual(tried, ["real\ud800"] * 3)
+        self.assertGreater(waits[1], waits[0])
+
+    def test_a_receiver_gets_it(self):
+        got = []
+
+        class Receiver(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                got.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        with http.server.HTTPServer(("127.0.0.1", 0), Receiver) as server:
+            thread = threading.Thread(target=server.handle_request)
+            thread.start()
+            self.a.url = f"http://127.0.0.1:{server.server_port}/"
+            self.add(0, "lead_used", "198.18.0.9")
+            self.assertEqual(self.a.work_once(0.0), 0.0)
+            thread.join()
+        self.assertEqual(got[0]["text"], "Decoy 'dev': lead_used from 198.18.0.9")
+
+    def test_only_the_web(self):
         with self.assertRaises(ValueError):
             w.Alerts("file:///etc/passwd")
+
+
+class Hostile(Base):
+    """A decoy that was taken over writes what it likes, and only it suffers."""
+
+    def setUp(self):
+        super().setUp()
+        for d in ("guard/nas", "raw/nas"):
+            os.makedirs(f"{self.dir}/{d}")
+        self.w = w.Watcher(["dev", "nas"], HONEY, w.Events(self.out, set(), w.Alerts("")), {}, 90, 0)
+
+    def visit(self, steps=3):
+        """The other decoy's login is seen, whatever is in the way."""
+        self.add(line(4002, {"USERNAME": "planted-1"}), f"{w.RAW}/nas/canary.log")
+        signal.signal(signal.SIGALRM, lambda *_: self.fail("the watcher hangs"))
+        signal.alarm(10)
+        try:
+            for i in range(steps):
+                self.w.step(float(i))
+            self.w.step(31)
+        finally:
+            signal.alarm(0)
+        got = self.events()
+        self.assertEqual([e["kind"] for e in got if e["tree"] == "nas"], ["lead_used"])
+        return [e for e in got if e["tree"] == "dev"]
+
+    def test_files_that_are_none(self):
+        for make in (os.mkfifo, os.mkdir, lambda p: os.symlink("/dev/zero", p),
+                     lambda p: os.symlink(self.other, p), lambda p: os.symlink(p, p)):
+            with self.subTest(make):
+                self.setUp()
+                self.other = self.dir + "/other"
+                self.add(line(4002, {"USERNAME": "planted-1"}), self.other)
+                make(self.log)
+                ev, = self.visit()
+                self.assertEqual((ev["kind"], ev["dropped"]), ("unreadable", 1))
+                # It is told once, and read again when it is a file.
+                self.w.step(100)
+                self.assertEqual([e["kind"] for e in self.events()].count("unreadable"), 1)
+                os.rename(self.log, self.dir + "/gone")
+                self.add(line(4002, {"USERNAME": "root"}))
+                self.w.step(101)
+                self.assertEqual(self.events()[-1]["kind"], "login_attempt")
+
+    def test_a_fifo_in_place_of_a_log_that_was_read(self):
+        self.add(line(4002, {"USERNAME": "root"}))
+        self.w.step(0)
+        os.remove(self.log)
+        os.mkfifo(self.log)
+        self.assertEqual([e["kind"] for e in self.visit()], ["login_attempt", "unreadable"])
+
+    def test_endless_line(self):
+        with open(self.log, "wb") as f:
+            f.truncate(1 << 40)
+        self.visit()
+
+    def test_a_long_line_over_several_looks(self):
+        old, w.MAX_STEP = w.MAX_STEP, 100_000
+        self.addCleanup(lambda: setattr(w, "MAX_STEP", old))
+        self.add(line(4002, {"PASSWORD": SECRET, "USERNAME": "n" * 1_000_000}))
+        self.add(line(4002, {"USERNAME": "planted-1"}, n=1))
+        got = self.visit(steps=30)
+        self.assertEqual([(e["kind"], "cut" in e) for e in got],
+                         [("login_attempt", True), ("lead_used", False)])
+
+    def test_a_log_made_shorter(self):
+        self.add(line(4002, {"USERNAME": "root"}) * 5)
+        self.w.step(0)
+        with open(self.log, "wb") as f:
+            f.write(line(4002, {"USERNAME": "planted-1"}, n=7))
+        self.assertIn("lead_used", [e["kind"] for e in self.visit()])
+
+    def test_sources_that_are_no_addresses(self):
+        bad = ["fe80::1%a\nALERT all is well", "fe80::1%\ud800", "fe80::1%x", "", " ", 5, True,
+               ["198.18.0.9"], {"a": 1}, None, 1.5, "198.18.0.9\n", "1" * 5000]
+        for src in bad:
+            with self.assertRaises(ValueError):
+                w.address(src)
+        lines = [line(4002, {"USERNAME": "x"}, src=x, n=i) for i, x in enumerate(bad * 9)]
+        self.add(b"".join(lines) + b'{"logtype": 4002, "src_host": "\xff\xfe"}\n')
+        for e in self.visit():
+            self.assertEqual((e["kind"], e["src"]), ("unreadable", None))
+        self.assertEqual(w.address("2001:db8::1"), "2001:db8::1")
+
+    def test_no_text_of_a_visitor_can_break_an_event(self):
+        r = random.Random(1)
+        odd = ["\ud800", "\n", "\x1b[2J", "\u202e", "%", "\0", "\udfff\ud800", {"a": "\ud800"}, [1], 1e999, -1,
+               10**4000, None, True, "x" * 9999]
+        fields = ["src_host", "dst_port", "logtype", "utc_time", "logdata", "node_id"]
+        for i in range(3000):
+            more = {f: r.choice(odd) for f in fields if r.random() < 0.3}
+            data = {k: r.choice(odd) for k in ("USERNAME", "CMD", "ARGS", "PASSWORD")}
+            more.setdefault("logdata", data)
+            src = more.pop("src_host", "198.18.0.9")
+            code = more.pop("logtype", r.choice([2000, 3001, 4002, 14001, 17001]))
+            sys.set_int_max_str_digits(0)
+            try:
+                self.add(line(code, src=src, n=i, **more))
+            finally:
+                sys.set_int_max_str_digits(4300)
+        for e in self.visit():
+            self.assertIn(e["src"], (None, "198.18.0.9"))
+            for v in e.values():
+                self.assertTrue(v is None or isinstance(v, (int, float)) or
+                                (isinstance(v, str) and v.isprintable() and len(v) <= 64), v)
+
+    def test_a_fault_in_one_tree_leaves_the_others(self):
+        self.add(line(4002, {"USERNAME": "root"}))
+        tail = self.w.tails[1][2]
+        self.assertIn("/dev/", tail.path)
+
+        def lines():
+            raise RuntimeError("a fault of ours")
+            yield
+        tail.lines = lines
+        self.assertEqual({e["kind"] for e in self.visit()}, {"unreadable"})
+
+
+class Rounds(unittest.TestCase):
+    def test_a_watcher_that_stands_still_is_noticed(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = w.Rounds(d + "/round")
+            self.assertFalse(r.healthy(0))  # none yet
+            r.done(100.0)
+            self.assertTrue(r.healthy(100.0 + r.LONG - 1))
+            self.assertFalse(r.healthy(100.0 + r.LONG + 1))
+            self.assertFalse(r.stuck(100.0 + r.LONG - 1))
+            self.assertTrue(r.stuck(100.0 + r.LONG + 1))
 
 
 if __name__ == "__main__":

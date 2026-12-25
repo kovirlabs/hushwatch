@@ -19,6 +19,8 @@ import sys
 import time
 
 LOG = "/raw/canary.log"
+# Docker does not start this again, ever, if the sentry is not back by then.
+AWAY = 20
 LIMIT = 3_000_000  # its own rotation is at 1 MB; two files must fit into 8 MB
 
 
@@ -65,6 +67,8 @@ def main():
         os.replace(LOG, LOG + ".1")
     while run(sys.argv[1:]):
         os.replace(LOG, LOG + ".1")
+    if not firewall_on():
+        time.sleep(AWAY)
     sys.exit(1)
 
 

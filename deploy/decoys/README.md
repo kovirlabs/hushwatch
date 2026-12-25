@@ -44,7 +44,11 @@ does not support macvlan in Docker Desktop or rootless mode.
 
 `docker compose -f compose.yaml -f compose.webhook.yaml up -d` also sends alerts as
 JSON with a readable `text` to `WEBHOOK_URL`. It gives the watcher a network, not
-the decoys.
+the decoys. Alerts are limited for each decoy, and those with a `confirmed` part
+apart from the others: forged packets cannot use up their room, and they wait for
+their turn, or for a receiver that is away, while others are dropped. How many were
+not sent is told in the next one (`not_sent`). What waits is lost if the watcher is
+restarted; `events.jsonl` has all of it.
 
 Keep `.env` to yourself. Never put a real password or real data into a decoy.
 
@@ -62,7 +66,7 @@ have been sent in somebody else's name.
 | `login_attempt` | FTP, web, SSH or Redis login, or Remote Desktop with a name | 6 | 6 |
 | `lead_used` | a login with a name from `HONEY_USERS` | 16 | 16 |
 | `flood` | so many sources (`dropped`) came and went without a `touch` of their own | 0 | 0 |
-| `suppressed` | so many more events of the kind `of` from this source | 0 | 0 |
+| `suppressed` | so many more events of the kind `of` from this source, or from many if it is `null` | 0 | 0 |
 | `unreadable` | so many lines, or whole log files, could not be read | 0 | 0 |
 | `tree_silent`, `tree_recovered` | a decoy stopped or began to answer | 0 | 0 |
 
@@ -82,6 +86,9 @@ visitor: treat them as such wherever you show them.
   machine swaps, tmpfs can reach the swap space.
 - Memory, processes, logs and tables have limits. Forged sources and noisy visitors
   are counted and cannot push others out.
+- A decoy that was taken over can write what it likes into its own log. The watcher
+  opens regular files only, checks every field, and reads on from the other decoys.
+  If it stops making progress for a minute, it ends and Docker starts it again.
 - Images are pinned by digest. The Alpine package `iptables` in the sentry is not.
 
 ## Limits
@@ -102,6 +109,12 @@ visitor: treat them as such wherever you show them.
   spoofing) can complete an exchange in its name.
 - A flood can fill the machine's table of connections or a decoy's log. The sentry
   has its own log and goes on; the decoy may miss logins meanwhile.
+- A decoy that was taken over can make up visits from any address, confirmed ones too.
+  Its firewall still holds, as the sentry has it.
 - After a login with an unusually long name (`cut: true`), only the kind and the
   source are recorded: it is not compared with `HONEY_USERS`.
+- After a crash of its sentry a decoy is away for about half a minute. Docker starts
+  it again only if the sentry is back within 20 seconds, and gives up otherwise.
+  Whenever a `tree_silent` is not followed by `tree_recovered`, also after a reboot:
+  `docker compose up -d --force-recreate`.
 - Somebody who looks closely can tell that these are decoys.

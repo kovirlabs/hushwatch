@@ -146,6 +146,20 @@ class Settings(unittest.TestCase):
         self.assertIn("way out", sentry.check_settings(env, self.HEAD + self.NET + self.OUT))
 
 
+class Loop(unittest.TestCase):
+    def test_a_fault_does_not_end_it(self):
+        calls = []
+
+        def look():
+            calls.append(1)
+            if len(calls) < 3:
+                raise ValueError("a fault of ours")
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            sentry.forever(look, pause=0)
+        self.assertEqual(len(calls), 3)
+
+
 class Write(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
