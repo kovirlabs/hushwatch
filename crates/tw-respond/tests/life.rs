@@ -4,7 +4,6 @@ mod common;
 
 use common::*;
 use serde_json::Value;
-use std::time::Duration;
 use tw_respond::clock::Stamp;
 use tw_respond::core::Answer;
 use tw_respond::state::Phase;
@@ -365,7 +364,7 @@ fn stop_needs_no_other_program() {
     // The running program hangs and holds the record.
     let hangs = std::fs::File::open(path(&h, "state.lock")).unwrap();
     fs4::FileExt::lock(&hangs).unwrap();
-    assert_eq!(h.core().stop(Duration::ZERO).unwrap(), 1);
+    assert_eq!(h.stop(), Some(1));
     assert!(h.world.blocked().is_empty());
     drop(hangs);
     h.core().tick();
@@ -386,7 +385,7 @@ fn what_comes_after_the_stop_is_lifted() {
     let h = Home::new(LIVE);
     h.ask(A);
     h.core().tick();
-    h.core().stop(Duration::ZERO).unwrap();
+    h.stop();
     {
         let mut w = h.world.get();
         let held = tw_respond::firewall::Held {

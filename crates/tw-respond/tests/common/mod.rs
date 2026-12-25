@@ -162,6 +162,12 @@ pub fn folder() -> tempfile::TempDir {
 pub const LIVE: &str = "mode = 'live'\n";
 
 impl Home {
+    /// As the command does.
+    pub fn stop(&self) -> Option<usize> {
+        self.core().store().stop().unwrap();
+        self.core().take_all_away(Default::default()).unwrap()
+    }
+
     pub fn new(settings: &str) -> Home {
         let dir = folder();
         std::fs::write(dir.path().join("never"), "9.9.9.9\n").unwrap();

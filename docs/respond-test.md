@@ -36,11 +36,19 @@ alias respond='docker compose -f compose.yml -f respond/compose.yml --profile re
 | go on after a stop | `respond resume` |
 
 `respond stop` takes all blocks away and allows no new ones until you say `resume`.
-It works even if the program hangs. It ends with "Stopped": if you do not see that, use
-the way by hand:
+It works even if the program hangs. The last lines tell you how it went:
 
-If an undo ends with "NOT UNDONE YET", the gateway did not answer. It goes on trying by
-itself; look again with `respond list` after a minute.
+| It says | It means |
+| --- | --- |
+| **Stopped** | done |
+| **has lifted all blocks** | done too. The command itself could not ask the gateway, for example because the key or a setting is broken, so the running program did it. Mend what it names before you go on |
+| **NOT LIFTED ALL BLOCKS YET**, **does not run**, or **NOTHING WAS STOPPED** | not done, or nobody knows: use the way by hand |
+| nothing of this, or an error of Docker | the same: by hand |
+
+An undo has worked if it says "Undone" or "Taken away". With "NOT UNDONE YET" the gateway
+did not answer, or the key cannot be read. A program that runs goes on trying; look again
+with `respond list` after a minute. With "NOTHING WAS UNDONE" the settings are broken:
+use `respond stop`.
 
 **By hand, without hushwatch:** open your UniFi page, go to the firewall policies, and
 **pause the policy BLOCK-POLICY**. All blocks are gone at once.

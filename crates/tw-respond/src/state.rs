@@ -115,6 +115,11 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the firewall has, or may have, something of ours.
+    pub fn any_live(&self) -> bool {
+        self.actions.iter().any(|a| a.live && !a.over())
+    }
+
     pub fn get(&mut self, id: &str) -> Option<&mut Action> {
         self.actions.iter_mut().find(|a| a.id == id)
     }

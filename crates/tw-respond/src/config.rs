@@ -188,6 +188,24 @@ impl Config {
     }
 }
 
+/// Only the folder of the record, from settings that [`Config::read`] refuses.
+/// For `stop` alone: it notes there that everything is to stand still, which
+/// no mistake in the settings may prevent. Nothing else is taken from them.
+pub fn only_state(p: &Path) -> Option<PathBuf> {
+    let b = std::fs::read(p).ok()?;
+    let s = String::from_utf8_lossy(&b);
+    let named = |t: toml::Table| Some(PathBuf::from(t.get("state")?.as_str()?));
+    if let Ok(t) = s.parse::<toml::Table>() {
+        return named(t);
+    }
+    // Not even the form is right: line by line, above the first part.
+    let top = s.lines().take_while(|l| !l.trim_start().starts_with('['));
+    let mut all: Vec<PathBuf> = top.filter_map(|l| named(l.parse().ok()?)).collect();
+    all.dedup();
+    // Two that differ are none.
+    if all.len() == 1 { all.pop() } else { None }
+}
+
 /// A password or key from a file.
 pub fn secret(p: &Path) -> Result<String, String> {
     let s = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -248,6 +266,33 @@ mod tests {
         }
         let c = Config::parse(&format!("planted_names = ['svc-tape']\n{BASE}")).unwrap();
         assert!(c.planted_names.has("svc-tape") && !format!("{c:?}").contains("tape"));
+    }
+
+    #[test]
+    fn the_folder_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("c");
+        let of = |s: &str| {
+            std::fs::write(&p, s).unwrap();
+            only_state(&p)
+        };
+        let is = Some(PathBuf::from("/s"));
+        assert_eq!(of("typo = 1\nstate = '/s'\n"), is);
+        assert_eq!(of("mode = 'live\n  state = \"/s\" # here\n[lab]\n"), is);
+        assert_eq!(of("own_public = [\n'x'\nstate = '/s'\n"), is);
+        for none in [
+            "",
+            "# state = '/s'\n",
+            "state = 5\n",
+            "state = '/s\n",
+            "state = '/s'\nstate = '/t'\n",
+            "[lab]\nstate = '/s'\n",
+            "mode = 'live\n[lab]\nstate = '/s'\n",
+        ] {
+            assert_eq!(of(none), None, "{none}");
+        }
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(only_state(&p), None);
     }
 
     #[test]

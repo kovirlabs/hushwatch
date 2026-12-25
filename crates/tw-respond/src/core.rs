@@ -683,35 +683,31 @@ impl Core {
         Ok(ids)
     }
 
-    /// Stops everything and takes all blocks away, without waiting for the
-    /// program that is running. Returns how many were taken away here.
+    /// Takes all blocks away, without waiting for the program that is running.
+    /// For after [`Store::stop`]. Returns how many it took away, or `None` if
+    /// nothing was live and so the firewall was not looked at.
     ///
     /// `again` is how long to wait before looking a second time, for a request
     /// that was already on its way to the firewall.
-    pub fn stop(&self, again: Duration) -> Result<usize, String> {
-        let now = self.clock.now();
-        let noted = self.store.stop();
-        let _ = self.log.action(now.wall, "stopped by hand", json!({}));
-        let made = |s: State| s.actions.iter().any(|a| a.live && !a.over());
-        let mut n = 0;
-        if self.cfg.mode == Mode::Live || self.store.read().map_or(true, made) {
-            n += self.clear()?;
-            std::thread::sleep(again);
-            n += self.clear()?;
+    pub fn take_all_away(&self, again: Duration) -> Result<Option<usize>, String> {
+        let live = self.store.read().map_or(true, |s| s.any_live());
+        if self.cfg.mode != Mode::Live && !live {
+            return Ok(None);
         }
-        noted.map_err(|e| {
-            format!(
-                "the blocks are gone, but the stop could not be noted, so new ones may come: {e}"
-            )
-        })?;
-        Ok(n)
+        let mut n = self.clear()?;
+        std::thread::sleep(again);
+        n += self.clear()?;
+        Ok(Some(n))
+    }
+
+    fn reach(&self) -> Result<&dyn Firewall, String> {
+        let none = "there is no firewall to ask with these settings";
+        self.firewall.as_deref().ok_or_else(|| none.to_string())
     }
 
     /// Takes away all blocks the firewall has of this program.
-    pub fn clear(&self) -> Result<usize, String> {
-        let Some(f) = &self.firewall else {
-            return Ok(0);
-        };
+    fn clear(&self) -> Result<usize, String> {
+        let f = self.reach()?;
         let held = f.ours()?;
         for h in &held {
             f.lift(h)?;
@@ -721,15 +717,14 @@ impl Core {
 
     /// Takes away these, without the program that is running.
     pub fn clear_some(&self, ids: &[String]) -> Result<(), String> {
-        let (Some(f), s) = (&self.firewall, self.store.read()?) else {
-            return Ok(());
-        };
+        let s = self.store.read()?;
         let mine: Vec<&Action> = (s.actions.iter())
             .filter(|a| a.live && ids.contains(&a.id))
             .collect();
         if mine.is_empty() {
             return Ok(());
         }
+        let f = self.reach()?;
         for h in f.ours()? {
             if mine.iter().any(|a| h.is(&a.id, a.address)) {
                 f.lift(&h)?;

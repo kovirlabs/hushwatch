@@ -391,8 +391,12 @@ fn stop_and_undo_while_it_hangs() {
     s.ask(&touch(B, now()).to_string());
     s.wait_blocked(&[B, A]);
     signal(s.child.as_ref().unwrap(), "-STOP");
-    s.good(&["undo", A]);
+    let said = s.good(&["undo", A]);
     assert_eq!(s.blocked(), [B]);
+    assert!(
+        !said.contains("Undone"),
+        "the record does not say so: {said}"
+    );
     s.good(&["stop"]);
     assert!(s.blocked().is_empty());
     signal(s.child.as_ref().unwrap(), "-CONT");
@@ -461,6 +465,170 @@ fn a_firewall_that_never_answers() {
     assert!(!o.status.success(), "it must not say that it is done");
     s.stand.get().hang = false;
     s.good(&["stop"]);
+}
+
+/// Breaks something for whoever reads it from now on. What runs has read it.
+fn spoil(s: &Set, what: &str) {
+    let p = |f: &str| s.dir.path().join(f);
+    let settings = std::fs::read_to_string(p("config")).unwrap();
+    match what {
+        "key" => std::fs::remove_file(p("password")).unwrap(),
+        "a word" => std::fs::write(p("config"), format!("typo = 1\n{settings}")).unwrap(),
+        "the form" => std::fs::write(p("config"), format!("mode = 'live\n{settings}")).unwrap(),
+        _ => unreachable!(),
+    }
+}
+
+fn both(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr)
+}
+
+/// The program that runs has its settings and its key, and lifts what is noted.
+#[test]
+fn stop_without_the_key() {
+    stop_and_the_other_lifts(&["key"]);
+}
+
+#[test]
+fn stop_with_broken_settings() {
+    stop_and_the_other_lifts(&["a word", "the form"]);
+}
+
+fn stop_and_the_other_lifts(broken: &[&str]) {
+    for unifi in [false, true] {
+        for what in broken {
+            let mut s = Set::new(unifi, LIVE);
+            s.start();
+            s.ask(&touch(A, now()).to_string());
+            s.wait_blocked(&[A]);
+            spoil(&s, what);
+            let o = s.run(&["stop"]);
+            let said = both(&o);
+            assert!(
+                s.dir.path().join("state/STOPPED").exists(),
+                "{what}: {said}"
+            );
+            assert!(s.blocked().is_empty(), "{what}: {said}");
+            assert!(!o.status.success(), "it did not look itself: {said}");
+            assert!(
+                said.contains("NOT looked at from here") && said.contains("has lifted"),
+                "{said}"
+            );
+            assert!(!said.contains("none is left"), "{said}");
+            assert!(!said.contains(common::NAME), "{said}");
+            let r = s.ask(&touch(B, now()).to_string());
+            assert_eq!(r["verdict"], "refused", "{what}");
+            std::thread::sleep(Duration::from_secs(2));
+            assert!(s.blocked().is_empty());
+        }
+    }
+}
+
+/// Nobody is there to lift them, and that has to be said.
+#[test]
+fn stop_with_broken_settings_and_nothing_runs() {
+    for what in ["key", "a word"] {
+        let mut s = Set::new(false, LIVE);
+        s.start();
+        s.ask(&touch(A, now()).to_string());
+        s.wait_blocked(&[A]);
+        s.end();
+        spoil(&s, what);
+        let o = s.run(&["stop"]);
+        let said = both(&o);
+        assert!(!o.status.success() && s.dir.path().join("state/STOPPED").exists());
+        assert!(
+            said.contains("does not run") && !said.contains("has lifted"),
+            "{said}"
+        );
+        assert!(!said.contains("none is left"), "{said}");
+        // The lenient reading is for `stop` alone.
+        assert!(!s.run(&["run"]).status.success());
+        assert!(!s.run(&["resume"]).status.success());
+        assert_eq!(s.blocked(), [A]);
+    }
+}
+
+#[test]
+fn stop_that_cannot_be_noted_says_so() {
+    let s = Set::new(false, LIVE);
+    for settings in [
+        "typo = 1\n",
+        "state = '/nowhere'\n",
+        "[lab]\nstate = '/tmp'\n",
+    ] {
+        std::fs::write(s.dir.path().join("config"), settings).unwrap();
+        let o = s.run(&["stop"]);
+        let said = both(&o);
+        assert!(
+            !o.status.success() && said.contains("NOTHING WAS STOPPED") && said.contains("by hand"),
+            "{said}"
+        );
+    }
+}
+
+/// Settings that no longer name a firewall say nothing about what is blocked.
+#[test]
+fn stop_after_the_firewall_was_taken_out_of_the_settings() {
+    let mut s = Set::new(false, LIVE);
+    s.start();
+    s.ask(&touch(A, now()).to_string());
+    s.wait_blocked(&[A]);
+    let p = s.dir.path().join("config");
+    let text = std::fs::read_to_string(&p).unwrap();
+    let text = text.replace("mode = 'live'", "mode = 'dry-run'");
+    std::fs::write(&p, text.split("[crowdsec]").next().unwrap()).unwrap();
+    let o = s.run(&["stop"]);
+    assert!(s.blocked().is_empty(), "{o:?}");
+    assert!(
+        !o.status.success() && !both(&o).contains("none is left"),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn undo_and_list_without_the_key() {
+    for unifi in [false, true] {
+        let mut s = Set::new(unifi, LIVE);
+        s.start();
+        s.ask(&touch(A, now()).to_string());
+        s.ask(&touch(B, now()).to_string());
+        s.wait_blocked(&[B, A]);
+        spoil(&s, "key");
+        let list = s.good(&["list"]);
+        assert!(list.contains(A) && list.contains("password"), "{list}");
+        assert!(s.good(&["undo", A]).contains("Undone: "));
+        assert_eq!(s.blocked(), [B]);
+        assert!(s.good(&["undo-all"]).contains("Undone: "));
+        assert!(s.blocked().is_empty());
+        let mut all = s.state()["actions"].as_array().unwrap().clone();
+        all.retain(|a| a["phase"] != "ended");
+        assert!(all.is_empty(), "{all:?}");
+    }
+}
+
+/// It is noted, but nobody does it: that is not `Undone`.
+#[test]
+fn undo_without_the_key_and_nothing_runs() {
+    let mut s = Set::new(false, LIVE);
+    s.start();
+    s.ask(&touch(A, now()).to_string());
+    s.wait_blocked(&[A]);
+    s.end();
+    let key = std::fs::read(s.dir.path().join("password")).unwrap();
+    spoil(&s, "key");
+    let o = s.run(&["undo-all"]);
+    let said = both(&o);
+    assert!(!o.status.success() && !said.contains("Undone"), "{said}");
+    assert!(
+        said.contains("NOT UNDONE YET") && said.contains("does not run"),
+        "{said}"
+    );
+    assert_eq!(s.blocked(), [A]);
+    // As soon as it runs again, it does what was noted.
+    std::fs::write(s.dir.path().join("password"), key).unwrap();
+    s.start();
+    s.wait_blocked(&[]);
 }
 
 /// CrowdSec on a slow disk: longer than one answer may take.

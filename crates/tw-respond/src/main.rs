@@ -6,14 +6,15 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
-use tw_respond::clock::{Stamp, System, shown};
-use tw_respond::config::{Config, Mode};
+use std::time::{Duration, Instant};
+use tw_respond::clock::{Clock, Stamp, System, shown};
+use tw_respond::config::{self, Config, Mode};
 use tw_respond::core::{Core, undo_command};
 use tw_respond::crowdsec::Crowdsec;
 use tw_respond::firewall::Firewall;
+use tw_respond::log::Log;
 use tw_respond::never::Never;
-use tw_respond::state::{Action, Phase, Points};
+use tw_respond::state::{Action, Phase, Points, Store};
 use tw_respond::unifi::Unifi;
 use tw_respond::{http, serve};
 
@@ -77,19 +78,36 @@ fn firewall(c: &Config) -> Result<Option<Box<dyn Firewall>>, String> {
 }
 
 fn command(words: &[&str], config: &std::path::Path) -> Result<(), String> {
-    let cfg = Config::read(config)?;
+    if words == ["stop"] {
+        return stop(config);
+    }
+    let cfg = Config::read(config).map_err(|e| match words {
+        ["undo", _] | ["undo-all"] => format!(
+            "NOTHING WAS UNDONE: {e}\nThis can be noted all the same, and a tw-respond that runs \
+             then lifts all blocks: tw-respond stop"
+        ),
+        _ => e,
+    })?;
     if words == ["check"] {
         return check(&cfg);
     }
     if !cfg.state.is_dir() {
         return Err(format!("{}: there is no such folder", cfg.state.display()));
     }
-    let core = Core::new(
-        cfg.clone(),
-        Box::new(System),
-        firewall(&cfg)?,
-        Points::default(),
-    );
+    let (there, no_key) = match firewall(&cfg) {
+        Ok(f) => (f, None),
+        // The record can be read and changed without it, and the program that
+        // is running still has its key.
+        Err(e) if matches!(words, ["list", ..] | ["undo", _] | ["undo-all"]) => (None, Some(e)),
+        Err(e) => return Err(e),
+    };
+    let core = Core::new(cfg.clone(), Box::new(System), there, Points::default());
+    if let Some(e) = &no_key {
+        println!(
+            "The firewall cannot be asked from here: {e}\nA tw-respond that runs goes on with the \
+             key it has, but it will not start again like this."
+        );
+    }
     match words {
         ["run"] => serve::run(Arc::new(core)),
         ["health"] => health(&core),
@@ -118,17 +136,6 @@ fn command(words: &[&str], config: &std::path::Path) -> Result<(), String> {
             }
             finish(&core, &ids)
         }
-        ["stop"] => {
-            let r = core.stop(http::PATIENCE + Duration::from_secs(1));
-            // For the record; it may be held by a program that hangs.
-            if let Ok(Some(_only)) = core.store().only_one() {
-                core.tick();
-            }
-            let n = r?;
-            println!("Stopped. {n} blocks were taken away at the firewall, and none is left.");
-            println!("Nothing new is done until: tw-respond resume");
-            Ok(())
-        }
         ["resume"] => {
             core.resume()?;
             println!("It goes on. Mode: {}.", cfg.mode.name());
@@ -136,6 +143,92 @@ fn command(words: &[&str], config: &std::path::Path) -> Result<(), String> {
         }
         _ => Err("no such command".into()),
     }
+}
+
+const BY_HAND: &str =
+    "To be sure, do it by hand at the firewall: at UniFi, pause the policy that blocks.";
+
+/// First of all notes that everything is to stand still, whatever else may be
+/// broken: a program that runs then lifts all blocks and makes no new ones.
+/// Only then looks at the firewall itself, in case that program hangs.
+fn stop(config: &std::path::Path) -> Result<(), String> {
+    let cfg = Config::read(config);
+    let nothing = |why: &str| Err(format!("NOTHING WAS STOPPED: {why}\n{BY_HAND}"));
+    let state = match &cfg {
+        Ok(c) => Some(c.state.clone()),
+        Err(_) => config::only_state(config),
+    };
+    let state = match (state, &cfg) {
+        (Some(s), _) if s.is_dir() => s,
+        (Some(s), _) => return nothing(&format!("{}: there is no such folder", s.display())),
+        (None, Err(e)) => return nothing(e),
+        (None, Ok(_)) => return nothing("no folder is named"),
+    };
+    let store = Store::new(&state, Points::default());
+    let noted = store.stop();
+    let now = System.now().wall;
+    let _ = Log::new(&state, Points::default()).action(now, "stopped by hand", Value::Null);
+
+    let looked = cfg.and_then(|c| {
+        let (there, no_key) = match firewall(&c) {
+            Ok(f) => (f, None),
+            Err(e) => (None, Some(e)),
+        };
+        let core = Core::new(c, Box::new(System), there, Points::default());
+        let r = core.take_all_away(http::PATIENCE + Duration::from_secs(1));
+        // For the record; it may be held by a program that hangs.
+        if let Ok(Some(_only)) = core.store().only_one() {
+            core.tick();
+        }
+        r.map_err(|e| no_key.unwrap_or(e))
+    });
+    match (looked, noted) {
+        (Ok(n), Ok(())) => {
+            match n {
+                Some(n) => println!(
+                    "Stopped. {n} blocks were taken away at the firewall, and none is left."
+                ),
+                None => println!("Stopped. Nothing was blocked."),
+            }
+            println!("Nothing new is done until: tw-respond resume");
+            Ok(())
+        }
+        (Ok(_), Err(e)) => Err(format!(
+            "no block is left, but the stop could not be noted, so new ones may come: {e}"
+        )),
+        (Err(e), Err(n)) => nothing(&format!(
+            "it could not be noted: {n}\nNor was the firewall reached: {e}"
+        )),
+        (Err(e), Ok(())) => {
+            println!("The stop is noted. Nothing new is blocked until: tw-respond resume");
+            println!("The firewall was NOT looked at from here, or not to the end: {e}");
+            Err(lifted_by_the_other(&store))
+        }
+    }
+}
+
+/// What the program that runs has made of a stop, by its record.
+fn lifted_by_the_other(store: &Store) -> String {
+    if !matches!(store.only_one(), Ok(None)) {
+        return format!(
+            "tw-respond does not run, so nobody lifts what is blocked now. {}\n{BY_HAND}",
+            match store.read() {
+                Ok(s) if s.any_live() => "By the record there are blocks.",
+                Ok(_) => "By the record there is none.",
+                Err(_) => "The record cannot be read.",
+            }
+        );
+    }
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_secs(15) {
+        if store.read().is_ok_and(|s| !s.any_live()) {
+            return "The tw-respond that runs has lifted all blocks, by its record.".into();
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    format!(
+        "The tw-respond that runs has NOT LIFTED ALL BLOCKS YET. Look again with: tw-respond list\n{BY_HAND}"
+    )
 }
 
 /// The record cannot be changed, as when the running program hangs while it
@@ -179,13 +272,25 @@ fn finish(core: &Core, ids: &[String]) -> Result<(), String> {
         tries += 1;
         match core.clear_some(ids) {
             Ok(()) => {
-                println!("The running program did not do it, so it was done without it.");
-                break;
+                if core.wait_over(ids, Duration::from_secs(1)) {
+                    break;
+                }
+                println!(
+                    "Taken away at the firewall from here: {}\nThe tw-respond that runs has not \
+                     noted that yet; it may hang. Look again with: tw-respond list",
+                    ids.join(", ")
+                );
+                return Ok(());
             }
             Err(e) if tries == 3 => {
+                let runs = matches!(core.store().only_one(), Ok(None));
                 return Err(format!(
-                    "NOT UNDONE YET: {e}\nIt is noted, and tw-respond goes on trying while it runs. \
-                     Look again with: tw-respond list"
+                    "NOT UNDONE YET: {e}\nIt is noted, and {} Look again with: tw-respond list",
+                    if runs {
+                        "the tw-respond that runs goes on trying."
+                    } else {
+                        "will be done when tw-respond runs again. Now it does not run."
+                    }
                 ));
             }
             Err(_) => {}

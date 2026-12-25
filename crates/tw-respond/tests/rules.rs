@@ -42,7 +42,7 @@ fn dry_run_asks_the_firewall_nothing() {
             h.pass(30);
         }
         h.core().undo(|a| a.address.to_string() == A).unwrap();
-        h.core().stop(std::time::Duration::ZERO).unwrap();
+        h.stop();
         h.core().tick();
         h.core().resume().unwrap();
         h.pass(5000);
