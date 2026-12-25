@@ -262,8 +262,12 @@ pub(crate) struct Back {
     /// When it was last seen before.
     pub(crate) before: i64,
     pub(crate) came: i64,
-    /// When it was reported. Until then only new sources have shown it.
+    /// When it was reported.
     pub(crate) told: Option<i64>,
+    /// In between it was seen, but only in what can be forged.
+    pub(crate) forged: bool,
+    /// Whoever showed it was silent, too, and knew the device before.
+    pub(crate) silent: bool,
 }
 
 /// Whether a report that began at `start` covers `t`.

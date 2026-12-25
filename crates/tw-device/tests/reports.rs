@@ -710,6 +710,8 @@ fn without_tv(s: &mut Sim, days: u64) {
             s.dhcp(m, ip, "x");
             s.conn((m, ip), (router(), "203.0.113.7"), 443, 20);
         }
+        // So that what tells of names is heard all the time, too.
+        s.tls(PC.1, "pc.example");
         s.pass(6 * HOUR);
     }
 }
@@ -786,9 +788,13 @@ fn a_connection_of_many_weeks_is_no_absence() {
 
 /// A connection as another tool tells it.
 fn by_suricata(s: &mut Sim, a: (Mac, &str)) {
+    suricata(s, a, "TCP");
+}
+
+fn suricata(s: &mut Sim, a: (Mac, &str), proto: &str) {
     let now = tw_time(s.wall());
     let flow = json!({"timestamp": now, "event_type": "flow",
-        "src_ip": a.1, "src_port": 50000, "dest_ip": "203.0.113.7", "dest_port": 443, "proto": "TCP",
+        "src_ip": a.1, "src_port": 50000, "dest_ip": "203.0.113.7", "dest_port": 443, "proto": proto,
         "ether": {"src_macs": [a.0], "dest_macs": [router()]},
         "flow": {"pkts_toserver": 5, "pkts_toclient": 5, "start": now, "end": now},
         "tcp": {"tcp_flags_ts": "1b", "tcp_flags_tc": "1b"}});
@@ -830,6 +836,96 @@ fn what_only_a_silent_source_knew_was_not_away() {
     s.conn(other, (router(), "203.0.113.7"), 443, 20);
     s.pass(HOUR);
     assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+}
+
+/// The one that was silent is the first to see it, and uses nothing up: the other
+/// one listened all the time and knew the device.
+#[test]
+fn a_silent_source_does_not_hide_a_return_from_the_others() {
+    for (forged, proto) in [(false, "TCP"), (true, "TCP"), (false, "UDP")] {
+        let mut s = Sim::new(Settings::default());
+        for _ in 0..4 * 20 {
+            usual(&mut s);
+            by_suricata(&mut s, dev(TV));
+            s.pass(6 * HOUR);
+        }
+        for _ in 0..35 {
+            without_tv(&mut s, 1);
+            if forged {
+                packet(&mut s, dev(TV), (router(), "203.0.113.7"), 443);
+            }
+        }
+        s.index.clear();
+        suricata(&mut s, dev(TV), proto);
+        s.pass(60);
+        quiet(&s);
+        if proto == "UDP" {
+            let (m, ip) = dev(TV);
+            s.dhcp(m, ip, "tv");
+        } else {
+            tv_is_back(&mut s);
+        }
+        s.pass(HOUR);
+        let d = only(&s, "device_returned");
+        assert!(d.summary.contains("35 days"), "{}", d.summary);
+        assert_eq!(d.summary.contains("in between"), forged, "{}", d.summary);
+    }
+}
+
+/// A line without a hardware address is laid to whoever had the address last. So
+/// somebody who takes the address of a device that is away is not its return, and
+/// does not hide it.
+#[test]
+fn who_takes_the_address_of_an_absent_device_is_not_its_return() {
+    let mut s = home(ten_days());
+    long_lease(&mut s);
+    for _ in 0..20 {
+        without_tv(&mut s, 1);
+        s.tls(TV.1, "tv.example");
+    }
+    s.pass(HOUR);
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+    s.tls(TV.1, "tv.example");
+    s.pass(HOUR);
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+    s.index.clear();
+    tv_is_back(&mut s);
+    let all = s.found("device_returned");
+    assert_eq!(all.len(), 1, "{:#?}", s.index);
+    assert!(all[0].summary.contains("20 days"), "{}", all[0].summary);
+}
+
+/// As every day: the line about TLS comes before the one about the connection.
+#[test]
+fn the_name_comes_before_the_connection() {
+    let mut s = home(ten_days());
+    long_lease(&mut s);
+    without_tv(&mut s, 20);
+    s.index.clear();
+    s.tls(TV.1, "tv.example");
+    s.pass(HOUR);
+    quiet(&s);
+    s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
+    s.pass(HOUR);
+    let d = only(&s, "device_returned");
+    assert_eq!(d.weight[0], 1);
+    assert!(!d.summary.contains("in between"), "{}", d.summary);
+}
+
+/// The television keeps its address for 30 days, also while it is away.
+fn long_lease(s: &mut Sim) {
+    let (m, ip) = dev(TV);
+    let v = json!({"ts": s.ts(), "uids": ["C"], "mac": m, "host_name": "tv",
+        "assigned_addr": ip, "requested_addr": ip, "server_addr": "10.20.0.1",
+        "lease_time": 2_592_000.0, "msg_types": ["REQUEST", "ACK"]});
+    s.say(Format::ZeekDhcp, v);
+}
+
+fn ten_days() -> Settings {
+    Settings {
+        back_days: 10,
+        ..Settings::default()
+    }
 }
 
 /// Packets that anybody can send come first, then a connection: one report, and

@@ -177,9 +177,12 @@ impl Register {
     ///
     /// Anybody can send lone packets in the name of a device that is away. So a
     /// completed connection is compared with the last one of these, too, and what
-    /// was forged in between does not hide it.
+    /// was forged in between does not hide it. A line without its hardware address
+    /// was laid to it because of an IP address, which somebody else may use by now:
+    /// it neither proves nor tells anything here.
     pub(crate) fn returned(d: &mut Device, p: &Pass, away: i64) {
-        let sure = p.basis.sure();
+        let own = p.shows(d.mac);
+        let sure = p.basis.sure() && own;
         let proven = d.news.proven;
         if sure {
             d.news.proven = proven.max(p.end);
@@ -187,46 +190,43 @@ impl Register {
         if away == 0 {
             return;
         }
-        // A connection is told when it ends, and may have gone on for weeks.
-        let began = p.event.ts_micros.map_or(p.t, |t| t.min(p.t));
-        let gone = |last: i64| began - last >= away;
-        if gone(d.last) {
-            // What a source tells that was away itself says nothing. One that never
-            // knew the device leaves it to the others.
-            if !p.open && d.lines.contains_key(p.input) {
-                return;
-            }
-            d.news.back = Some(Back {
-                before: d.last,
-                came: p.t,
-                told: None,
-            });
-        }
-        if !p.open {
-            return;
-        }
         // For a day something better may still come, up to a connection.
         let over = |b: &mut Back| b.told.is_some_and(|t| p.t - t >= COVERS);
         d.news.back.take_if(over);
-        let (before, came, how, between) = match &mut d.news.back {
-            Some(b) => {
-                b.told.get_or_insert(p.t);
-                (b.before, b.came, "", "")
-            }
-            None if sure && proven != 0 && gone(proven) => (
-                proven,
-                p.t,
+        // A connection is told when it ends, and may have gone on for weeks.
+        let began = p.event.ts_micros.map_or(p.t, |t| t.min(p.t));
+        let gone = |last: i64| began - last >= away;
+        let knew = d.lines.contains_key(p.input);
+        let forged = !gone(d.last);
+        if !forged || d.news.back.is_none() && sure && proven != 0 && gone(proven) {
+            d.news.back = Some(Back {
+                before: if forged { proven } else { d.last },
+                came: p.t,
+                told: None,
+                forged,
+                // It was silent itself, so it may not have been the device.
+                silent: !p.open && knew,
+            });
+        }
+        if !p.open || !(own || p.basis == Basis::Told) {
+            return;
+        }
+        // Then only one who listened all the time and knew the device can say it.
+        (d.news.back).take_if(|b| b.silent && b.told.is_none() && !knew);
+        let Some(b) = &mut d.news.back else { return };
+        b.told.get_or_insert(p.t);
+        let days = plural(((b.came - b.before) / DAY).max(0) as u64, "day", "days");
+        let since = crate::list::day(day_of(b.before));
+        let (how, between) = match b.forged {
+            true => (
                 " in a completed connection",
-                "; in between there were only packets that can be forged",
+                "; in between there was only what can be forged",
             ),
-            None => return,
+            false => ("", ""),
         };
-        let days = plural(((came - before) / DAY).max(0) as u64, "day", "days");
-        let since = crate::list::day(day_of(before));
-        let text = format!("not seen{how} for {days}, since {since}{between}");
         let item = Item {
             key: "back".into(),
-            text,
+            text: format!("not seen{how} for {days}, since {since}{between}"),
             basis: p.basis,
             doubt: false,
             macs: vec![],
@@ -241,7 +241,11 @@ impl Register {
         let n = &mut d.news;
         n.since = Some(self.watched);
         (n.basis, n.at) = (p.basis, p.t);
-        n.proven = if p.basis.sure() { p.end } else { 0 };
+        n.proven = if p.basis.sure() && p.shows(d.mac) {
+            p.end
+        } else {
+            0
+        };
         if self.set.routers.contains(&d.mac) {
             return;
         }

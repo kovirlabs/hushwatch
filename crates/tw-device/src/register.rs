@@ -187,6 +187,15 @@ pub(crate) struct Pass<'a> {
     pub(crate) open: bool,
 }
 
+impl Pass<'_> {
+    /// Whether the line has the hardware address of the device, and not only an IP
+    /// address that it had.
+    pub(crate) fn shows(&self, m: Mac) -> bool {
+        let link = self.event.link.unwrap_or_default();
+        [link.src_mac, link.dst_mac].contains(&Some(m))
+    }
+}
+
 /// One end of a connection.
 #[derive(Clone, Copy)]
 pub(crate) struct End {
