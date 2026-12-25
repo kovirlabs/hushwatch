@@ -70,6 +70,17 @@ struct Watch {
     child: Option<Child>,
 }
 
+/// The lock on the folder. It is given back explicitly: closing the file is not
+/// enough while a program that another thread is starting has a copy of it,
+/// which it has until its `exec`.
+struct Held(File);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+
 pub struct Puller {
     dir: PathBuf,
     max_bytes: u64,
@@ -80,7 +91,7 @@ pub struct Puller {
     status_at: Option<Instant>,
     measured: Option<Instant>,
     /// Held so that no second puller writes to the same files.
-    _lock: File,
+    _lock: Held,
 }
 
 impl Puller {
@@ -94,6 +105,7 @@ impl Puller {
         if FileExt::try_lock(&guard).is_err() {
             return Err(bad("another hushwatch-feed writes to this folder"));
         }
+        let guard = Held(guard);
         let places = match std::fs::read(dir.join("feed.json")) {
             Ok(b) => serde_json::from_slice(&b)?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeMap::new(),
