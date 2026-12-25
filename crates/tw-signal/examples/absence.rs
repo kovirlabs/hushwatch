@@ -45,8 +45,8 @@ fn memory(what: &str) -> u64 {
     n.and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
-/// `hosts` devices that ask `asks` others each, and `agents` agents, every ten
-/// minutes for as long as the series are kept.
+/// `hosts` devices that ask `asks` others each, half of them only once a night, and
+/// `agents` agents, every ten minutes for as long as the series are kept.
 fn run(what: &str, hosts: u32, asks: u32, agents: u32) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let w = |name: &str, tool| Witness {
@@ -66,9 +66,12 @@ fn run(what: &str, hosts: u32, asks: u32, agents: u32) -> Value {
     let now = Instant::now();
     let book = Book::open(dir.path(), set.clone(), site, now).unwrap();
     let mut all: Vec<(&str, &str, Event)> = vec![];
+    let mut nightly = vec![];
     for h in 0..hosts {
         // Within one's own network, so that each pair may be a job.
-        all.extend((1..=asks).map(|a| ("conn", "zeek", conn(h, (h + a) % hosts))));
+        let ask = |a: u32| conn(h, (h + a) % hosts);
+        all.extend((1..=asks / 2).map(|a| ("conn", "zeek", ask(a))));
+        nightly.extend((asks / 2 + 1..=asks).map(|a| ("conn", "zeek", ask(a))));
         all.push(("dns", "zeek", dns(h)));
     }
     all.extend((0..agents).map(|n| ("alerts", "wazuh", alert(n))));
@@ -80,7 +83,12 @@ fn run(what: &str, hosts: u32, asks: u32, agents: u32) -> Value {
         line += 1;
         book.said(("stats", line), "zeek", (t, Some(1000)), t, now);
         if i % 2 == 0 {
-            for (input, source, e) in &mut all {
+            let jobs = if i % 288 == 24 {
+                &mut nightly[..]
+            } else {
+                &mut []
+            };
+            for (input, source, e) in all.iter_mut().chain(jobs) {
                 line += 1;
                 (e.ts_micros, e.end_micros) = (Some(t), Some(t));
                 book.see((input, line), source, e, t, now);

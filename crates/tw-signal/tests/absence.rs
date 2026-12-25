@@ -1126,4 +1126,21 @@ fn files_of_an_older_version_are_no_silence() {
         s["watched"]["agent_silent"].is_null(),
         "nothing is known: {s}"
     );
+    // A week later it still learns, and those days are not taken for a silence.
+    let more = life(35, 28);
+    let from = START + 20 * DAY;
+    more.iter().filter(|x| x.t >= from).for_each(|x| r.see(x));
+    r.look(START + 28 * DAY);
+    assert_eq!(r.rules(), vec![]);
+    let s = r.watcher.status();
+    let (agents, logs) = (
+        &s["watched"]["agent_silent"],
+        &s["watched"]["events_missing"],
+    );
+    assert_eq!(
+        (&agents["judged"], &logs["judged"]),
+        (&json!(0), &json!(0)),
+        "{s}"
+    );
+    assert_eq!(logs["not_always_there"], 0, "{s}");
 }
