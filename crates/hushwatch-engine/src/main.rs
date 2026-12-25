@@ -43,6 +43,7 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
 
 Formats: zeek-conn zeek-dns zeek-ssl zeek-http zeek-ssh zeek-x509 zeek-dhcp
 zeek-stats zeek-capture-loss suricata-eve wazuh-alerts flowlanes opencanary
+decoys
 ";
 
 fn main() -> ExitCode {

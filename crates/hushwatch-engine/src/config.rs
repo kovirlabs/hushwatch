@@ -47,7 +47,10 @@ fn usual_silence(f: Format) -> Option<u64> {
         | Format::ZeekSsh
         | Format::ZeekX509
         | Format::ZeekDhcp
-        | Format::Opencanary => None,
+        | Format::Opencanary
+        // A decoy that nobody touches is silent. The kit tells itself when one is
+        // gone.
+        | Format::Decoys => None,
     }
 }
 

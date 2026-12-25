@@ -72,6 +72,8 @@ pub enum Source {
     Wazuh,
     Flowlanes,
     Opencanary,
+    /// The decoy kit in `deploy/decoys`.
+    Decoys,
 }
 
 impl Source {
@@ -82,6 +84,7 @@ impl Source {
             Source::Wazuh => "wazuh",
             Source::Flowlanes => "flowlanes",
             Source::Opencanary => "opencanary",
+            Source::Decoys => "decoys",
         }
     }
 }
@@ -189,7 +192,7 @@ pub struct Event {
     pub source: Source,
     /// Record kind within the source: Zeek log name (`conn`, `dns`, `ssl`,
     /// `http`, `ssh`), Suricata `event_type`, `alert` for Wazuh, the
-    /// flowlanes `event` field, `opencanary.<logtype>`.
+    /// flowlanes `event` field, `opencanary.<logtype>`, `decoy.<kind>`.
     pub kind: String,
     /// Event time, microseconds since the Unix epoch, UTC.
     ///
@@ -211,7 +214,7 @@ pub struct Event {
     /// `flow_id`, Wazuh alert `id`).
     pub source_id: Option<String>,
     /// The host that reported the event (Wazuh agent name, OpenCanary
-    /// node, flowlanes exporter), not a network endpoint.
+    /// node, flowlanes exporter, decoy), not a network endpoint.
     pub host: Option<String>,
     /// An account named by the event (user name, as written).
     pub account: Option<String>,
