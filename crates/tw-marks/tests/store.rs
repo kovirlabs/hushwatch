@@ -206,6 +206,7 @@ fn entries_of_the_owner() {
         ("http://127.0.0.1/x", false, "private address"),
         ("www.shop.example", false, "popular name"),
         ("amazonaws.com", true, "popular name"),
+        ("core.windows.net", true, "popular names lie under it"),
         ("co.example", true, ""),
         ("example", true, "not a mark"),
         ("https://bad.example/x", false, "TLS"),
