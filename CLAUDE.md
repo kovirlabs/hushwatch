@@ -72,6 +72,7 @@ crates/
   tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2)
+  tw-reflex/    fast score per host, in memory; takes no action, not wired in
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
@@ -250,6 +251,12 @@ cargo test -p hushwatch-engine --test page            # engine and index togethe
 UI_BROWSER=firefox lab/index/devices.sh               # in a real browser, with hostile names; also chromium, webkit
 ```
 
+Reflex (fast score per host; nothing calls it yet):
+
+```
+cargo test -p tw-reflex                               # forged evidence, wrong clocks, behaviour
+```
+
 R4 (reports about devices):
 
 ```
@@ -272,6 +279,13 @@ Restarts of the engine:
 ```
 cargo test -p hushwatch-engine --test restart         # the real program: missed days, kill -9, weaker reports
 cargo test -p hushwatch-engine --test first_start     # ended before the first place; SEED=n for other moments
+```
+
+Decoy devices (`deploy/decoys/`; never planted by an agent):
+
+```
+cd deploy/decoys && python3 -m unittest discover -s tests   # logic, without Docker
+deploy/decoys/tests/smoke.sh                                # the decoys, on a private Docker network of its own
 ```
 
 S1 (series over time):

@@ -1,0 +1,31 @@
+{
+  "device.node_id": "nas",
+  "ip.ignorelist": [
+    "127.0.0.1"
+  ],
+  "logger": {
+    "class": "PyLogger",
+    "kwargs": {
+      "formatters": {
+        "plain": {
+          "format": "%(message)s"
+        }
+      },
+      "handlers": {
+        "file": {
+          "class": "logging.handlers.RotatingFileHandler",
+          "filename": "/raw/canary.log",
+          "maxBytes": 1000000,
+          "backupCount": 1
+        }
+      }
+    }
+  },
+  "http.enabled": true,
+  "http.port": 5000,
+  "http.banner": "nginx",
+  "http.skin": "nasLogin",
+  "ftp.enabled": true,
+  "ftp.port": 21,
+  "ftp.banner": "$NAME FTP server ready."
+}

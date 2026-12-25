@@ -1,0 +1,14 @@
+[package]
+name = "tw-reflex"
+description = "Reflex: a fast score for each host, in seconds and in memory, that a forged sender can neither push to the top nor hold down"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# None on purpose: no input or output, no clock, nothing to audit.
+[dependencies]
