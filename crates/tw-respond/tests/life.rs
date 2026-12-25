@@ -438,3 +438,36 @@ fn every_step_is_written_down() {
     let id = lines[0]["action"].as_str().unwrap();
     assert_eq!(lines[0]["undo"], format!("tw-respond undo {id}"));
 }
+
+/// The program that runs may not have seen the stop before the owner goes on.
+#[test]
+fn what_was_stopped_does_not_come_back_when_it_goes_on() {
+    for made in [false, true] {
+        let h = Home::new(LIVE);
+        h.ask(A);
+        if made {
+            h.core().tick();
+        }
+        assert_eq!(h.stop(), Some(usize::from(made)));
+        h.core().resume().unwrap();
+        for _ in 0..3 {
+            h.core().tick();
+            h.pass(30);
+        }
+        assert!(h.world.blocked().is_empty(), "made before: {made}");
+        assert_eq!(h.world.get().made.len(), usize::from(made));
+        let a = h.action(A);
+        assert!(a.over() && a.why_ended.unwrap().contains("stopped by hand"));
+    }
+}
+
+/// But going on after a halt takes no block away.
+#[test]
+fn going_on_after_a_halt_leaves_the_blocks() {
+    let h = Home::new(LIVE);
+    h.ask(A);
+    h.core().tick();
+    h.core().resume().unwrap();
+    h.core().tick();
+    assert_eq!(h.world.blocked(), [A]);
+}

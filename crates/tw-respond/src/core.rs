@@ -72,6 +72,8 @@ struct Talk {
     problem: Option<String>,
 }
 
+const STOPPED: &str = "everything was stopped by hand";
+
 pub struct Core {
     cfg: Config,
     store: Store,
@@ -366,7 +368,7 @@ impl Core {
             let listed = never.and_then(|n| n.covers(a.address, None));
             let own = address::may(a.address, &self.cfg.own_public, lab);
             let why = if stopped {
-                Some("everything was stopped by hand".to_string())
+                Some(STOPPED.to_string())
             } else if a.mode() != self.cfg.mode {
                 Some(format!("the mode is {} now", self.cfg.mode.name()))
             } else if let Some(line) = listed {
@@ -737,10 +739,19 @@ impl Core {
     pub fn resume(&self) -> Result<(), String> {
         let now = self.clock.now();
         self.log.action(now.wall, "resumed by hand", json!({}))?;
-        self.store.update(|s| {
+        let stopped = self.store.stopped();
+        let (old, new) = self.store.update(|s| {
+            let old = s.clone();
+            // The program that runs may have seen nothing of the stop. What was
+            // to be taken away then must not come back.
+            for a in s.actions.iter_mut().filter(|a| stopped && !a.over()) {
+                a.lift(STOPPED);
+            }
             s.halted = None;
             s.resumed = Some(now.clone());
+            (old, s.clone())
         })?;
+        self.tell(&old, &new, &now);
         self.store.unstop()
     }
 
