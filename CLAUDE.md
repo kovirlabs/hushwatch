@@ -72,6 +72,7 @@ crates/
   tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1)
+  tw-reflex/    fast score per host, in memory; takes no action, not wired in
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
@@ -248,6 +249,12 @@ cargo test -p tw-device --lib --test page             # what the page gets; an o
 cargo test -p hushwatch-index-server --test devices   # who may see and change; other sites; nothing in a file
 cargo test -p hushwatch-engine --test page            # engine and index together
 UI_BROWSER=firefox lab/index/devices.sh               # in a real browser, with hostile names; also chromium, webkit
+```
+
+Reflex (fast score per host; nothing calls it yet):
+
+```
+cargo test -p tw-reflex                               # forged evidence, wrong clocks, behaviour
 ```
 
 R4 (reports about devices):
