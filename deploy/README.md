@@ -319,6 +319,36 @@ To count two weeks of reports by rule, day and device, use the command under
 "New and rare messages" with `deploy/count-devices.json`. `doc_count` is the
 number of reports, `things` that of what they name.
 
+## Contacts at regular times
+
+Programs that wait for orders ask for them again and again. So do updates, time
+servers and push services. The engine can find both, and reports, log only, what
+is regular and was not there before. It is off; to switch it on, uncomment
+`[rhythms]` in `engine.toml` and name the networks of guests under `[devices]`.
+
+| `rule` | Meaning |
+| --- | --- |
+| `regular_contact` | a device has begun to ask somebody outside at regular times. Once for each rhythm, with the period, the times and addresses, and up to 3 events |
+| `regular_contacts` | the same for more than 20 in a day, in one report |
+| `regular_contacts_learned` | the first 14 days are over; what was regular by then counts as usual and is not reported. Somebody who was there before is among it, so go through the list once |
+| `regular_contacts_full` | there was no room for some contacts |
+
+The list has everything that is regular, also what is not reported:
+
+```
+docker compose --project-directory deploy exec engine hushwatch-engine rhythms /etc/hushwatch/engine.toml
+docker compose --project-directory deploy exec engine hushwatch-engine rhythms /etc/hushwatch/engine.toml 192.0.2.10
+```
+
+`usual`: there while learning. `new`: reported. `common`: at least three devices
+use this address, on three days each. `same`: another line of the device tells of
+the same contacts. "May be forged" means that not all were answered.
+
+Expect a report for each new program that looks for updates, and when a device
+changes its time server; put the networks of those under `ignore`. The latest 128
+times of each group, with addresses, are in `/data/rhythms.json`. To delete them,
+stop the engine and remove that file; it then learns anew.
+
 ## Signature hits
 
 Suricata's alerts, and UniFi's own threat events, are evidence. Most mean

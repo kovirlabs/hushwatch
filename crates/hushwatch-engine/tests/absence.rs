@@ -19,6 +19,12 @@ const DAY: i64 = 1440 * MINUTE;
 type Stored = Arc<Mutex<BTreeMap<String, Vec<Value>>>>;
 
 fn index() -> (String, Stored) {
+    index_that_fails(0)
+}
+
+/// One that fails at first: in turn it answers with an error, or takes only the
+/// first detection of those it was given.
+fn index_that_fails(mut times: u32) -> (String, Stored) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let stored = Stored::default();
@@ -43,15 +49,29 @@ fn index() -> (String, Stored) {
             let lines: Vec<Value> = lines
                 .filter_map(|l| serde_json::from_slice(l).ok())
                 .collect();
-            let mut n = 0;
+            let given = lines.chunks(2).filter(|p| p[0]["index"]["_id"].is_string());
+            let bad = times > 0 && given.count() > 0;
+            if bad {
+                times -= 1;
+                if times % 2 == 1 {
+                    let _ = c.write_all(
+                        b"HTTP/1.1 503 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                    );
+                    continue;
+                }
+            }
+            let mut items = vec![];
             for p in lines.chunks(2).filter(|p| p[0]["index"].is_object()) {
-                n += 1;
+                if bad && !items.is_empty() {
+                    items.push(json!({"index": {"status": 429, "error": {"type": "busy"}}}));
+                    continue;
+                }
+                items.push(json!({"index": {"status": 201}}));
                 let id = p[0]["index"]["_id"].as_str().unwrap_or_default();
                 let mut s = kept.lock().unwrap();
                 s.entry(id.into()).or_default().push(p[1].clone());
             }
-            let items = vec![json!({"index": {"status": 201}}); n];
-            let a = json!({"errors": false, "items": items, "docs": []}).to_string();
+            let a = json!({"errors": bad, "items": items, "docs": []}).to_string();
             let _ = write!(
                 c,
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{a}",
@@ -126,15 +146,12 @@ fn wait(stored: &Stored, rule: &str) {
     }
 }
 
-#[test]
-fn an_engine_that_is_killed_tells_a_silence_once() {
-    let d = tempfile::tempdir().unwrap();
-    let (url, stored) = index();
-    let config = config(d.path(), &url, "");
+/// A device that asks the same address every four minutes, and an agent that
+/// stopped five hours ago.
+fn seventeen_days(dir: &Path) {
     let now = now_micros();
     let (mut conns, mut stats, mut alerts) = (String::new(), String::new(), String::new());
     let mut t = now - 17 * DAY;
-    // The agent of the first one stopped five hours ago.
     while t < now {
         let _ = writeln!(conns, "{}", conn(t));
         let v = json!({"ts": t as f64 / 1e6, "peer": "zeek", "pkts_proc": 900, "pkts_dropped": 0});
@@ -145,9 +162,17 @@ fn an_engine_that_is_killed_tells_a_silence_once() {
         let _ = writeln!(alerts, "{}", alert(t + 1000, "manager", "127.0.0.1"));
         t += 4 * MINUTE;
     }
-    std::fs::write(d.path().join("conn"), conns).unwrap();
-    std::fs::write(d.path().join("stats"), stats).unwrap();
-    std::fs::write(d.path().join("alerts"), alerts).unwrap();
+    std::fs::write(dir.join("conn"), conns).unwrap();
+    std::fs::write(dir.join("stats"), stats).unwrap();
+    std::fs::write(dir.join("alerts"), alerts).unwrap();
+}
+
+#[test]
+fn an_engine_that_is_killed_tells_a_silence_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (url, stored) = index();
+    let config = config(d.path(), &url, "");
+    seventeen_days(d.path());
     // While it reads, before it may look, and when it has just told.
     for ms in [150, 600, 1500, 3000, 5200, 5600, 6000, 6500, 7500] {
         let mut e = start(&config);
@@ -197,6 +222,35 @@ fn an_engine_that_is_killed_tells_a_silence_once() {
         "{text}"
     );
     assert!(text.contains("missing: Agent pc1"), "{text}");
+}
+
+/// Silences and regular contacts are handed out side by side. Whatever the index
+/// does with one of them, each gets there, and once.
+#[test]
+fn an_index_that_fails_gets_silences_and_rhythms_once_each() {
+    let d = tempfile::tempdir().unwrap();
+    let (url, stored) = index_that_fails(6);
+    let config = config(
+        d.path(),
+        &url,
+        "[rhythms]\nenabled = true\nlearn_days = 0\n",
+    );
+    seventeen_days(d.path());
+    let mut e = start(&config);
+    wait(&stored, "agent_silent");
+    wait(&stored, "regular_contact");
+    std::thread::sleep(Duration::from_secs(8));
+    e.kill().unwrap();
+    e.wait().unwrap();
+    for rule in [
+        "agent_silent",
+        "regular_contact",
+        "regular_contacts_learned",
+    ] {
+        let all = of(&stored, rule);
+        assert_eq!(all.len(), 1, "{rule}: {all:#?}");
+        assert_eq!(all[0].1.len(), 1, "{rule} was taken twice: {all:#?}");
+    }
 }
 
 #[test]

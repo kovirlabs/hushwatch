@@ -16,6 +16,7 @@ members = [
     "crates/tw-device",
     "crates/tw-signal",
     "crates/tw-reflex",
+    "crates/tw-rhythm",
 ]
 
 [workspace.package]
@@ -30,6 +31,7 @@ tw-event = { path = "crates/tw-event" }
 tw-device = { path = "crates/tw-device" }
 tw-key = { path = "crates/tw-key" }
 tw-signal = { path = "crates/tw-signal" }
+tw-rhythm = { path = "crates/tw-rhythm" }
 tw-window = { path = "crates/tw-window" }
 tw-rules = { path = "crates/tw-rules" }
 hushwatch-index-store = { path = "crates/hushwatch-index-store" }
@@ -84,3 +86,7 @@ tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Looking for rhythms is arithmetic only, and far too slow without this.
+[profile.dev.package.tw-rhythm]
+opt-level = 3
