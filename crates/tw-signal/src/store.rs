@@ -3,10 +3,11 @@
 use crate::day::{Day, Record};
 use crate::facts::{Fact, facts};
 use crate::follow::Follow;
-use crate::key::{Feature, Key, Kind, different};
-use crate::{DAY, HOUR, MINUTE, SECOND, Settings, Site};
+use crate::key::{Feature, Key, Kind, different, mark};
+use crate::{DAY, HOUR, MINUTE, SECOND, Settings, Site, Witness};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::time::Instant;
 use tw_event::{Event, Source};
 
@@ -74,7 +75,7 @@ impl Series {
 }
 
 /// When the sources of some kind of events were at work. In minutes since 1970.
-struct Cover(Vec<Work>);
+pub(crate) struct Cover(Vec<Work>);
 
 struct Work {
     first: i64,
@@ -86,7 +87,7 @@ struct Work {
 
 impl Cover {
     /// Whether everything from minute `a` to minute `b` would have been seen.
-    fn known(&self, a: i64, b: i64) -> bool {
+    pub(crate) fn known(&self, a: i64, b: i64) -> bool {
         // One that began later, such as a second sensor, was not missed before.
         let mut begun = self.0.iter().filter(|w| w.first <= b).peekable();
         begun.peek().is_some()
@@ -217,16 +218,34 @@ impl Store {
 
     /// Takes in an event: line number `line.1` of the input `line.0`, written by
     /// `source`. `wall` is the time by this machine's clock, and `now` must not
-    /// be later than this call.
-    pub fn see(&mut self, line: (&str, u64), source: &str, e: &Event, wall: i64, now: Instant) {
+    /// be later than this call. Returns whether its time was believed.
+    pub fn see(
+        &mut self,
+        line: (&str, u64),
+        source: &str,
+        e: &Event,
+        wall: i64,
+        now: Instant,
+    ) -> bool {
         let Some(t) = e.ts_micros else {
             self.no_time += 1;
-            return;
+            return false;
         };
         let end = e.end_micros.filter(|end| *end > t);
         self.take(line, source, (t, end), true, wall, now, |s| {
-            facts(e, &s.set, &s.site, &s.follow)
-        });
+            let mut all = facts(e, &s.set, &s.site, &s.follow);
+            // That there was one says nothing about anybody.
+            all.push(Fact {
+                key: Key::Stream(source.into(), tw_event::clean(&e.kind, 32)),
+                strong: true,
+                vlan: None,
+                adds: vec![(Feature::Events, 1)],
+                at_end: true,
+                marks: &[mark::THERE],
+                addr: None,
+            });
+            all
+        })
     }
 
     /// Takes in what a capture tool says of itself at time `t`: the packets it
@@ -239,7 +258,7 @@ impl Store {
         (t, packets): (i64, Option<u64>),
         wall: i64,
         now: Instant,
-    ) {
+    ) -> bool {
         let alive = packets != Some(0);
         self.take(line, source, (t, None), alive, wall, now, |_| {
             let fact = |n| Fact {
@@ -247,9 +266,12 @@ impl Store {
                 strong: true,
                 vlan: None,
                 adds: vec![(Feature::Packets, n)],
+                at_end: false,
+                marks: &[mark::THERE],
+                addr: None,
             };
             packets.map(fact).into_iter().collect()
-        });
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -262,11 +284,11 @@ impl Store {
         wall: i64,
         now: Instant,
         what: impl FnOnce(&Store) -> Vec<Fact>,
-    ) {
+    ) -> bool {
         self.wall = self.wall.max(wall);
         if !self.believed(t, wall, now) {
             self.ahead += 1;
-            return;
+            return false;
         }
         let end = end.filter(|e| self.believed(*e, wall, now));
         self.latest = self.latest.max(end.unwrap_or(t));
@@ -285,21 +307,40 @@ impl Store {
                 s.unsaved.get_or_insert(now);
             }
         }
+        // Each of the two days stands by itself, so each knows whether it has
+        // counted its part of the line.
+        let end = end.unwrap_or(t);
+        let fresh = |s: &mut Store, d: i64| {
+            if d <= oldest {
+                return false;
+            }
+            let s = s.slot(d);
+            if s.day.seen(input, line) {
+                return false;
+            }
+            s.unsaved.get_or_insert(now);
+            true
+        };
+        let begins = fresh(self, day_of(t));
+        let ends = if day_of(end) == day_of(t) {
+            begins
+        } else {
+            fresh(self, day_of(end))
+        };
         if day_of(t) <= oldest {
             self.too_old += 1;
-            return;
-        }
-        let d = day_of(t);
-        let s = self.slot(d);
-        if s.day.seen(input, line) {
+        } else if !begins {
             self.seen_before += 1;
-            return;
         }
-        s.unsaved.get_or_insert(now);
-        let by_minute = today - d <= i64::from(self.set.minute_days);
-        let paired = today - d < i64::from(self.set.pair_days);
+        if !begins && !ends {
+            return true;
+        }
         for f in what(self) {
-            if f.key.kind() == Kind::Pair && !paired {
+            let (t, counts) = if f.at_end { (end, ends) } else { (t, begins) };
+            let d = day_of(t);
+            let by_minute = today - d <= i64::from(self.set.minute_days);
+            let paired = today - d < i64::from(self.set.pair_days);
+            if !counts || f.key.kind() == Kind::Pair && !paired {
                 continue;
             }
             let there = |s: &Slot| s.day.records.contains_key(&f.key);
@@ -310,6 +351,7 @@ impl Store {
                     .add(&f, t.rem_euclid(DAY), &self.set, by_minute, before);
             }
         }
+        true
     }
 
     /// On how many days before this one somebody was there.
@@ -361,6 +403,15 @@ impl Store {
         (self.latest != i64::MIN).then_some(self.end())
     }
 
+    pub(crate) fn witnesses(&self) -> &[Witness] {
+        &self.site.witnesses
+    }
+
+    /// Whether an address is one of ours.
+    pub(crate) fn inside(&self, a: IpAddr) -> bool {
+        self.site.internal.iter().any(|n| n.contains(&a))
+    }
+
     fn work(&self, name: &str, silent_secs: u64) -> Option<Work> {
         let most = i64::try_from(silent_secs / 60).unwrap_or(i64::MAX).max(1);
         let mut w: Option<Work> = None;
@@ -386,14 +437,19 @@ impl Store {
     }
 
     /// When those were at work who would have seen events of this kind.
-    fn cover(&self, k: Kind) -> Cover {
-        let tool = match k {
+    pub(crate) fn cover(&self, k: &Key) -> Cover {
+        let tool = match k.kind() {
             Kind::Host | Kind::Pair | Kind::Sensor => self.set.network_from.source(),
             Kind::Fingerprint | Kind::FingerprintAt => self.set.fingerprints_from.source(),
             Kind::Account | Kind::Agent | Kind::AccountAt => Source::Wazuh,
+            // Of one source, whatever it writes.
+            Kind::Stream => Source::Zeek,
         };
         let all = self.site.witnesses.iter();
-        let all = all.filter(|w| w.tools.contains(&tool));
+        let all = all.filter(|w| match k {
+            Key::Stream(name, _) => w.name == *name,
+            _ => w.tools.contains(&tool),
+        });
         Cover(
             all.filter_map(|w| self.work(&w.name, w.silent_secs))
                 .collect(),
@@ -401,7 +457,7 @@ impl Store {
     }
 
     /// Whether somebody without a record on this day may have been turned away.
-    fn may_be_missing(&self, k: &Key, d: i64, s: &Slot) -> bool {
+    pub(crate) fn may_be_missing(&self, k: &Key, d: i64, s: &Slot) -> bool {
         let lost = s.day.lost.get(&k.kind());
         lost.is_some_and(|l| l.best >= (self.before(k, d), false))
     }
@@ -426,7 +482,7 @@ impl Store {
     /// counted by minute.
     pub fn minutes(&self, k: &Key, f: Feature) -> Option<Series> {
         let i = k.kind().features().iter().position(|x| *x == f)?;
-        if k.kind().is_pair() || !self.set.minutes.contains(&f) {
+        if k.kind().is_pair() || !(self.set.minutes.contains(&f) || f == Feature::Packets) {
             return None;
         }
         let all = self.read(k, MINUTE, 1440, |r, out| {
@@ -455,7 +511,7 @@ impl Store {
         };
         let start = self.days.iter().find_map(first)?;
         let end = self.end().div_euclid(step) * step;
-        let cover = self.cover(k.kind());
+        let cover = self.cover(k);
         let mut values = Vec::new();
         for d in day_of(start)..=day_of(end) {
             let s = self.days.get(&d);
@@ -508,7 +564,7 @@ impl Store {
     /// time of the second. Only where it is certain that there was none between
     /// them: not over a time that is unknown, and not where times were dropped.
     pub fn gaps(&self, k: &Key) -> Vec<(i64, f64)> {
-        let cover = self.cover(k.kind());
+        let cover = self.cover(k);
         let mut out = Vec::new();
         let mut last: Option<i64> = None;
         for (d, s) in self.past() {
@@ -548,7 +604,9 @@ impl Store {
                     r.hours,
                     r.minutes,
                     r.times,
-                    r.vlans
+                    r.vlans,
+                    r.slots,
+                    r.addr
                 ])
             };
             let all: Vec<Value> = all.into_iter().map(one).collect();

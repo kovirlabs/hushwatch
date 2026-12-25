@@ -2019,6 +2019,7 @@ dependencies = [
  "tw-device",
  "tw-event",
  "tw-ingest",
+ "tw-rules",
  "tw-testgen",
 ]
 
