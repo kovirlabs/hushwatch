@@ -1,6 +1,7 @@
 //! Behaviour as series over time (S1): how often a device, an account or a pair
 //! of devices did something, by hour and by minute, when exactly a pair spoke,
-//! and what is usual for an hour of the week. It raises no alarm.
+//! and what is usual for an hour of the week. And what of the usual is missing
+//! (S2): see [`Watcher`].
 //!
 //! **A day stands by itself.** All that is kept belongs to the day (UTC) in
 //! which it happened, by the time in the event. Each day has a file of its own,
@@ -35,20 +36,27 @@
 
 #![forbid(unsafe_code)]
 
+mod absence;
 mod baseline;
 mod book;
 mod day;
 mod facts;
+mod fade;
 mod follow;
+mod habit;
+mod job;
 mod key;
 mod list;
 mod store;
+mod told;
 
+pub use absence::Settings as Absence;
 pub use baseline::{Baseline, Level, SLOTS, slot};
 pub use book::Book;
 pub use key::{Feature, Key, Kind};
 pub use list::list;
 pub use store::{Series, Store};
+pub use told::{Handed, Watcher, absent};
 
 use ipnet::IpNet;
 use serde::Deserialize;
@@ -59,6 +67,9 @@ pub(crate) const SECOND: i64 = 1_000_000;
 pub(crate) const MINUTE: i64 = 60 * SECOND;
 pub(crate) const HOUR: i64 = 60 * MINUTE;
 pub(crate) const DAY: i64 = 24 * HOUR;
+
+/// Places for kinds of events; sources write a dozen or two.
+const STREAMS: usize = 100;
 
 /// The settings, `[series]` in the engine's configuration. `time_zone` and
 /// `burn_in_days` only matter for reading, and can be changed at any time.
@@ -180,6 +191,7 @@ impl Settings {
             Kind::AccountAt | Kind::FingerprintAt => self.traces,
             // They are named in the configuration.
             Kind::Sensor => usize::MAX,
+            Kind::Stream => STREAMS,
         }
     }
 }

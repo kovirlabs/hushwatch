@@ -27,6 +27,9 @@ pub enum Key {
     AccountAt(String, String),
     /// A fingerprint and the address inside that it asked.
     FingerprintAt(String, IpAddr),
+    /// A source, by its name in the configuration, and a kind of its events, such
+    /// as Zeek's `dns`.
+    Stream(String, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -40,6 +43,7 @@ pub enum Kind {
     Pair,
     AccountAt,
     FingerprintAt,
+    Stream,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -64,10 +68,37 @@ pub enum Feature {
     Failures,
     /// Packets a capture tool has seen.
     Packets,
+    /// TCP connections it began in which both sides sent data, in the hour in
+    /// which they ended: only then does a tool write them down.
+    Exchanges,
+}
+
+/// Minutes of a slot. For each day it is kept in which slots something was seen
+/// that a lone packet cannot fake: finer than hours, and small enough to keep for
+/// as long as these.
+pub(crate) const SLOT_MINUTES: i64 = 5;
+/// Slots in a day.
+pub(crate) const DAY_SLOTS: i64 = 1440 / SLOT_MINUTES;
+/// Words of 64 bits for one set of slots.
+pub(crate) const SLOT_WORDS: usize = (DAY_SLOTS as usize).div_ceil(64);
+
+/// The sets of slots, by their number within a kind.
+pub(crate) mod mark {
+    /// Anything, for an agent and a stream. A capture tool said something.
+    pub const THERE: usize = 0;
+    /// A device took part in an exchange, by the time of its end.
+    pub const TOOK_PART: usize = 0;
+    /// It began one.
+    pub const BEGAN: usize = 1;
+    /// A DNS server answered it. Anybody can ask in its name.
+    pub const LOOKUP: usize = 2;
+    /// A pair: when exchanges began, and when they ended.
+    pub const START: usize = 0;
+    pub const END: usize = 1;
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::Host,
         Kind::Account,
         Kind::Agent,
@@ -76,6 +107,7 @@ impl Kind {
         Kind::Pair,
         Kind::AccountAt,
         Kind::FingerprintAt,
+        Kind::Stream,
     ];
 
     pub fn name(self) -> &'static str {
@@ -88,6 +120,7 @@ impl Kind {
             Kind::Pair => "pair",
             Kind::AccountAt => "account_at",
             Kind::FingerprintAt => "fingerprint_at",
+            Kind::Stream => "stream",
         }
     }
 
@@ -103,14 +136,25 @@ impl Kind {
                 BytesIn,
                 Queries,
                 Destinations,
+                Exchanges,
             ],
             Kind::Account => &[Events, Failures],
-            Kind::Agent => &[Events],
+            Kind::Agent | Kind::Stream => &[Events],
             Kind::Fingerprint => &[Connections, Destinations],
             Kind::Sensor => &[Packets],
             Kind::Pair => &[Connections, BytesOut],
             Kind::AccountAt => &[Events, Failures],
             Kind::FingerprintAt => &[Connections],
+        }
+    }
+
+    /// How many sets of slots are kept; see [`mark`].
+    pub(crate) fn marks(self) -> usize {
+        match self {
+            Kind::Host => 3,
+            Kind::Pair | Kind::AccountAt => 2,
+            Kind::Agent | Kind::Stream | Kind::Sensor => 1,
+            Kind::Account | Kind::Fingerprint | Kind::FingerprintAt => 0,
         }
     }
 
@@ -131,6 +175,7 @@ impl Key {
             Key::Pair(..) => Kind::Pair,
             Key::AccountAt(..) => Kind::AccountAt,
             Key::FingerprintAt(..) => Kind::FingerprintAt,
+            Key::Stream(..) => Kind::Stream,
         }
     }
 
@@ -156,6 +201,7 @@ impl fmt::Display for Key {
             Key::Pair(a, b) => write!(f, "{a} > {b}"),
             Key::AccountAt(a, b) => write!(f, "{a} > {b}"),
             Key::FingerprintAt(a, b) => write!(f, "{a} > {b}"),
+            Key::Stream(a, b) => write!(f, "{a} {b}"),
         }
     }
 }

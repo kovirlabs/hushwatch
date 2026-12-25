@@ -71,7 +71,7 @@ crates/
   tw-window/    sliding-window counters, per-entity baselines        (D3)
   tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
-  tw-signal/    series by hour and minute, baselines by hour of the week     (S1)
+  tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2)
   tw-reflex/    fast score per host, in memory; takes no action, not wired in
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
@@ -295,6 +295,15 @@ cargo test -p tw-signal                               # same series in any order
 cargo test -p hushwatch-engine --test series          # the real program, killed with kill -9
 cargo run --release -p tw-signal --example limits -- MACHINE   # memory, files and time
 hushwatch-engine series CONFIG [TEXT]                 # off unless [series] enabled; for a whole name, every hour
+```
+
+S2 (what has gone quiet):
+
+```
+cargo test -p tw-signal --test absence                # the gate, ordinary life, a forger, kills; faster with --release
+cargo test -p hushwatch-engine --test absence         # the real program, killed with kill -9
+cargo run --release -p tw-signal --example absence -- MACHINE   # time and memory
+hushwatch-engine absence CONFIG                       # who can be judged, and what is missing now
 ```
 
 (Add milestone-specific commands here as they appear.)

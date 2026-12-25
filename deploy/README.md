@@ -141,8 +141,8 @@ it is being learned, watched or full, and for how long nothing new would be
 noticed (`blind_for_secs`).
 
 The engine can also count what each device, account and pair of addresses does in
-each hour, and work out what is usual for an hour of the week. It reports
-nothing of it yet. **This is off**: the counts show who was active when, and the
+each hour, and work out what is usual for an hour of the week. From that it
+reports what has gone quiet; see the next section. **This is off**: the counts show who was active when, and the
 pairs have the exact times of their contacts for 30 days. Whether that is wanted
 is an open question in `docs/status/S1.md`. Before switching it on with `enabled`
 under `[series]` in `engine.toml`, name the networks of guests under `[devices]`;
@@ -170,6 +170,40 @@ rm "$auth"
 
 `doc_count` is the number of reports, `messages` that of the messages in them.
 Detections are deleted after `HW_KEEP_DAYS`, so set it to more than 14 first.
+
+## What has gone quiet
+
+With `[series]` switched on, the engine reports what was always there and is not
+any more. It learns for two weeks first and says nothing meanwhile, except about
+a sensor without packets and about sources whose lines are of no use. Nothing
+else happens: the reports are stored with the detections.
+
+| `rule` | Meaning |
+| --- | --- |
+| `agent_silent` | a Wazuh agent sends nothing any more; the text says whether its machine was still seen on the network |
+| `lookups_silent` | a device gets no more answers from a DNS server, although it makes connections |
+| `sensor_deaf` | a capture tool runs, but sees no packets, or far fewer than usual: the mirror port |
+| `events_missing` | a source goes on, but one of its logs, such as `dns`, has stopped |
+| `job_missed` | something that one machine does to another inside at set times, such as a backup, or a sign-in at set times, did not happen |
+| `fading` | an agent, a log or a sensor has become less and less over weeks |
+| `input_unusable` | lines of a source come, but none could be used for an hour; or, about `engine:absence`, the engine could not look for that long |
+
+If many fall silent at once, there is one report for all. A machine that is not
+always there, such as a laptop or a phone, is not reported when it goes. Whose
+silence would be noticed, after how long, and what is missing now:
+
+```
+docker compose --project-directory deploy exec engine hushwatch-engine absence /etc/hushwatch/engine.toml
+```
+
+A report comes an hour after the last sign for whoever is always busy
+(`gap_minutes` under `[absence]`), and later for others: after twice their
+longest usual silence. Wazuh passes on alerts only, so an agent with few alerts
+is judged late or not at all. What an attacker can do about it and what is not
+noticed: `docs/status/S2.md`.
+
+To count two weeks of these reports, use the command for new messages above with
+`count-absence.json`.
 
 ## Devices on the network
 

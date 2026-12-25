@@ -139,8 +139,8 @@ impl Book {
     }
 
     /// See [`Store::see`].
-    pub fn see(&self, line: (&str, u64), source: &str, e: &Event, wall: i64, now: Instant) {
-        self.store().see(line, source, e, wall, now);
+    pub fn see(&self, line: (&str, u64), source: &str, e: &Event, wall: i64, now: Instant) -> bool {
+        self.store().see(line, source, e, wall, now)
     }
 
     /// See [`Store::said`].
@@ -151,8 +151,8 @@ impl Book {
         what: (i64, Option<u64>),
         wall: i64,
         now: Instant,
-    ) {
-        self.store().said(line, source, what, wall, now);
+    ) -> bool {
+        self.store().said(line, source, what, wall, now)
     }
 
     pub fn last_line(&self, input: &str) -> u64 {
