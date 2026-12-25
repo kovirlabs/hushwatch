@@ -1,6 +1,6 @@
 [package]
 name = "tw-reflex"
-description = "Reflex: a fast score for each host, in seconds and in memory, that a forged sender can neither push to the top nor hold down"
+description = "Reflex: a level for each host from named signs and votes that expire, which a forged sender can neither push to the top nor hold down"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
