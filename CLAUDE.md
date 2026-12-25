@@ -325,4 +325,13 @@ cargo run --release -p tw-signal --example absence -- MACHINE   # time and memor
 hushwatch-engine absence CONFIG                       # who can be judged, and what is missing now
 ```
 
+S3 (what leaves slowly):
+
+```
+cargo test --release -p tw-signal --test slow         # the gate, ordinary life, a forger, kills; SEEDS=n for more homes
+cargo test -p hushwatch-engine --test absence an_engine   # the real program, killed with kill -9
+cargo run --release -p tw-signal --example slow -- MACHINE 40    # what is found, at which share, and wrong reports
+cargo run --release -p tw-signal --example slow -- MACHINE cost  # time and memory
+```
+
 (Add milestone-specific commands here as they appear.)

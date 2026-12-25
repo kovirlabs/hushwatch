@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use tw_event::{Event, Source};
 use tw_ingest::{Format, read_line};
 use tw_rules::{Confidence, Detection};
-use tw_signal::{Absence, Book, Feature, Key, Settings, Site, Watcher, Witness};
+use tw_signal::{Absence, Book, Feature, Key, Settings, Site, Slow, Watcher, Witness};
 use tw_testgen::message::Rng;
 
 const SECOND: i64 = 1_000_000;
@@ -208,7 +208,7 @@ struct Run {
 
 fn open(dir: &Path, set: &Settings, now: Instant) -> (Book, Watcher) {
     let book = Book::open(dir, set.clone(), site(), now).unwrap();
-    let watcher = Watcher::open(dir, Absence::default(), &book).unwrap();
+    let watcher = Watcher::open(dir, Absence::default(), Slow::default(), &book).unwrap();
     (book, watcher)
 }
 
@@ -813,7 +813,7 @@ fn a_kill_neither_loses_nor_doubles_a_report() {
             }
         }
         // Without a word of goodbye.
-        r.watcher = Watcher::open(d.path(), Absence::default(), &r.book).unwrap();
+        r.watcher = Watcher::open(d.path(), Absence::default(), Slow::default(), &r.book).unwrap();
     }
     let ids: Vec<_> = index.keys().cloned().collect();
     let mut all: Vec<_> = (want.told.iter())
@@ -828,7 +828,7 @@ fn a_kill_neither_loses_nor_doubles_a_report() {
     let h = r.watcher.reports();
     r.watcher.stored(&h);
     assert!(r.watcher.save());
-    r.watcher = Watcher::open(d.path(), Absence::default(), &r.book).unwrap();
+    r.watcher = Watcher::open(d.path(), Absence::default(), Slow::default(), &r.book).unwrap();
     assert_eq!(r.watcher.status()["reports_waiting"], 0);
 }
 
@@ -850,7 +850,7 @@ fn what_is_not_in_the_file_is_not_handed_out() {
         ("input_unusable", "source:zeek")
     );
     // It is still there after a kill, and not again within a day.
-    r.watcher = Watcher::open(d.path(), Absence::default(), &r.book).unwrap();
+    r.watcher = Watcher::open(d.path(), Absence::default(), Slow::default(), &r.book).unwrap();
     r.watcher
         .unusable("zeek", 100, 60, "again", START + DAY + HOUR);
     let h = r.watcher.reports();
@@ -859,7 +859,7 @@ fn what_is_not_in_the_file_is_not_handed_out() {
     assert!(r.watcher.reports().reports.is_empty());
     // A file nobody can understand is put aside.
     std::fs::write(d.path().join("absence.json"), "{").unwrap();
-    r.watcher = Watcher::open(d.path(), Absence::default(), &r.book).unwrap();
+    r.watcher = Watcher::open(d.path(), Absence::default(), Slow::default(), &r.book).unwrap();
     assert!(d.path().join("absence.bad").exists());
     assert_eq!(r.watcher.status()["bad_files"], 1);
 }
@@ -961,6 +961,37 @@ fn a_machine_that_was_replaced_is_not_missed() {
         Some(x)
     });
     assert_eq!(r.rules(), vec![]);
+}
+
+/// Two agents behind one address, as with containers: the one that was there
+/// before is no replacement for the one that stops, however late it came.
+#[test]
+fn two_agents_at_one_address_do_not_hide_each_other() {
+    let life = life(39, 20);
+    let cut = START + 16 * DAY + 13 * HOUR;
+    let other = alert(SERVER, "neighbour");
+    let run = |came: i64| {
+        let mut all = life.clone();
+        all.extend((0..2 * 24 * 60 * 20).map(|i| Ev {
+            t: START + i * MINUTE / 2 * 2 + 7 * SECOND,
+            what: What::Agent,
+            host: 90,
+            e: Some(other.clone()),
+            packets: 0,
+        }));
+        all.retain(|x| x.host != 90 || x.t >= came && x.t < START + 20 * DAY);
+        all.sort_by_key(|e| (e.t, e.what, e.host));
+        play(&all, 15, |x| {
+            let gone = x.t >= cut && x.what == What::Agent && x.host == SERVER;
+            (!gone).then(|| x.clone())
+        })
+    };
+    // From the first day, and since that morning.
+    for came in [START, cut - 6 * HOUR] {
+        assert_eq!(run(came).rules(), [("agent_silent", "host:pc10")], "{came}");
+    }
+    // This one took its place.
+    assert_eq!(run(cut + 20 * MINUTE).rules(), vec![]);
 }
 
 /// The address of a laptop that has left goes to a machine without an agent.
@@ -1075,6 +1106,7 @@ fn files_of_an_older_version_are_no_silence() {
     let k = Key::Host("10.0.0.10".parse().unwrap());
     let hours = |b: &Book, f| b.store().hours(&k, f).unwrap();
     let before = hours(&r.book, Feature::Connections);
+    let mut pairs = 0;
     for f in std::fs::read_dir(d.path().join("series")).unwrap() {
         let p = f.unwrap().path();
         let b = std::fs::read(&p).unwrap();
@@ -1082,13 +1114,19 @@ fn files_of_an_older_version_are_no_silence() {
         v.as_object_mut().unwrap().remove("format").unwrap();
         for one in v["records"].as_array_mut().unwrap() {
             let host = one[0]["Host"].is_string() || one[0]["host"].is_string();
+            let pair = one[0]["Pair"].is_array() || one[0]["pair"].is_array();
             let r = one[1].as_object_mut().unwrap();
             r.remove("slots");
             r.remove("addr");
             if host {
                 let h = r["hours"].as_array().unwrap();
-                let old = h.chunks(9).flat_map(|c| c[..8].to_vec());
+                let old = h.chunks(11).flat_map(|c| c[..8].to_vec());
                 r["hours"] = old.collect();
+            }
+            if pair {
+                let h = r["hours"].as_array().unwrap();
+                r["hours"] = h.chunks(5).flat_map(|c| c[..3].to_vec()).collect();
+                pairs += 1;
             }
         }
         std::fs::write(&p, v.to_string()).unwrap();
@@ -1096,6 +1134,10 @@ fn files_of_an_older_version_are_no_silence() {
     (r.book, r.watcher) = open(d.path(), &set(), r.now);
     assert_eq!(r.book.status()["unreadable_files"], 0);
     assert_eq!(hours(&r.book, Feature::Connections), before);
+    assert!(pairs > 0);
+    // What was not counted then is unknown.
+    let up = hours(&r.book, Feature::Uploaded);
+    assert!(up.values.iter().all(Option::is_none));
     let none = hours(&r.book, Feature::Exchanges);
     assert!(none.values.iter().flatten().all(|n| *n == 0));
     // One is written again, for a late event, and is still what it was.

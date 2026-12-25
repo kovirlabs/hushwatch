@@ -1,0 +1,42 @@
+{
+  "what": "cost of looking for slow uploads, over 90 days of generated events",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example slow -- MACHINE cost",
+  "load_average_at_start": "32.75 24.11 18.63 20/2263 591489",
+  "results": [
+    {
+      "what": "a home: 30 devices",
+      "devices": 30,
+      "addresses_each": 10,
+      "connections": 108000,
+      "ms_first_look_of_a_day": 45.866535999999996,
+      "ms_look_each_minute": 0.001219,
+      "resident_kib_with_series": 19996,
+      "resident_kib_most": 20080,
+      "reports": 0,
+      "uploads": {
+        "judged": 30,
+        "learning": 0,
+        "more_now": 0
+      }
+    },
+    {
+      "what": "every place taken",
+      "devices": 500,
+      "addresses_each": 8,
+      "connections": 1440000,
+      "ms_first_look_of_a_day": 1712.292545,
+      "ms_look_each_minute": 0.001583,
+      "resident_kib_with_series": 242556,
+      "resident_kib_most": 245800,
+      "reports": 0,
+      "uploads": {
+        "judged": 500,
+        "learning": 0,
+        "more_now": 0
+      }
+    }
+  ]
+}

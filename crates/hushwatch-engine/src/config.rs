@@ -131,6 +131,9 @@ pub struct Config {
     /// the series.
     #[serde(default)]
     pub absence: tw_signal::Absence,
+    /// What is sent to the outside day after day. Also only with the series.
+    #[serde(default)]
+    pub slow: tw_signal::Slow,
 }
 
 fn replay() -> u64 {
@@ -157,6 +160,7 @@ impl Config {
         c.series.check().map_err(|e| format!("[series] {e}"))?;
         c.rhythms.check().map_err(|e| format!("[rhythms] {e}"))?;
         c.absence.check().map_err(|e| format!("[absence] {e}"))?;
+        c.slow.check().map_err(|e| format!("[slow] {e}"))?;
         for i in &c.inputs {
             if Format::from_name(&i.format).is_none() {
                 return Err(format!("unknown input format {:?}", i.format));

@@ -11,10 +11,12 @@
 //! for lookups and connections, if anybody's were seen in it. What is wrong with a
 //! source is one report about the source.
 //!
-//! **Evidence.** That somebody was there is only taken from what a lone packet
-//! cannot fake: connections in which both sides sent data, alerts of an agent, and
-//! lookups that a server answered. The last is the weakest: anybody can ask in
-//! the name of another.
+//! **Evidence.** That somebody was there is only taken from what needs
+//! more than a lone packet: connections in which both sides sent data, alerts of an
+//! agent, and lookups that a server answered. None of it is beyond forging. Anybody
+//! can ask a server in the name of another, and whoever can send both sides of a
+//! connection past the sensor can make a silent machine look active, or an address
+//! look used.
 
 use crate::fade::fade;
 use crate::habit::{
@@ -159,10 +161,15 @@ pub(crate) enum What {
     Fading,
     /// Lines come and are of no use.
     Input,
+    /// More is sent to the outside than before: see [`crate::slow`].
+    Upload,
+    /// The same over UDP, where a lone packet can fake the answer. By itself, so that
+    /// this does not stand in the way of what takes more to fake.
+    UploadLoosely,
 }
 
 impl What {
-    pub const ALL: [What; 7] = [
+    pub const ALL: [What; 9] = [
         What::Agent,
         What::Lookups,
         What::Sensor,
@@ -170,6 +177,8 @@ impl What {
         What::Job,
         What::Fading,
         What::Input,
+        What::Upload,
+        What::UploadLoosely,
     ];
 
     pub fn rule(self) -> &'static str {
@@ -181,6 +190,8 @@ impl What {
             What::Job => "job_missed",
             What::Fading => "fading",
             What::Input => "input_unusable",
+            What::Upload => "slow_upload",
+            What::UploadLoosely => "slow_upload_udp",
         }
     }
 }
@@ -847,19 +858,35 @@ fn gone(slots: &mut [At], runs: &[Run], from: Slot) {
     }
 }
 
-/// Whether another agent has come to the address of this one since.
+/// Whether another agent has come to the address of this one since. One that was
+/// there before is a neighbour, as behind a router or in a container.
 fn replaced(v: &View, k: &Key, start: Slot) -> bool {
     let Key::Agent(a) = k else { return false };
     let Some(addr) = v.address(a, day_of_slot(v.end)) else {
         return false;
     };
-    let since = v.s.days.range(day_of_slot(start)..);
-    since.into_iter().any(|(d, s)| {
+    let day = day_of_slot(start);
+    let had = |o: &Key, d: i64| v.s.days.get(&d)?.day.records.get(o)?.addr;
+    let before = |o: &Key| {
+        let mut days = v.s.days.range(..day).filter_map(|(d, _)| had(o, *d));
+        if days.any(|x| x.1 == addr) {
+            return true;
+        }
+        // Of a day only the last address is known. If it was seen earlier on that
+        // day, and never anywhere else, that was here.
+        let new = v.s.days.range(..day).all(|(d, _)| had(o, *d).is_none());
+        let r = v.s.days.get(&day).and_then(|s| s.day.records.get(o));
+        let early = (0..(start - first_of(day)) as usize)
+            .any(|i| r.is_some_and(|r| r.seen_in(mark::THERE, i)));
+        new && early && had(o, day).is_some_and(|x| x.1 == addr)
+    };
+    v.s.days.range(day..).any(|(d, s)| {
         s.day.records.iter().any(|(o, r)| {
             let at = |(ms, _): (u32, IpAddr)| d * DAY + i64::from(ms) * 1000;
             matches!(o, Key::Agent(_))
                 && o != k
                 && r.addr.is_some_and(|x| x.1 == addr && at(x) >= start * SLOT)
+                && !before(o)
         })
     })
 }

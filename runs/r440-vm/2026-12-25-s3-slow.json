@@ -1,0 +1,4131 @@
+{
+  "what": "slow uploads in generated traffic: what is found, and what is wrongly found",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example slow -- MACHINE 40",
+  "load_average_at_start": "22.36 20.60 17.20 22/2253 588933",
+  "devices_of_each_kind": 40,
+  "quiet_device_days": 13440,
+  "stories_wrongly_found": [
+    {
+      "look": "one address",
+      "days": 4,
+      "reports": {
+        "laptop": 1,
+        "phone": 6,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "days",
+      "days": 4,
+      "reports": {
+        "laptop": 15,
+        "phone": 18,
+        "television": 0,
+        "camera": 19,
+        "server": 13,
+        "plug": 0
+      }
+    },
+    {
+      "look": "one address",
+      "days": 5,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "days",
+      "days": 5,
+      "reports": {
+        "laptop": 6,
+        "phone": 8,
+        "television": 0,
+        "camera": 4,
+        "server": 3,
+        "plug": 0
+      }
+    },
+    {
+      "look": "one address",
+      "days": 6,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "days",
+      "days": 6,
+      "reports": {
+        "laptop": 2,
+        "phone": 5,
+        "television": 0,
+        "camera": 0,
+        "server": 1,
+        "plug": 0
+      }
+    },
+    {
+      "look": "one address",
+      "days": 7,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "days",
+      "days": 7,
+      "reports": {
+        "laptop": 1,
+        "phone": 1,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "one address",
+      "days": 8,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "days",
+      "days": 8,
+      "reports": {
+        "laptop": 1,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "one address",
+      "days": 9,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "days",
+      "days": 9,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "one address",
+      "days": 10,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "days",
+      "days": 10,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "hours",
+      "part_of_the_limit": 0.5,
+      "reports": {
+        "laptop": 4,
+        "phone": 1,
+        "television": 19,
+        "camera": 18,
+        "server": 17,
+        "plug": 18
+      }
+    },
+    {
+      "look": "hours",
+      "part_of_the_limit": 0.6,
+      "reports": {
+        "laptop": 2,
+        "phone": 0,
+        "television": 3,
+        "camera": 4,
+        "server": 2,
+        "plug": 1
+      }
+    },
+    {
+      "look": "hours",
+      "part_of_the_limit": 0.75,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "hours",
+      "part_of_the_limit": 1.0,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    },
+    {
+      "look": "hours",
+      "part_of_the_limit": 1.25,
+      "reports": {
+        "laptop": 0,
+        "phone": 0,
+        "television": 0,
+        "camera": 0,
+        "server": 0,
+        "plug": 0
+      }
+    }
+  ],
+  "quiet_devices_wrongly_found_by_any": 1,
+  "found": [
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 5.68,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 14.21,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 28.41,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 56.83,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 142.06,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 10.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 284.13,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 30.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 5.68,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 50.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 14.21,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 55.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 28.41,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 57.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 56.83,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 60.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 142.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 10.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 72.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 284.13,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 30.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 82.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 5.68,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 55.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 75.0,
+          "7 and 8 days": 92.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 14.21,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 90.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 92.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 28.41,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 97.5,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 56.83,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 142.06,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 10.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 284.13,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 100.0,
+        "days": 30.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 5.68,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 55.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 55.0,
+          "7 and 8 days": 55.0,
+          "6 and 8 days": 55.0
+        },
+        "fisher": 17.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 14.21,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 90.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 90.0,
+          "7 and 8 days": 90.0,
+          "6 and 8 days": 90.0
+        },
+        "fisher": 37.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 28.41,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 97.5,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 40.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 56.83,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 142.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 10.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 62.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 284.13,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 30.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 77.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 5.68,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 55.0,
+          "7 and 8 days": 82.5,
+          "6 and 8 days": 95.0
+        },
+        "fisher": 32.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 14.21,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 55.0,
+          "7 and 8 days": 82.5,
+          "6 and 8 days": 95.0
+        },
+        "fisher": 40.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 28.41,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 55.0,
+          "7 and 8 days": 82.5,
+          "6 and 8 days": 95.0
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 56.83,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 0.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 55.0,
+          "7 and 8 days": 82.5,
+          "6 and 8 days": 95.0
+        },
+        "fisher": 47.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 142.06,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 0.0,
+        "days": 10.0,
+        "any": {
+          "8 and 8 days": 55.0,
+          "7 and 8 days": 82.5,
+          "6 and 8 days": 95.0
+        },
+        "fisher": 60.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 284.13,
+      "percent_found": {
+        "one address": 95.0,
+        "hours": 0.0,
+        "days": 30.0,
+        "any": {
+          "8 and 8 days": 55.0,
+          "7 and 8 days": 82.5,
+          "6 and 8 days": 95.0
+        },
+        "fisher": 77.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 5.68,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 14.21,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 28.41,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 56.83,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 7.5,
+          "7 and 8 days": 7.5,
+          "6 and 8 days": 7.5
+        },
+        "fisher": 5.0
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 142.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 10.0,
+        "any": {
+          "8 and 8 days": 10.0,
+          "7 and 8 days": 10.0,
+          "6 and 8 days": 10.0
+        },
+        "fisher": 7.5
+      }
+    },
+    {
+      "device": "laptop",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 284.13,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 30.0,
+        "any": {
+          "8 and 8 days": 30.0,
+          "7 and 8 days": 30.0,
+          "6 and 8 days": 30.0
+        },
+        "fisher": 10.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 2.4,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 5.99,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 11.99,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 23.98,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 59.94,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 100.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 119.89,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 100.0,
+        "days": 75.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 2.4,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 55.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 5.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 57.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 11.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 57.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 23.98,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 67.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 59.94,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 87.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 119.89,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 75.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 2.4,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 5.99,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 30.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 11.99,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 90.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 23.98,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 97.5,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 59.94,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 100.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 119.89,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 100.0,
+        "days": 75.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 2.4,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 15.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 5.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 30.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 30.0,
+          "7 and 8 days": 30.0,
+          "6 and 8 days": 30.0
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 11.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 90.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 90.0,
+          "7 and 8 days": 90.0,
+          "6 and 8 days": 90.0
+        },
+        "fisher": 50.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 23.98,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 97.5,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 52.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 59.94,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 82.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 119.89,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 75.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 2.4,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 5.99,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 11.99,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 45.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 23.98,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 50.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 59.94,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 0.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 77.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 119.89,
+      "percent_found": {
+        "one address": 97.5,
+        "hours": 0.0,
+        "days": 75.0,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 95.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 2.4,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 5.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 5.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 5.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 11.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 5.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 23.98,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 5.0
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 59.94,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 7.5,
+        "any": {
+          "8 and 8 days": 7.5,
+          "7 and 8 days": 7.5,
+          "6 and 8 days": 7.5
+        },
+        "fisher": 7.5
+      }
+    },
+    {
+      "device": "phone",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 119.89,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 75.0,
+        "any": {
+          "8 and 8 days": 75.0,
+          "7 and 8 days": 75.0,
+          "6 and 8 days": 75.0
+        },
+        "fisher": 37.5
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 1.92,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 4.8,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 9.6,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 19.2,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 48.01,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 96.01,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 1.92,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 4.8,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 9.6,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 19.2,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 48.01,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 96.01,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 1.92,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 4.8,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 9.6,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 19.2,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 48.01,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 96.01,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 1.92,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 4.8,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 9.6,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 19.2,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 48.01,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 96.01,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 1.92,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 4.8,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 9.6,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 19.2,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 48.01,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 96.01,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 1.92,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 35.0
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 4.8,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 62.5
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 9.6,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 62.5
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 19.2,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 62.5
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 48.01,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 62.5
+      }
+    },
+    {
+      "device": "television",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 96.01,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 62.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 38.83,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 87.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 97.08,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 15.0,
+        "days": 42.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 194.16,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 97.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 388.31,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 970.78,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 1941.57,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 38.83,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 2.5,
+          "7 and 8 days": 2.5,
+          "6 and 8 days": 2.5
+        },
+        "fisher": 7.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 97.08,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 15.0,
+        "days": 42.5,
+        "any": {
+          "8 and 8 days": 45.0,
+          "7 and 8 days": 45.0,
+          "6 and 8 days": 45.0
+        },
+        "fisher": 85.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 194.16,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 97.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 388.31,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 970.78,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 1941.57,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 38.83,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 87.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 97.08,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 15.0,
+        "days": 42.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 194.16,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 97.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 388.31,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 970.78,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 1941.57,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 38.83,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 2.5,
+          "7 and 8 days": 2.5,
+          "6 and 8 days": 2.5
+        },
+        "fisher": 7.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 97.08,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 15.0,
+        "days": 42.5,
+        "any": {
+          "8 and 8 days": 45.0,
+          "7 and 8 days": 45.0,
+          "6 and 8 days": 45.0
+        },
+        "fisher": 85.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 194.16,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 97.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 388.31,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 970.78,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 1941.57,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 38.83,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 72.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 97.08,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 42.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 194.16,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 97.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 388.31,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 970.78,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 1941.57,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 38.83,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 2.5,
+          "7 and 8 days": 2.5,
+          "6 and 8 days": 2.5
+        },
+        "fisher": 2.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 97.08,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 42.5,
+        "any": {
+          "8 and 8 days": 42.5,
+          "7 and 8 days": 42.5,
+          "6 and 8 days": 42.5
+        },
+        "fisher": 30.0
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 194.16,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 97.5,
+        "any": {
+          "8 and 8 days": 97.5,
+          "7 and 8 days": 97.5,
+          "6 and 8 days": 97.5
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 388.31,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 970.78,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "camera",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 1941.57,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 42.5
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 72.6,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 181.5,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 362.99,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 5.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 725.99,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 37.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 1814.96,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 3629.93,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 72.6,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 32.5
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 181.5,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 40.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 362.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 5.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 67.5
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 725.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 37.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 1814.96,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 3629.93,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 72.6,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 181.5,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 362.99,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 5.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 725.99,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 37.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 1814.96,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 3629.93,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 72.6,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 32.5
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 181.5,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 40.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 362.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 5.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 67.5
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 725.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 37.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 97.5
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 1814.96,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 3629.93,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 72.6,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 77.5
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 181.5,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 80.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 362.99,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 5.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 95.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 725.99,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 37.5,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 1814.96,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 3629.93,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 72.6,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 181.5,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 2.5,
+        "any": {
+          "8 and 8 days": 2.5,
+          "7 and 8 days": 2.5,
+          "6 and 8 days": 2.5
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 362.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 5.0,
+        "any": {
+          "8 and 8 days": 5.0,
+          "7 and 8 days": 5.0,
+          "6 and 8 days": 5.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 725.99,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 37.5,
+        "any": {
+          "8 and 8 days": 37.5,
+          "7 and 8 days": 37.5,
+          "6 and 8 days": 37.5
+        },
+        "fisher": 10.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 1814.96,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 25.0
+      }
+    },
+    {
+      "device": "server",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 3629.93,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 25.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 0.02,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 0.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 0.12,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 90.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 90.0,
+          "7 and 8 days": 90.0,
+          "6 and 8 days": 90.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 0.25,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 0.62,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 1.24,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 0.02,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 0.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 0.12,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 90.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 90.0,
+          "7 and 8 days": 90.0,
+          "6 and 8 days": 90.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 0.25,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 0.62,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "even",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 1.24,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 0.02,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 0.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 0.12,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 90.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 90.0,
+          "7 and 8 days": 90.0,
+          "6 and 8 days": 90.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 0.25,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 0.62,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 1.24,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 0.02,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 0.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 0.12,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 90.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 90.0,
+          "7 and 8 days": 90.0,
+          "6 and 8 days": 90.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 0.25,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 0.62,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "hidden",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 1.24,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 100.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "one address",
+      "share": 0.02,
+      "mb_a_day": 0.02,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "one address",
+      "share": 0.05,
+      "mb_a_day": 0.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "one address",
+      "share": 0.1,
+      "mb_a_day": 0.12,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "one address",
+      "share": 0.2,
+      "mb_a_day": 0.25,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "one address",
+      "share": 0.5,
+      "mb_a_day": 0.62,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "one address",
+      "share": 1.0,
+      "mb_a_day": 1.24,
+      "percent_found": {
+        "one address": 100.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 100.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.02,
+      "mb_a_day": 0.02,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.05,
+      "mb_a_day": 0.06,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.1,
+      "mb_a_day": 0.12,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.2,
+      "mb_a_day": 0.25,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 0.5,
+      "mb_a_day": 0.62,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 0.0,
+        "any": {
+          "8 and 8 days": 0.0,
+          "7 and 8 days": 0.0,
+          "6 and 8 days": 0.0
+        },
+        "fisher": 0.0
+      }
+    },
+    {
+      "device": "plug",
+      "how": "once",
+      "to": "a new one each time",
+      "share": 1.0,
+      "mb_a_day": 1.24,
+      "percent_found": {
+        "one address": 0.0,
+        "hours": 0.0,
+        "days": 100.0,
+        "any": {
+          "8 and 8 days": 100.0,
+          "7 and 8 days": 100.0,
+          "6 and 8 days": 100.0
+        },
+        "fisher": 32.5
+      }
+    }
+  ]
+}

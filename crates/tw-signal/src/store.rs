@@ -458,8 +458,14 @@ impl Store {
 
     /// Whether somebody without a record on this day may have been turned away.
     pub(crate) fn may_be_missing(&self, k: &Key, d: i64, s: &Slot) -> bool {
+        self.turned_away(k, d, s, false)
+    }
+
+    /// The same for one that did something for which a lone packet is not enough. It has a better place
+    /// than any forged one that was not there on more days.
+    pub(crate) fn turned_away(&self, k: &Key, d: i64, s: &Slot, proved: bool) -> bool {
         let lost = s.day.lost.get(&k.kind());
-        lost.is_some_and(|l| l.best >= (self.before(k, d), false))
+        lost.is_some_and(|l| l.best >= (self.before(k, d), proved))
     }
 
     /// Counts by hour, from the first hour in which it was seen to the last one
@@ -467,7 +473,9 @@ impl Store {
     pub fn hours(&self, k: &Key, f: Feature) -> Option<Series> {
         let i = k.kind().features().iter().position(|x| *x == f)?;
         let width = 24;
-        self.read(k, HOUR, width, |r, out| {
+        let uploads = matches!(f, Feature::Uploaded | Feature::UploadedLoosely);
+        let counted = |s: &Slot| !uploads || s.day.has_uploads();
+        self.read(k, HOUR, width, counted, |r, out| {
             for (h, n) in r.hours(k.kind()) {
                 out[h as usize] = if f == Feature::Destinations {
                     different(n[i])
@@ -485,14 +493,20 @@ impl Store {
         if k.kind().is_pair() || !(self.set.minutes.contains(&f) || f == Feature::Packets) {
             return None;
         }
-        let all = self.read(k, MINUTE, 1440, |r, out| {
-            for (slot, n) in &r.minutes {
-                let slot = usize::from(*slot);
-                if slot / 1440 == i {
-                    out[slot % 1440] = u64::from(*n);
+        let all = self.read(
+            k,
+            MINUTE,
+            1440,
+            |_| true,
+            |r, out| {
+                for (slot, n) in &r.minutes {
+                    let slot = usize::from(*slot);
+                    if slot / 1440 == i {
+                        out[slot % 1440] = u64::from(*n);
+                    }
                 }
-            }
-        })?;
+            },
+        )?;
         let first = day_of(self.end()) - i64::from(self.set.minute_days);
         Some(all.between(first * DAY, i64::MAX - all.step))
     }
@@ -503,6 +517,7 @@ impl Store {
         k: &Key,
         step: i64,
         width: usize,
+        counted: impl Fn(&Slot) -> bool,
         put: impl Fn(&Record, &mut [u64]),
     ) -> Option<Series> {
         let first = |(d, s): (&i64, &Slot)| {
@@ -517,6 +532,7 @@ impl Store {
             let s = self.days.get(&d);
             let r = s.and_then(|s| s.day.records.get(k));
             let sure = match (s, r) {
+                (Some(s), _) if !counted(s) => false,
                 (_, Some(r)) => !r.partly,
                 (Some(s), None) => !self.may_be_missing(k, d, s),
                 (None, None) => false,
