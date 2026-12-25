@@ -42,10 +42,6 @@ use serde::Deserialize;
 pub struct Settings {
     /// Sources whose rules are all left out, whatever they say.
     pub leave_out: Vec<Origin>,
-    /// Ports of services that answer over UDP. One packet from there to a client that
-    /// gets nothing back may be an answer that came late, and is only counted. A
-    /// device can hide behind these, so there should be few.
-    pub late_answers: Vec<u16>,
     /// Bytes of one file.
     pub file_bytes: usize,
     /// Files in the folder of the shipped profiles.
@@ -62,7 +58,6 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             leave_out: vec![],
-            late_answers: vec![53, 67, 123, 547],
             file_bytes: 256 << 10,
             files: 2_000,
             rules_in_file: 200,

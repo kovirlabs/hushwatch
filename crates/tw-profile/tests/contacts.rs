@@ -5,7 +5,7 @@ use common::*;
 use serde_json::json;
 use tw_ingest::{Format, read_line};
 use tw_profile::Strength::{Full, Weaker};
-use tw_profile::{Contact, Counts, Place, Plan, Settings, Side, Site};
+use tw_profile::{Contact, Counts, Place, Plan, Side, Site};
 
 /// Forbids everything, so that whatever is looked at gives a notice.
 fn strict() -> Plan {
@@ -238,7 +238,6 @@ fn everything_is_counted_once() {
         looked_at: 10,
         address_not_its_own: 2,
         direction_unknown: 1,
-        maybe_a_late_answer: Default::default(),
         no_single_machine: 1,
         not_answered: 1,
         fits: 2,
@@ -346,169 +345,87 @@ fn one_way(ports: (u16, u16), to: &str, packets: Option<u64>) -> tw_event::Event
     read_line(Format::ZeekConn, &v.to_string()).unwrap()
 }
 
-/// Forbids all UDP that the device begins, and says nothing of what it is asked.
-fn no_udp() -> tw_profile::Profiles {
-    let when = "side = \"began\", with = \"anywhere\", proto = \"udp\"";
-    load(
-        vec![file("cam", &[rule("cam-no-udp", "never", when, &[])])],
-        None,
-    )
-    .unwrap()
-}
-
-/// Strength, and what was counted as late by port.
-fn late(
-    p: &Plan,
-    e: &tw_event::Event,
-    side: Side,
-) -> (Option<tw_profile::Strength>, Vec<(u16, u64)>) {
-    let mut n = Counts::default();
-    let c = Contact::read(e, &site(), &mut n).unwrap();
-    let out = p.look(&c, side, true, &mut n).first().map(|n| n.strength);
-    (out, n.maybe_a_late_answer.into_iter().collect())
-}
-
-/// A device chooses the port it sends from. Only what looks just like a late answer
-/// is left out, and that is counted.
+/// A device chooses the port it sends from. No port and no number of packets takes it
+/// out of the rules.
 #[test]
-fn the_port_it_sends_from_hides_little() {
-    let p = no_udp().plan(&device("", &["cam"]));
-    let get = |ports, n| late(&p, &one_way(ports, OUTSIDE, n), Side::Began);
-    let judged = (Some(Weaker), vec![]);
-    for (ports, port) in [
-        ((53, 40_000), 53),
-        ((123, 1024), 123),
-        ((67, 68), 67),
-        ((547, 546), 547),
+fn the_port_it_sends_from_hides_nothing() {
+    let when = "side = \"began\", with = \"anywhere\", proto = \"udp\"";
+    let f = file("cam", &[rule("cam-no-udp", "never", when, &[])]);
+    let p = load(vec![f], None).unwrap().plan(&device("", &["cam"]));
+    for ports in [
+        (53, 40_000),
+        (67, 68),
+        (123, 1024),
+        (1, 40_000),
+        (1023, 65_535),
+        (123, 123),
     ] {
-        assert_eq!(get(ports, Some(1)), (None, vec![(port, 1)]), "{ports:?}");
-        // A stream, and a count that is not there.
-        for n in [Some(0), Some(2), Some(50), None] {
-            assert_eq!(get(ports, n), judged, "{ports:?} {n:?}");
+        // A stream, a lone packet, and a count that is not there.
+        for n in [Some(50), Some(1), None] {
+            // One packet each to many machines, too.
+            for to in [INSIDE, OUTSIDE, "192.0.2.21", "192.0.2.22", "203.0.113.5"] {
+                let got = says(&p, &one_way(ports, to, n), Side::Began);
+                assert_eq!(got, [("cam-no-udp".into(), Weaker)], "{ports:?} {n:?} {to}");
+            }
         }
     }
-    // Other ports, also low ones, and a question from one server to another.
-    for ports in [
-        (22, 40_000),
-        (54, 40_000),
-        (1023, 40_000),
-        (161, 40_000),
-        (40_000, 40_000),
-        (123, 123),
-        (53, 68),
-        (53, 1023),
-    ] {
-        assert_eq!(get(ports, Some(1)), judged, "{ports:?}");
-    }
-    // It was answered, so it was a question.
-    let answered = |sp: u16| {
-        let v = json!({"ts": 1.0, "id.orig_h": DEVICE, "id.orig_p": sp, "id.resp_h": INSIDE,
-            "id.resp_p": 40_000, "proto": "udp", "history": "Dd", "orig_pkts": 1});
-        late(
-            &p,
-            &read_line(Format::ZeekConn, &v.to_string()).unwrap(),
-            Side::Began,
-        )
-    };
-    assert_eq!(answered(53), judged);
     let suricata = |n: serde_json::Value, back: u64| {
         let v = json!({"timestamp": "2026-12-25T10:00:00.000000+0000", "event_type": "flow",
             "src_ip": DEVICE, "src_port": 53, "dest_ip": INSIDE, "dest_port": 40_000, "proto": "UDP",
             "flow": {"bytes_toserver": 90, "bytes_toclient": back, "pkts_toserver": n}});
-        late(
+        says(
             &p,
             &read_line(Format::SuricataEve, &v.to_string()).unwrap(),
             Side::Began,
         )
     };
-    assert_eq!(suricata(json!(1), 0), (None, vec![(53, 1)]));
-    for (n, back) in [(json!(1), 90), (json!(2), 0), (json!(null), 0)] {
-        assert_eq!(suricata(n, back), judged);
+    for (n, back) in [
+        (json!(1), 0),
+        (json!(1), 90),
+        (json!(2), 0),
+        (json!(null), 0),
+    ] {
+        assert_eq!(suricata(n, back), [("cam-no-udp".into(), Weaker)]);
     }
 }
 
+/// An answer that came late goes to the port of a client. A rule that names the ports of
+/// the service that is asked is not about it.
 #[test]
-fn the_ports_of_late_answers_are_a_setting() {
-    let when = "side = \"began\", with = \"anywhere\", proto = \"udp\"";
-    let files = all(
-        vec![file("cam", &[rule("cam-no-udp", "never", when, &[])])],
-        "",
-    );
-    let get = |ports: &[u16], from| {
-        let set = Settings {
-            late_answers: ports.to_vec(),
-            ..Settings::default()
-        };
-        let p = tw_profile::Profiles::load(&files, None, &set).unwrap();
-        late(
-            &p.plan(&device("", &["cam"])),
-            &one_way((from, 40_000), INSIDE, Some(1)),
-            Side::Began,
-        )
-        .0
-    };
-    assert_eq!(
-        (get(&[], 53), get(&[161], 53), get(&[161], 161)),
-        (Some(Weaker), Some(Weaker), None)
-    );
+fn a_late_answer_and_a_rule_with_ports() {
+    let when = "side = \"began\", with = \"anywhere\", proto = \"udp\", ports = [53, 67, 123]";
+    let f = file("cam", &[rule("cam-no-services", "never", when, &[])]);
+    let p = load(vec![f], None).unwrap().plan(&device("", &["cam"]));
+    for ports in [(53, 40_000), (123, 40_000), (67, 68)] {
+        assert!(says(&p, &one_way(ports, INSIDE, Some(1)), Side::Began).is_empty());
+    }
+    let asks = says(&p, &one_way((40_000, 53), INSIDE, Some(1)), Side::Began);
+    assert_eq!(asks, [("cam-no-services".into(), Weaker)]);
 }
 
-/// Where the rules say that nobody asks the device, it has nothing to answer.
+/// A lone packet from the port of a service is what the device sent, with its amount.
 #[test]
-fn a_device_without_the_service_has_no_late_answers() {
-    let began = "side = \"began\", with = \"anywhere\", proto = \"udp\"";
-    let asked = "side = \"asked\", with = \"outside\", proto = \"udp\", ports = [53]";
+fn a_lone_packet_is_judged_as_sent() {
+    let link =
+        "source = { from = \"maker\", link = \"https://a.example/x\", date = \"2026-12-25\" }";
+    let udp = |side: &str| format!("side = {side:?}, with = \"anywhere\", proto = \"udp\"");
+    let asked = format!("{}, ports = [53]", udp("asked"));
     let f = file(
         "cam",
         &[
-            rule("cam-no-udp", "never", began, &[]),
-            rule("cam-no-dns", "never", asked, &[]),
+            rule("cam-no-udp", "never", &udp("began"), &[]),
+            rule(
+                "cam-little",
+                "should",
+                &asked,
+                &[link, "sent_at_most = 100"],
+            ),
         ],
     );
     let p = load(vec![f], None).unwrap().plan(&device("", &["cam"]));
-    let get = |to, from| late(&p, &one_way((from, 40_000), to, Some(1)), Side::Began).0;
-    assert_eq!(get(OUTSIDE, 53), Some(Weaker));
-    assert_eq!((get(INSIDE, 53), get(OUTSIDE, 123)), (None, None));
-}
-
-/// One packet each to many machines, all of which look like late answers. The rules for
-/// one connection leave them out; what the detector for host sweeps makes of them is
-/// written in the README, and checked here.
-#[test]
-fn many_late_answers_are_left_to_the_host_sweep() {
-    use tw_rules::{Config, Rules};
-    let sweeps = |net: &str, hosts: u64, apart: u64, external: bool| {
-        let mut r = Rules::new(Config {
-            internal: site().internal,
-            host_sweep_external: external,
-            ..Config::default()
-        });
-        let mut found = vec![];
-        for n in 0..hosts + 1 {
-            // The last one, much later, is only there to let the time pass.
-            let t = if n == hosts {
-                1_000_000 + hosts * apart
-            } else {
-                1_000 + n * apart
-            };
-            let v = json!({"ts": t as f64, "uid": format!("C{n}"), "id.orig_h": DEVICE,
-                "id.orig_p": 53, "id.resp_h": format!("{net}.{}", n + 20), "id.resp_p": 40_000,
-                "proto": "udp", "history": "D", "orig_pkts": 1});
-            let e = read_line(Format::ZeekConn, &v.to_string()).unwrap();
-            found.extend(
-                r.see(&e, (t * 1_000_000) as i64)
-                    .into_iter()
-                    .map(|d| d.rule),
-            );
-        }
-        found.contains(&"host_sweep")
-    };
-    let got = [
-        sweeps("192.0.2", 200, 0, false),
-        sweeps("192.0.2", 30, 0, false),
-        sweeps("192.0.2", 200, 10, false),
-        sweeps("198.51.100", 200, 0, false),
-        sweeps("198.51.100", 200, 0, true),
-    ];
-    assert_eq!(got, [true, false, false, false, true]);
+    let v = json!({"ts": 1.0, "id.orig_h": DEVICE, "id.orig_p": 53, "id.resp_h": INSIDE,
+        "id.resp_p": 40_000, "proto": "udp", "history": "D", "orig_pkts": 1,
+        "orig_ip_bytes": 1_400, "resp_ip_bytes": 0});
+    let e = read_line(Format::ZeekConn, &v.to_string()).unwrap();
+    assert_eq!(says(&p, &e, Side::Began), [("cam-no-udp".into(), Weaker)]);
 }

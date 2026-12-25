@@ -72,7 +72,6 @@ pub struct Profiles {
     /// What in the owner's file no longer has the effect that he wanted, in words. Has to
     /// be shown to him.
     pub warnings: Vec<String>,
-    late_answers: Arc<[u16]>,
     status: Status,
 }
 
@@ -393,7 +392,6 @@ impl Profiles {
             owner,
             off,
             warnings,
-            late_answers: set.late_answers.as_slice().into(),
             status: s,
         })
     }
@@ -465,8 +463,7 @@ impl Profiles {
             .iter()
             .filter(|(_, f)| is(f))
             .map(|(r, _)| r.clone());
-        let late = self.late_answers.clone();
-        Plan::new(shipped.collect(), own.collect(), unknown, late)
+        Plan::new(shipped.collect(), own.collect(), unknown)
     }
 
     pub(crate) fn samples(&self) -> impl Iterator<Item = (&Shipped, &Rule, &[Sample])> {

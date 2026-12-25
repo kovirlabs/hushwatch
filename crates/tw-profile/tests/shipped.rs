@@ -164,17 +164,7 @@ fn the_status_is_numbers() {
         serde_json::json!(p.status()),
         serde_json::json!(tw_profile::Counts::default()),
     ] {
-        let by_port = |v: &serde_json::Value| {
-            v.as_object()
-                .is_some_and(|o| o.values().all(|v| v.is_u64()))
-        };
-        assert!(
-            v.as_object()
-                .unwrap()
-                .values()
-                .all(|v| v.is_u64() || by_port(v)),
-            "{v}"
-        );
+        assert!(v.as_object().unwrap().values().all(|v| v.is_u64()), "{v}");
     }
 }
 

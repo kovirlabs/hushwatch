@@ -113,7 +113,6 @@ impl Week {
             v["id.resp_h"] = json!(from.to_string());
             (v["id.orig_p"], v["id.resp_p"]) = (json!(port), json!(sp));
             v["history"] = json!(if proto == "tcp" { "DadA" } else { "D" });
-            v["orig_pkts"] = json!(1);
         }
         self.lines.push((t, v.to_string()));
     }
@@ -499,10 +498,9 @@ fn a_week_without_a_notice() {
             assert!(s.notices.is_empty(), "{name}: {:?}", s.notices);
             assert!(s.counts.looked_at > 1_000 && s.sweeps > 0);
             // What is told apart does occur.
-            let c = &s.counts;
+            let c = s.counts;
             assert!(c.direction_unknown > 0 && c.fits > 0);
             if name == "home" {
-                assert!(c.maybe_a_late_answer.get(&53).is_some_and(|n| *n > 0));
                 assert!(
                     c.not_answered > 0 && c.no_single_machine > 0 && c.allowed_by_other_kind > 0
                 );

@@ -59,9 +59,6 @@ pub struct Contact {
     pub names: Vec<String>,
     /// Whether the sensor saw who began.
     pub direction: bool,
-    /// The port it was sent from, if it has the form of an answer that came late: one
-    /// UDP packet, nothing back, and a port of a client at the other end.
-    pub(crate) late_from: Option<u16>,
     pub proof: Proof,
     /// Bytes of whole packets sent by each side.
     pub bytes: [Option<u64>; 2],
@@ -116,7 +113,6 @@ impl Contact {
         let n = |v: &Value| v.as_u64();
         let mut names = vec![];
         let (direction, exchanged, answered, bytes);
-        let mut packets = None;
         match (e.source, e.kind.as_str()) {
             (Source::Zeek, "conn") => {
                 // Capital letters are the side that asked: S its opening packet, A an
@@ -127,7 +123,6 @@ impl Contact {
                 exchanged = ['h', 'A', 'd'].iter().all(|c| h.contains(*c));
                 answered = h.contains(if tcp { 'h' } else { 'd' });
                 bytes = [n(&r["orig_ip_bytes"]), n(&r["resp_ip_bytes"])];
-                packets = n(&r["orig_pkts"]);
             }
             (Source::Suricata, "flow") => {
                 let flags = |k: &str| {
@@ -144,7 +139,6 @@ impl Contact {
                     n(&r["flow"]["bytes_toserver"]),
                     n(&r["flow"]["bytes_toclient"]),
                 ];
-                packets = n(&r["flow"]["pkts_toserver"]);
                 answered = if tcp {
                     b & 0x12 == 0x12
                 } else {
@@ -168,14 +162,6 @@ impl Contact {
             }
             _ => return None,
         }
-        // An answer that comes late looks like a question, but is one packet and gets no
-        // answer. How many there were has to be told.
-        let client = match (f.src_port, f.dst_port) {
-            // DHCP.
-            (Some(67), Some(68)) | (Some(547), Some(546)) => true,
-            (_, to) => to.is_some_and(|p| p >= 1024),
-        };
-        let late = !tcp && !answered && packets == Some(1) && client;
         let ends = [f.src_ip.to_canonical(), f.dst_ip.to_canonical()];
         Some(Contact {
             ends,
@@ -183,7 +169,6 @@ impl Contact {
             port: f.dst_port,
             names,
             direction,
-            late_from: f.src_port.filter(|_| late),
             proof: match (tcp && exchanged, answered) {
                 (true, _) => Proof::Exchanged,
                 (false, true) => Proof::Answered,
@@ -202,18 +187,6 @@ impl Contact {
     /// Where the other side is.
     pub fn place(&self, device: Side) -> Place {
         self.places[1 - device as usize]
-    }
-
-    /// The same packet as the answer to a question that was sent to `port`.
-    pub(crate) fn as_answer(&self, port: u16) -> Contact {
-        let [a, b] = self.ends;
-        let [p, q] = self.places;
-        Contact {
-            ends: [b, a],
-            port: Some(port),
-            places: [q, p],
-            ..self.clone()
-        }
     }
 
     /// What the device on this side sent.
