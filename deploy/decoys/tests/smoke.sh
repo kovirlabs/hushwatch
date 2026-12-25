@@ -24,7 +24,7 @@ else:
 
 DIR=$(mktemp -d "${TMPDIR:-/tmp}/$P.XXXX")
 mkdir -m 777 "$DIR/events"
-EV="$DIR/events/events.jsonl"
+EV="$DIR/events"
 sed -e "s/192\.0\.2\./$NET./" -e "s/^ALLOW_SRC=.*/ALLOW_SRC=$NET.50/" env.example > "$DIR/env"
 { echo "EVENTS_DIR=$DIR/events"; echo "DECOY_TAG=$P"; echo "SILENT_AFTER=25"; } >> "$DIR/env"
 
@@ -33,7 +33,7 @@ finish() {
   docker ps -aq --filter "label=$P" | xargs -r docker rm -f >/dev/null 2>&1 || true
   compose down -v >/dev/null 2>&1 || true
   docker image rm "hushwatch-decoys/sentry:$P" "hushwatch-decoys/watcher:$P" >/dev/null 2>&1 || true
-  if [ -n "${SMOKE_KEEP:-}" ]; then cp "$EV" "$SMOKE_KEEP" || true; fi
+  if [ -n "${SMOKE_KEEP:-}" ]; then cat "$EV"/*.jsonl > "$SMOKE_KEEP" || true; fi
   rm -rf "$DIR"
 }
 trap finish EXIT
@@ -56,12 +56,9 @@ visit() { # last number of the address, what
 # has SRC KIND [python expression about e]
 has() {
   python3 -I - "$EV" "$1" "$2" "${3:-True}" <<'PY'
-import json, sys
-path, src, kind, more = sys.argv[1:]
-try:
-    events = [json.loads(x) for x in open(path)]
-except FileNotFoundError:
-    events = []
+import glob, json, sys
+folder, src, kind, more = sys.argv[1:]
+events = [json.loads(x) for path in glob.glob(folder + "/*.jsonl") for x in open(path)]
 sys.exit(not any(e["kind"] == kind and (src in ("", e["src"])) and eval(more) for e in events))
 PY
 }
@@ -162,12 +159,16 @@ check "and so is its return" 'has "" tree_recovered "e[\"tree\"] == \"dev\" and 
 compose stop >/dev/null 2>&1; compose start >/dev/null 2>&1
 check "seen again after all was stopped and started" 'visit 14 touch >/dev/null 2>&1; has "$NET.14" touch' 60
 compose restart watcher >/dev/null 2>&1; sleep 4
-check "no event twice" '[ -z "$(grep -o "\"id\": \"[^\"]*\"" "$EV" | sort | uniq -d)" ]'
+check "no event twice" '[ -z "$(grep -oh "\"id\": \"[^\"]*\"" "$EV"/*.jsonl | sort | uniq -d)" ]'
 
 # A decoy that was taken over puts something else in the place of its log.
 compose exec -T dev-tree sh -c 'rm -f /raw/canary.log /raw/canary.log.1; mkfifo /raw/canary.log'
 check "a pipe instead of a log is reported" 'has "" unreadable "e[\"tree\"] == \"dev\""' 45
 check "and does not hold up the others" 'visit 25 planted-form | grep -q 200 && has "$NET.25" lead_used' 15
+# Or fills its log with short lines as fast as it can.
+compose exec -T dev-tree sh -c 'rm -f /raw/canary.log; yes "" | head -c 3000000 > /raw/canary.log'
+check "nor do three million empty lines" 'visit 26 planted-form | grep -q 200 && has "$NET.26" lead_used' 15
+check "each decoy has files of its own" '[ -s "$EV/nas.jsonl" ] && [ -s "$EV/nas.packets.jsonl" ] && ! grep -q "\"tree\": \"dev\"" "$EV"/nas.*'
 check "the watcher goes round" 'docker inspect -f "{{.State.Health.Status}}" "$P-watcher-1" | grep -qx healthy' 45
 
 if [ "$fails" = 0 ]; then echo "all $n checks passed"; else echo "$fails of $n checks failed"; exit 1; fi

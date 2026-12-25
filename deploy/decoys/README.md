@@ -11,8 +11,8 @@ them, so any contact is worth a look.
 
 Each is [OpenCanary](https://github.com/thinkst/opencanary) behind a small
 sentry, which installs the decoy's firewall and sees first packets. The watcher
-writes what happened to `events/events.jsonl`. It blocks nobody, and hushwatch does
-not read this file.
+writes what happened to files in `events/`. It blocks nobody, and hushwatch does
+not read these files.
 
 Use it only on a network that is yours or that you are allowed to watch.
 
@@ -39,22 +39,29 @@ does not support macvlan in Docker Desktop or rootless mode.
 2. `mkdir -p events`, which must be writable for `PUID`.
 3. `docker compose up -d --build`
 4. From **another** computer, open `http://<NAS_IP>:5000` and look into
-   `events/events.jsonl`. With macvlan, the machine that runs the decoys cannot
+   `events/nas.jsonl`. With macvlan, the machine that runs the decoys cannot
    reach them itself.
 
 `docker compose -f compose.yaml -f compose.webhook.yaml up -d` also sends alerts as
 JSON with a readable `text` to `WEBHOOK_URL`. It gives the watcher a network, not
-the decoys. Alerts are limited for each decoy, and those with a `confirmed` part
-apart from the others: forged packets cannot use up their room, and they wait for
-their turn, or for a receiver that is away, while others are dropped. How many were
-not sent is told in the next one (`not_sent`). What waits is lost if the watcher is
-restarted; `events.jsonl` has all of it.
+the decoys. Alerts are limited for each decoy, and one kind cannot use up the room of
+another: what the watcher found out itself (`unreadable`, `suppressed`, `flood`) and
+what has a `confirmed` part, the worst first, wait for their turn, or for a receiver
+that is away. Alerts about forged packets are dropped when there are too many. The
+same is told again after five minutes if it goes on. How many were not sent is told in
+the next one (`not_sent`). What waits is lost if the watcher is restarted; the files
+have all of it.
 
 Keep `.env` to yourself. Never put a real password or real data into a decoy.
 
 ## Events
 
-One JSON object per line. `charge` says how much it weighs, `confirmed` how much of
+One JSON object per line, in two files for each decoy: `nas.packets.jsonl` has `touch`,
+`sweep` and `flood`, which anybody can cause with forged packets, and `nas.jsonl` has
+everything else. `tail -F events/*.jsonl` shows all. A file that reaches 10 MB is
+renamed to `.1`, and five old ones are kept: up to 360 MB for three decoys.
+
+`charge` says how much it weighs, `confirmed` how much of
 that rests on an exchange in which the source received our answers. The rest could
 have been sent in somebody else's name.
 
@@ -86,6 +93,8 @@ visitor: treat them as such wherever you show them.
   machine swaps, tmpfs can reach the swap space.
 - Memory, processes, logs and tables have limits. Forged sources and noisy visitors
   are counted and cannot push others out.
+- Time, limits, alerts and files are shared out among the decoys. One that was taken
+  over cannot delay the others, use up their alerts or push out their events.
 - A decoy that was taken over can write what it likes into its own log. The watcher
   opens regular files only, checks every field, and reads on from the other decoys.
   If it stops making progress for a minute, it ends and Docker starts it again.
@@ -109,8 +118,14 @@ visitor: treat them as such wherever you show them.
   spoofing) can complete an exchange in its name.
 - A flood can fill the machine's table of connections or a decoy's log. The sentry
   has its own log and goes on; the decoy may miss logins meanwhile.
-- A decoy that was taken over can make up visits from any address, confirmed ones too.
-  Its firewall still holds, as the sentry has it.
+- A decoy that was taken over can make up visits from any address, confirmed ones too,
+  or write nothing at all. Its firewall still holds, as the sentry has it.
+- It can push its own older events out of its own files, in about six days at full
+  speed. Forged packets can push older packets of the same decoy out of its
+  `packets` file, in two to three days.
+- A visitor who logs in from hundreds of addresses can use up what is written and
+  sent about logins to that decoy. The others are counted then, and a use of a
+  planted name is still told.
 - After a login with an unusually long name (`cut: true`), only the kind and the
   source are recorded: it is not compared with `HONEY_USERS`.
 - After a crash of its sentry a decoy is away for about half a minute. Docker starts

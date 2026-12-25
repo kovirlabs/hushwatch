@@ -1,7 +1,7 @@
 # Decoy devices. Each is two containers with one address:
 #   *-sentry  installs the firewall, sees first packets, checks that the decoy answers
 #   *-tree    OpenCanary, without privileges, pretending to be the device
-# The watcher turns their logs into events/events.jsonl and has no network.
+# The watcher turns their logs into files in events/ and has no network.
 
 name: hushwatch-decoys
 

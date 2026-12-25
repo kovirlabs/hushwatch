@@ -1,11 +1,13 @@
-"""Turns the logs of the decoys into one stream of events.
+"""Turns the logs of the decoys into events, in files for each decoy.
 
 Passwords are not copied out of the logs. Text that a visitor chose loses its
 control characters and is cut short. What cannot be read, or is left out because
 there is too much of it, is counted in events of its own.
 
 A decoy may have been taken over. So its log is read as if an attacker had written
-it, down to what kind of file it is, and whatever it does ends with that decoy.
+it, down to what kind of file it is, and whatever it does ends with that decoy:
+time, limits, alerts and files are shared out, so that no decoy can use up what
+another one needs.
 """
 import hashlib
 import ipaddress
@@ -20,11 +22,14 @@ import urllib.request
 from collections import deque
 from datetime import datetime, timezone
 
-GUARD, RAW, OUT = "/guard", "/raw", "/events/events.jsonl"
+GUARD, RAW, OUT = "/guard", "/raw", "/events"
 STATE = "/events/.offsets.json"
 MAX_BYTES, KEEP = 10_000_000, 5
 MAX_LINE = 65_536
-MAX_STEP = 4_000_000  # so much of one log at a time, then it is the others' turn
+# So much of one log at a time, then it is the others' turn. Lines, too: an empty
+# one costs as much time as a long one.
+MAX_STEP, MAX_LINES = 1_000_000, 2000
+REPEAT = 300.0  # the same is not told again within this time, only counted
 
 # Charge, and how much of it is confirmed. A touch and a sweep are only packets
 # that need no answer, so their source can be forged. OpenCanary reports what
@@ -36,6 +41,8 @@ CHARGE = {
     "login_attempt": (6.0, 6.0),
     "lead_used": (16.0, 16.0),
 }
+
+PACKETS = ("touch", "sweep", "flood")
 
 # Codes of opencanary/logger.py that always are an attempt to log in: FTP, HTTP,
 # SSH, Telnet, HTTP proxy, MySQL, MSSQL (2), VNC, MongoDB. RDP and Redis have one
@@ -213,7 +220,7 @@ class Tail:
 
     def lines(self):
         """Yields (line, False), or (its end, True) if it is too long. Stops after
-        MAX_STEP bytes; the next call goes on from there."""
+        MAX_STEP bytes or MAX_LINES turns; the next call goes on from there."""
         try:
             yield from self._lines()
             self.bad = self.bad and self.f is None
@@ -227,7 +234,9 @@ class Tail:
             return
         ended = False
         left = MAX_STEP
-        while left > 0:
+        for _ in range(MAX_LINES):  # also those that bring no line
+            if left <= 0:
+                return
             part = self.f.readline(MAX_LINE)
             left -= len(part)
             if self.end is not None:
@@ -300,14 +309,14 @@ class Budget:
 
 
 class Limits:
-    """A budget for each decoy, kind and source, so that one visitor who makes a lot
-    of noise can neither push older events out of the files nor hide what others
-    do, or what it does otherwise. And one for each decoy and kind, for a visitor
-    with many addresses, or a decoy that was taken over and makes them up."""
+    """Of one decoy. A budget for each kind and source, so that one visitor who makes
+    a lot of noise can neither push older events out of the files nor hide what
+    others do, or what it does otherwise. And one for each kind, for a visitor with
+    many addresses, or a decoy that was taken over and makes them up."""
 
-    TOLD = 20  # sources by name in one summary of a decoy; the others together
+    TOLD = 20  # sources by name in one summary; the others together
 
-    def __init__(self, burst=30, every=10.0, limit=2048, total=2000, total_every=1.0):
+    def __init__(self, burst=30, every=60.0, limit=2048, total=2000, total_every=10.0):
         self.burst, self.every, self.limit = burst, every, limit
         self.total, self.total_every = total, total_every
         self.budgets = {}
@@ -321,27 +330,25 @@ class Limits:
             if len(self.budgets) >= self.limit:
                 self.budgets.pop(next(iter(self.budgets)))
         self.budgets[key] = b
-        total = self.totals.get(key[:2])
+        total = self.totals.get(key[0])
         if total is None:
-            total = self.totals[key[:2]] = Budget(self.total, self.total_every)
+            total = self.totals[key[0]] = Budget(self.total, self.total_every)
         if b.take(now) and total.take(now):
             return True
         if key not in self.dropped and len(self.dropped) >= self.limit:
-            key = (*key[:2], None)
+            key = (key[0], None)
         self.dropped[key] = self.dropped.get(key, 0) + 1
         return False
 
     def summary(self):
-        """[((decoy, kind, source), how many)] since the last time."""
+        """[((kind, source), how many)] since the last time."""
         dropped, self.dropped = self.dropped, {}
-        told, out, rest = {}, [], {}
-        for key, n in sorted(dropped.items(), key=lambda x: -x[1]):
-            told[key[0]] = told.get(key[0], 0) + 1
-            if key[2] is not None and told[key[0]] <= self.TOLD:
-                out.append((key, n))
+        out, rest = [], {}
+        for (kind, src), n in sorted(dropped.items(), key=lambda x: -x[1]):
+            if src is not None and len(out) < self.TOLD:
+                out.append(((kind, src), n))
             else:
-                key = (*key[:2], None)
-                rest[key] = rest.get(key, 0) + n
+                rest[kind, None] = rest.get((kind, None), 0) + n
         return out + list(rest.items())
 
 
@@ -363,23 +370,34 @@ class TreeAlerts:
 
     def __init__(self):
         self.health = None  # the latest of tree_silent and tree_recovered
-        self.waiting = {}  # confirmed: source -> kind -> event
+        self.own = {}  # kind -> event
+        self.own_sent = {}  # kind -> when
+        self.waiting = {k: {} for k in CONFIRMED}  # source -> event
         self.others = deque()
         self.last = {}, {}  # when each alert was accepted: others, confirmed
-        self.budgets = Budget(10, 30.0), Budget(10, 30.0)
+        self.budget = Budget(10, 30.0)  # others
+        self.budgets = {k: Budget(10, 30.0) for k in CONFIRMED}
+
+
+CONFIRMED = sorted((k for k, c in CHARGE.items() if c[1]), key=lambda k: -CHARGE[k][1])
+OWN = ("unreadable", "suppressed", "flood")
 
 
 class Alerts:
     """To the webhook, if there is one. Never waits, never fails.
 
     Forged packets must not make a phone ring a thousand times, and must not keep
-    an alert back that somebody has to see. So what a source did with our answers
-    has a budget of its own, and waits for its turn while others are dropped. Each
-    decoy has its own budgets, since one that was taken over can make up anything,
-    and its sources take turns. What is not sent is counted, and that is told."""
+    an alert back that somebody has to see. So there are places that one cannot
+    take from another:
+    - Each decoy has its own, since one that was taken over can make up anything.
+    - What the watcher found out itself (OWN) has one place for each kind. More of
+      it is added up there, and told after REPEAT.
+    - What a source did with our answers has places and a budget for each kind, the
+      worst kind first, and waits for its turn.
+    - Packets without an answer share what is left, and are dropped.
+    What is not sent is counted, and that is told with the next one."""
 
-    REPEAT = 300.0  # the same again within this time is counted only
-    SOURCES = 300  # so many of one decoy can wait
+    SOURCES = 300  # so many of one decoy and kind can wait
     OTHERS = 50
 
     def __init__(self, url):
@@ -400,12 +418,20 @@ class Alerts:
             self.since = now
         self.left_out += n
 
+    @staticmethod
+    def _sum(old, new):
+        """One event for both. A source is named only if it is the same."""
+        if old is None:
+            return new
+        same = {k: new.get(k) if new.get(k) == old.get(k) else None for k in ("src", "of")}
+        return {**new, **same, "dropped": old.get("dropped", 0) + new.get("dropped", 0)}
+
     def add(self, ev, now):
         kind, src = ev["kind"], ev["src"]
         health = kind in ("tree_silent", "tree_recovered")
         if not self.url or ev["allowlisted"]:
             return
-        if not (ev["charge"] or health or kind in ("flood", "unreadable")):
+        if not (ev["charge"] or health or kind in OWN):
             return
         with self.lock:
             t = self.trees.setdefault(ev["tree"], TreeAlerts())
@@ -414,18 +440,20 @@ class Alerts:
                     self._leave_out(now)
                 t.health = ev
                 return
+            if kind in OWN:
+                t.own[kind] = self._sum(t.own.get(kind), ev)
+                return
             confirmed = ev["confirmed"] > 0
             last, key = t.last[confirmed], (src, kind)
-            if now - last.get(key, -1e9) < self.REPEAT:
+            if now - last.get(key, -1e9) < REPEAT:
                 self._leave_out(now)
                 return
             if confirmed:
-                ok = kind not in t.waiting.get(src, {}) and (
-                    src in t.waiting or len(t.waiting) < self.SOURCES)
+                ok = src not in t.waiting[kind] and len(t.waiting[kind]) < self.SOURCES
                 if ok:
-                    t.waiting.setdefault(src, {})[kind] = ev
+                    t.waiting[kind][src] = ev
             else:
-                ok = len(t.others) < self.OTHERS and t.budgets[0].take(now)
+                ok = len(t.others) < self.OTHERS and t.budget.take(now)
                 if ok:
                     t.others.append(ev)
             if not ok:
@@ -439,13 +467,14 @@ class Alerts:
     def next(self, now):
         """What to send now, or None. The decoy that was served goes to the end."""
         with self.lock:
-            for pick in (self._health, self._confirmed, self._other):
+            for pick in (self._health, self._own, self._confirmed, self._other):
                 for tree, t in list(self.trees.items()):
                     if ev := pick(t, now):
                         self.trees[tree] = self.trees.pop(tree)
-                        return self._told({**ev, "text": (
-                            f"Decoy '{ev['tree']}': {ev['kind']} from {ev['src'] or 'unknown'}")})
-            if self.left_out and now - self.since >= self.REPEAT:
+                        what = (f"{ev.get('dropped', 0)} {ev['kind']}" if ev["kind"] in OWN else
+                                f"{ev['kind']} from {ev['src'] or 'unknown'}")
+                        return self._told({**ev, "text": f"Decoy '{ev['tree']}': {what}"})
+            if self.left_out and now - self.since >= REPEAT:
                 return self._told({"tree": None, "kind": "alerts_not_sent", "src": None,
                                    "text": "Decoys: alerts not sent"})
             return None
@@ -453,7 +482,7 @@ class Alerts:
     def _told(self, ev):
         if self.left_out:
             ev["not_sent"] = self.left_out
-            ev["text"] += f" ({self.left_out} more not sent, see events.jsonl)"
+            ev["text"] += f" ({self.left_out} more not sent, see the events)"
             self.left_out = 0
         return ev
 
@@ -463,22 +492,26 @@ class Alerts:
         return ev
 
     @staticmethod
+    def _own(t, now):
+        for kind in t.own:
+            if now - t.own_sent.get(kind, -1e9) >= REPEAT:
+                t.own_sent[kind] = now
+                return t.own.pop(kind)
+        return None
+
+    @staticmethod
     def _confirmed(t, now):
-        if not t.waiting or not t.budgets[1].take(now):
-            return None
-        src = next(iter(t.waiting))
-        kinds = t.waiting.pop(src)
-        ev = kinds.pop(max(kinds, key=lambda k: kinds[k]["charge"]))
-        if kinds:
-            t.waiting[src] = kinds  # at the end
-        return ev
+        for kind, waiting in t.waiting.items():
+            if waiting and t.budgets[kind].take(now):
+                return waiting.pop(next(iter(waiting)))
+        return None
 
     @staticmethod
     def _other(t, now):
         return t.others.popleft() if t.others else None
 
     def failed(self, ev, now):
-        """It could not be sent. What is confirmed, or about a decoy, waits on."""
+        """It could not be sent. It waits on, unless it was only a packet."""
         with self.lock:
             if n := ev.pop("not_sent", 0):
                 self._leave_out(now, n)
@@ -487,8 +520,11 @@ class Alerts:
                 return
             if ev["kind"] in ("tree_silent", "tree_recovered"):
                 t.health = t.health or ev
+            elif ev["kind"] in OWN:
+                t.own[ev["kind"]] = self._sum(ev, t.own[ev["kind"]]) if ev["kind"] in t.own else ev
+                t.own_sent.pop(ev["kind"], None)
             elif ev["confirmed"] > 0:
-                t.waiting = {ev["src"]: {**t.waiting.pop(ev["src"], {}), ev["kind"]: ev}, **t.waiting}
+                t.waiting[ev["kind"]] = {ev["src"]: ev, **t.waiting[ev["kind"]]}
             else:
                 self._leave_out(now)
 
@@ -548,18 +584,26 @@ class Rounds:
 
 
 class Events:
-    """The file of events."""
+    """Files of events, for each decoy two: packets that need no answer, which can be
+    forged, and everything else. So nobody can push out what others said."""
 
-    def __init__(self, path, allow, alerts):
-        self.path, self.allow, self.alerts = path, allow, alerts
-        # After a crash in the middle of a line, the next one must not be glued to it.
-        try:
-            with open(path, "rb+") as f:
-                f.seek(-1, os.SEEK_END)
-                if f.read(1) != b"\n":
-                    f.write(b"\n")
-        except OSError:
-            pass  # no file yet, or an empty one
+    def __init__(self, folder, allow, alerts):
+        self.folder, self.allow, self.alerts = folder, allow, alerts
+        self.begun = set()
+
+    def _path(self, tree, kind):
+        path = f"{self.folder}/{tree}{'.packets' if kind in PACKETS else ''}.jsonl"
+        if path not in self.begun:
+            # After a crash in the middle of a line, the next must not be glued to it.
+            try:
+                with open(path, "rb+") as f:
+                    f.seek(-1, os.SEEK_END)
+                    if f.read(1) != b"\n":
+                        f.write(b"\n")
+            except OSError:
+                pass  # no file yet, or an empty one
+            self.begun.add(path)
+        return path
 
     def emit(self, tree, ev, line=b""):
         ev.setdefault("ts", time.time())
@@ -570,12 +614,13 @@ class Events:
         ident = hashlib.sha256(tree.encode() + b"|" + what).hexdigest()[:16]
         full = {"v": 1, "id": ident, "tree": tree, "src": None, **ev,
                 "allowlisted": allowed, "charge": charge, "confirmed": confirmed}
-        if os.path.exists(self.path) and os.path.getsize(self.path) > MAX_BYTES:
+        path = self._path(tree, ev["kind"])
+        if os.path.exists(path) and os.path.getsize(path) > MAX_BYTES:
             for i in range(KEEP - 1, 0, -1):
-                if os.path.exists(f"{self.path}.{i}"):
-                    os.replace(f"{self.path}.{i}", f"{self.path}.{i + 1}")
-            os.replace(self.path, self.path + ".1")
-        with open(self.path, "a") as f:
+                if os.path.exists(f"{path}.{i}"):
+                    os.replace(f"{path}.{i}", f"{path}.{i + 1}")
+            os.replace(path, path + ".1")
+        with open(path, "a") as f:
             f.write(json.dumps(full) + "\n")
         self.alerts.add(full, time.monotonic())
 
@@ -588,11 +633,12 @@ class Watcher:
         for t in trees:
             self.tails.append((t, True, Tail(f"{GUARD}/{t}/touch.log", state)))
             self.tails.append((t, False, Tail(f"{RAW}/{t}/canary.log", state)))
-        self.limits = Limits()
+        self.limits = {t: Limits() for t in trees}
         self.beats = {t: Beat(now) for t in trees}
         self.silent = set()
         self.unreadable = dict.fromkeys(trees, 0)
         self.next_summary = now
+        self.told = {}  # when each summary was written
 
     def _read(self, now, tree, sentry, tail):
         """Yields (event, line). Nothing that is in the log gets out as an error."""
@@ -618,17 +664,37 @@ class Watcher:
                 self.unreadable[tree] += 1
                 continue
             # The sentry has limits of its own.
-            if ev and (sentry or self.limits.take(now, (tree, ev["kind"], ev["src"]))):
+            if ev and (sentry or self.limits[tree].take(now, (ev["kind"], ev["src"]))):
                 yield ev, line
 
-    def step(self, now):
-        """One look at everything. An event that cannot be written ends the watcher:
-        it is read again after the restart."""
+    def _due(self, now, *what):
+        if now - self.told.get(what, -1e9) < REPEAT:
+            return False
+        self.told[what] = now
+        return True
+
+    def _summaries(self, now):
+        """Within 30 seconds the first time, then again after REPEAT."""
+        for tree, limits in self.limits.items():
+            if limits.dropped and self._due(now, tree, "suppressed"):
+                for (kind, src), n in limits.summary():
+                    self.events.emit(tree, {"kind": "suppressed", "src": src, "of": kind, "dropped": n})
+        for tree, n in self.unreadable.items():
+            # A log that still cannot be read is told again.
+            n = n or sum(tail.bad for t, _, tail in self.tails if t == tree)
+            if n and self._due(now, tree, "unreadable"):
+                self.events.emit(tree, {"kind": "unreadable", "dropped": n})
+                self.unreadable[tree] = 0
+
+    def step(self, now, after_each=lambda: None):
+        """One look at everything, with a call after each log. An event that cannot be
+        written ends the watcher: it is read again after the restart."""
         for tree, sentry, tail in self.tails:
             for ev, line in self._read(now, tree, sentry, tail):
                 self.events.emit(tree, ev, line)
             self.unreadable[tree] += tail.lost
             tail.lost = 0
+            after_each()
         for tree, beat in self.beats.items():
             try:
                 mark = os.stat(f"{GUARD}/{tree}/beat").st_mtime_ns
@@ -643,15 +709,38 @@ class Watcher:
                 self.events.emit(tree, {"kind": "tree_recovered"})
         if now >= self.next_summary:
             self.next_summary = now + 30.0
-            for (tree, kind, src), n in self.limits.summary():
-                self.events.emit(tree, {"kind": "suppressed", "src": src, "of": kind, "dropped": n})
-            for tree, n in self.unreadable.items():
-                if n:
-                    self.events.emit(tree, {"kind": "unreadable", "dropped": n})
-                    self.unreadable[tree] = 0
+            self._summaries(now)
 
     def state(self):
         return {t.path: o for _, _, t in self.tails if (o := t.offset())}
+
+
+class Places:
+    """How far each log was read, for the next start."""
+
+    def __init__(self, path):
+        self.path = path
+        try:
+            with open(path) as f:
+                self.state = json.load(f)
+        except (FileNotFoundError, ValueError):
+            self.state = {}
+
+    def save(self, new):
+        if new != self.state:
+            with open(self.path + ".tmp", "w") as f:
+                json.dump(new, f)
+            os.replace(self.path + ".tmp", self.path)
+            self.state = new
+
+
+def go_round(watcher, places, rounds):
+    """What was read is kept after each log, so that a restart always goes on."""
+    def after_each():
+        places.save(watcher.state())
+        rounds.done(time.monotonic())
+    watcher.step(time.monotonic(), after_each)
+    rounds.done(time.monotonic())
 
 
 def main():
@@ -665,28 +754,17 @@ def main():
         print(f"not starting: {e}", flush=True)
         time.sleep(10)
         sys.exit(1)
-    try:
-        with open(STATE) as f:
-            state = json.load(f)
-    except (FileNotFoundError, ValueError):
-        state = {}
+    places = Places(STATE)
     trees = [t for t in env["TREES"].split(",") if t]
     watcher = Watcher(trees, names(env.get("HONEY_USERS", "")), Events(OUT, allow, alerts),
-                      state, float(env.get("SILENT_AFTER", "90")), time.monotonic())
+                      places.state, float(env.get("SILENT_AFTER", "90")), time.monotonic())
     alerts.start()
     print(f"watching {', '.join(trees)}", flush=True)
     rounds = Rounds()
     rounds.done(time.monotonic())
     threading.Thread(target=rounds.watch, daemon=True).start()
     while True:
-        watcher.step(time.monotonic())
-        new = watcher.state()
-        if new != state:
-            state = new
-            with open(STATE + ".tmp", "w") as f:
-                json.dump(state, f)
-            os.replace(STATE + ".tmp", STATE)
-        rounds.done(time.monotonic())
+        go_round(watcher, places, rounds)
         time.sleep(0.25)
 
 
