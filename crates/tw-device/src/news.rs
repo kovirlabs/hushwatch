@@ -126,6 +126,8 @@ pub(crate) enum What {
     /// It is in two places, or suddenly passes on the traffic of others.
     Conflict,
     Name,
+    /// It was not seen for long, and is there again.
+    Returned,
     /// Devices found no place.
     Full,
 }
@@ -138,6 +140,7 @@ impl What {
             What::Service => "new_service",
             What::Conflict => "device_conflict",
             What::Name => "new_destination",
+            What::Returned => "device_returned",
             What::Full => "devices_full",
         }
     }
@@ -251,6 +254,16 @@ impl State {
         self.stored = self.stored.max(version);
         self.handed = Some(now);
     }
+}
+
+/// A device came back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Back {
+    /// When it was last seen before.
+    pub(crate) before: i64,
+    pub(crate) came: i64,
+    /// When it was reported. Until then only new sources have shown it.
+    pub(crate) told: Option<i64>,
 }
 
 /// Whether a report that began at `start` covers `t`.
@@ -490,6 +503,11 @@ pub(crate) struct News {
     /// The same for its destinations, once more: it was away for so long that
     /// they were forgotten.
     pub(crate) again: Option<i64>,
+    /// When a completed connection last showed it, or 0. Whatever proves less
+    /// can be sent by anybody, also in the name of a device that is away.
+    pub(crate) proven: i64,
+    /// It is back after a long absence, and this is not yet told, or only just.
+    pub(crate) back: Option<Back>,
     /// That its learning is over was noted.
     pub(crate) learned: bool,
     pub(crate) routes: Routes,

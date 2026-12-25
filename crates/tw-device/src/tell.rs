@@ -8,14 +8,15 @@
 //! | `device_conflict` | it is in two places, or begins to pass on traffic | the device and a day |
 //! | `device_conflict` | addresses used by another device than before | all of a day |
 //! | `new_destination` | names it has not asked for before, if it has a single purpose | the device and a day |
+//! | `device_returned` | it was not seen for `back_days`, and is there again | the device and a day |
 //! | `devices_learned` | whose learning is over | all of a week |
 //! | `devices_full` | there was no place for a device | a day |
 
 use crate::device::{Days, Device, HELD, How, LONG, NamedBy, To, Whose, day_of};
 use crate::guests::link_local;
 use crate::news::{
-    self, Basis, COVERS, Case, Fact, Gate, Group, Item, Known, Routes, Take, Unclear, What, Where,
-    between, covers,
+    self, Back, Basis, COVERS, Case, Fact, Gate, Group, Item, Known, Routes, Take, Unclear, What,
+    Where, between, covers,
 };
 use crate::register::{Contact, End, Pass, Register};
 use crate::{DAY, SECOND};
@@ -171,11 +172,76 @@ impl Register {
         }
     }
 
+    /// Tells that a device is there again after `away` or longer. Call it before
+    /// the line is noted.
+    ///
+    /// Anybody can send lone packets in the name of a device that is away. So a
+    /// completed connection is compared with the last one of these, too, and what
+    /// was forged in between does not hide it.
+    pub(crate) fn returned(d: &mut Device, p: &Pass, away: i64) {
+        let sure = p.basis.sure();
+        let proven = d.news.proven;
+        if sure {
+            d.news.proven = proven.max(p.end);
+        }
+        if away == 0 {
+            return;
+        }
+        // A connection is told when it ends, and may have gone on for weeks.
+        let began = p.event.ts_micros.map_or(p.t, |t| t.min(p.t));
+        let gone = |last: i64| began - last >= away;
+        if gone(d.last) {
+            // What a source tells that was away itself says nothing. One that never
+            // knew the device leaves it to the others.
+            if !p.open && d.lines.contains_key(p.input) {
+                return;
+            }
+            d.news.back = Some(Back {
+                before: d.last,
+                came: p.t,
+                told: None,
+            });
+        }
+        if !p.open {
+            return;
+        }
+        // For a day something better may still come, up to a connection.
+        let over = |b: &mut Back| b.told.is_some_and(|t| p.t - t >= COVERS);
+        d.news.back.take_if(over);
+        let (before, came, how, between) = match &mut d.news.back {
+            Some(b) => {
+                b.told.get_or_insert(p.t);
+                (b.before, b.came, "", "")
+            }
+            None if sure && proven != 0 && gone(proven) => (
+                proven,
+                p.t,
+                " in a completed connection",
+                "; in between there were only packets that can be forged",
+            ),
+            None => return,
+        };
+        let days = plural(((came - before) / DAY).max(0) as u64, "day", "days");
+        let since = crate::list::day(day_of(before));
+        let text = format!("not seen{how} for {days}, since {since}{between}");
+        let item = Item {
+            key: "back".into(),
+            text,
+            basis: p.basis,
+            doubt: false,
+            macs: vec![],
+            addrs: vec![],
+            seen: seen(p, None, None, None),
+        };
+        news::add(&mut d.news.cases, What::Returned, p.t, COVERS, Some(item));
+    }
+
     /// Prepares a new record for its reports.
     pub(crate) fn begin(&self, d: &mut Device, p: &Pass) {
         let n = &mut d.news;
         n.since = Some(self.watched);
         (n.basis, n.at) = (p.basis, p.t);
+        n.proven = if p.basis.sure() { p.end } else { 0 };
         if self.set.routers.contains(&d.mac) {
             return;
         }
@@ -994,6 +1060,7 @@ impl Register {
                 plural(n, "service", "services")
             ),
             What::Conflict => format!("{who} {first}"),
+            What::Returned => format!("{} is back: {first}", self.portrait(d)),
             What::Name => format!(
                 "{who}, which has a single purpose, asked for {} for the first time: {first}",
                 plural(n, "name", "names")
@@ -1023,6 +1090,7 @@ impl Register {
             What::Service => ("new services", 1),
             What::Conflict => ("places at once", 1),
             What::Name => ("new names", 1),
+            What::Returned => ("returns", 1),
             What::Full => ("events", 1),
         };
         let certain = c.what == What::Conflict && sure > 0;

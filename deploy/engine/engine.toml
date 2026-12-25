@@ -130,6 +130,7 @@ consume = true
 # dhcp_servers = ["192.0.2.1"]        # leases of others are not believed
 # routers = ["00:00:5e:00:00:01"]    # hardware addresses; far fewer disputes
 # reports = true                      # what is new about them, log only
+# back_days = 30                      # one that was away for so long is reported
 
 # Behaviour over time: counts by hour and minute, and what is usual for an hour
 # of the week. Off unless switched on, because it tells who did something when;

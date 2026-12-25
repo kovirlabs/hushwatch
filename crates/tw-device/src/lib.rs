@@ -83,6 +83,10 @@ pub struct Settings {
     /// after it was last seen. One known for less makes way after as long as
     /// it had been around, at least a day. Confirmed ones never do.
     pub forget_days: u32,
+    /// A device that comes back after it was not seen for this many days is
+    /// reported. 0 is never. One with a made-up address is forgotten after
+    /// `made_up_days`, unless it is confirmed, and is then reported as new.
+    pub back_days: u32,
     /// Destinations kept of a device: this many names, this many addresses and
     /// this many other devices.
     pub destinations: usize,
@@ -116,6 +120,7 @@ impl Default for Settings {
             made_up: 250,
             made_up_days: 7,
             forget_days: 180,
+            back_days: 30,
             destinations: 100,
             destination_days: 30,
             routers: vec![],
@@ -137,6 +142,7 @@ impl Settings {
             ("made_up", self.made_up, 1, 10_000),
             ("made_up_days", self.made_up_days as usize, 1, 30),
             ("forget_days", self.forget_days as usize, 14, 3660),
+            ("back_days", self.back_days as usize, 0, 3660),
             ("destinations", self.destinations, 1, 1000),
             ("destination_days", self.destination_days as usize, 1, 30),
             ("router_addresses", self.router_addresses, 2, most),

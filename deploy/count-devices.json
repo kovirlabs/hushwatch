@@ -3,6 +3,7 @@
   "query": {"bool": {"filter": [
     {"terms": {"rule": [
       "new_device", "new_contact", "new_service", "device_conflict", "new_destination",
+      "device_returned",
       "devices_learned", "devices_full"
     ]}},
     {"range": {"@timestamp": {"gte": "now-14d"}}}

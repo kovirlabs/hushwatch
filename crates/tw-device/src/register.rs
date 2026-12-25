@@ -172,7 +172,7 @@ pub struct Register {
 
 /// One line on its way through the register.
 pub(crate) struct Pass<'a> {
-    input: &'a str,
+    pub(crate) input: &'a str,
     line: u64,
     pub(crate) event: &'a Event,
     /// When it began and was last seen.
@@ -712,7 +712,8 @@ impl Register {
         m: Mac,
         create: bool,
     ) -> Option<&mut Device> {
-        if !self.devices.contains_key(&m) {
+        let new = !self.devices.contains_key(&m);
+        if new {
             if !create {
                 return None;
             }
@@ -745,6 +746,7 @@ impl Register {
         }
         let (watched, reports) = (self.watched, self.set.reports);
         let forgotten = i64::from(self.set.destination_days) * DAY;
+        let away = i64::from(self.set.back_days) * DAY;
         let d = self.devices.get_mut(&m)?;
         let fresh = match p.fresh.iter().find(|f| f.0 == m) {
             Some(f) => f.1,
@@ -755,6 +757,9 @@ impl Register {
                 if fresh {
                     d.touch(p.now);
                     let d = &mut d.it;
+                    if reports && !new {
+                        Register::returned(d, p, away);
+                    }
                     d.lines.insert(p.input.into(), p.line);
                     d.events += 1;
                     if reports && p.t - d.last >= forgotten {
