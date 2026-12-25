@@ -224,6 +224,79 @@ fn an_engine_that_is_killed_tells_a_silence_once() {
     assert!(text.contains("missing: Agent pc1"), "{text}");
 }
 
+/// The same for something that leaves slowly.
+#[test]
+fn an_engine_that_is_killed_tells_a_slow_upload_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (url, stored) = index();
+    let config = config(d.path(), &url, "[absence]\nenabled = false\n");
+    let now = now_micros();
+    let (mut conns, mut stats) = (String::new(), String::new());
+    let mut t = now - 45 * DAY;
+    while t < now {
+        let mut one = |to: &str, bytes: u64| {
+            let mut c = conn(t);
+            (c["id.resp_h"], c["orig_ip_bytes"]) = (to.into(), bytes.into());
+            let _ = writeln!(conns, "{c}");
+        };
+        // A megabyte each hour, and a little more to somebody new.
+        if t.rem_euclid(60 * MINUTE) < 10 * MINUTE {
+            one("192.0.2.1", 1_000_000);
+        }
+        if t > now - 10 * DAY && t.rem_euclid(DAY) < 10 * MINUTE {
+            one("198.51.100.7", 2_500_000);
+        }
+        let v = json!({"ts": t as f64 / 1e6, "peer": "zeek", "pkts_proc": 900, "pkts_dropped": 0});
+        let _ = writeln!(stats, "{v}");
+        t += 10 * MINUTE;
+    }
+    std::fs::write(d.path().join("conn"), conns).unwrap();
+    std::fs::write(d.path().join("stats"), stats).unwrap();
+    std::fs::write(d.path().join("alerts"), "").unwrap();
+    for ms in [150, 600, 1500, 5200, 5600, 6000, 6500, 7500] {
+        let mut e = start(&config);
+        std::thread::sleep(Duration::from_millis(ms));
+        e.kill().unwrap();
+        e.wait().unwrap();
+    }
+    let mut e = start(&config);
+    wait(&stored, "slow_upload");
+    e.kill().unwrap();
+    e.wait().unwrap();
+    for ms in [5300, 6400, 9000] {
+        let mut e = start(&config);
+        std::thread::sleep(Duration::from_millis(ms));
+        e.kill().unwrap();
+        e.wait().unwrap();
+    }
+    let told = of(&stored, "slow_upload");
+    assert_eq!(told.len(), 1, "{told:#?}");
+    let versions = &told[0].1;
+    println!(
+        "written {} times: {}",
+        versions.len(),
+        versions[0]["summary"]
+    );
+    assert!(versions.iter().all(|v| *v == versions[0]), "{versions:#?}");
+    assert_eq!(versions[0]["entity"], "addr:10.0.0.1");
+    assert_eq!(versions[0]["mode"], "log-only");
+    let text = versions[0]["summary"].as_str().unwrap();
+    assert!(text.contains("2.5 MB a day to 198.51.100.7"), "{text}");
+    let all = stored.lock().unwrap();
+    let rules = all.values().map(|v| &v[0]["rule"]).filter(|r| !r.is_null());
+    assert_eq!(rules.collect::<Vec<_>>(), ["slow_upload"]);
+    drop(all);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
+        .arg("absence")
+        .arg(&config)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("slow_upload 10.0.0.1: judged"), "{text}");
+    assert!(text.contains("more: 10.0.0.1 sends more"), "{text}");
+}
+
 /// Silences and regular contacts are handed out side by side. Whatever the index
 /// does with one of them, each gets there, and once.
 #[test]

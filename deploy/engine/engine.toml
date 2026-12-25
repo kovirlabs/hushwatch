@@ -144,6 +144,15 @@ consume = true
 # always_hours = 6       # whoever is silent for longer at times is not judged
 # job_late_minutes = 60  # how late a backup may begin
 
+# Who sends more to the outside than before, day after day. Log only. Works once
+# [series] is enabled. All settings are in crates/tw-signal/src/slow.rs.
+# [slow]
+# enabled = true
+# least_mb = 1.0     # megabytes a day that are worth a word
+# address_days = 6   # to one address, on so many of the last 14 days
+# days = 8           # to all together, on so many
+# hours_share = 0.2  # the part of the hours that has to have moved up
+
 # Devices that ask somebody outside again and again after about the same time,
 # grouped by TLS client fingerprint and by address. Log only. Off unless switched
 # on, because it keeps when a device asked whom; see docs/status/D6.md. All

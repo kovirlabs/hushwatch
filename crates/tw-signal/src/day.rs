@@ -10,10 +10,14 @@ use std::net::IpAddr;
 /// Minutes of a day, as bits.
 const WORDS: usize = 1440 / 64 + 1;
 
-/// How days are written now. Those of version 0 have no slots and no exchanges.
-/// Read by this version they become 1: with room for exchanges, but for that day
-/// it is not known in which slots something was seen.
-const FORMAT: u8 = 2;
+/// How days are written now. Older ones have fewer numbers in a row, and get room
+/// for the new ones when they are read. What was not counted then stays unknown,
+/// so they keep a number of their own: 0 and 1 become 3, for which it is not known
+/// in which slots something was seen, and 2 becomes 4, for which it is. Of neither
+/// is it known what was uploaded.
+const FORMAT: u8 = 5;
+const NO_SLOTS: u8 = 3;
+const NO_UPLOADS: u8 = 4;
 
 /// How well known somebody is on a day: on how many days before it was there,
 /// and whether something shows that it exists. Whoever has less makes way.
@@ -204,9 +208,15 @@ impl Day {
     /// stumbles over it.
     pub(crate) fn sound(&mut self) -> bool {
         self.recount();
-        if self.format == 0 {
-            self.widen();
-            self.format = 1;
+        if self.format < NO_SLOTS {
+            let hosts = if self.format == 0 { 7 } else { 8 };
+            self.widen(Kind::Host, hosts);
+            self.widen(Kind::Pair, 2);
+            self.format = if self.format < 2 {
+                NO_SLOTS
+            } else {
+                NO_UPLOADS
+            };
         }
         let slots = |k: &Key, r: &Record| {
             let rest = DAY_SLOTS as usize % 64;
@@ -237,17 +247,22 @@ impl Day {
 
     /// Whether it was noted in which slots something was seen.
     pub(crate) fn has_slots(&self) -> bool {
+        self.format >= NO_UPLOADS
+    }
+
+    /// Whether uploads were counted.
+    pub(crate) fn has_uploads(&self) -> bool {
         self.format == FORMAT
     }
 
-    /// A device had one number less in each hour. If the row does not fit, it is
-    /// left as it is, and found out.
-    fn widen(&mut self) {
-        let new = Kind::Host.features().len() + 1;
+    /// Rows with `old` numbers get as many as there are now. If they do not fit,
+    /// they are left as they are, and found out.
+    fn widen(&mut self, kind: Kind, old: usize) {
+        let more = vec![0; kind.features().len() - old];
         for (k, r) in &mut self.records {
-            if k.kind() == Kind::Host && r.hours.len().is_multiple_of(new - 1) {
-                let rows = r.hours.chunks_exact(new - 1);
-                r.hours = rows.flat_map(|h| h.iter().copied().chain([0])).collect();
+            if k.kind() == kind && r.hours.len().is_multiple_of(old + 1) {
+                let rows = r.hours.chunks_exact(old + 1);
+                r.hours = rows.flat_map(|h| [h, &more].concat()).collect();
             }
         }
     }

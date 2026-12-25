@@ -1,7 +1,7 @@
 {
   "size": 0,
   "query": {"bool": {"filter": [
-    {"terms": {"rule": ["agent_silent", "lookups_silent", "sensor_deaf", "events_missing", "job_missed", "fading", "input_unusable"]}},
+    {"terms": {"rule": ["agent_silent", "lookups_silent", "sensor_deaf", "events_missing", "job_missed", "fading", "input_unusable", "slow_upload", "slow_upload_udp"]}},
     {"range": {"@timestamp": {"gte": "now-14d"}}}
   ]}},
   "aggs": {

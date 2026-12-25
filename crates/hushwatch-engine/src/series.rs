@@ -89,11 +89,11 @@ pub fn open(cfg: &Config) -> Result<Option<Book>, String> {
     Ok(None)
 }
 
-/// What has been missed, if that is to be told.
+/// What has been missed, or is sent more than before, if that is to be told.
 pub fn absence(cfg: &Config, series: Option<&Book>) -> Result<Option<Watcher>, String> {
     match series {
-        Some(b) if cfg.absence.enabled => {
-            Watcher::open(&cfg.state, cfg.absence.clone(), b).map(Some)
+        Some(b) if cfg.absence.enabled || cfg.slow.enabled => {
+            Watcher::open(&cfg.state, cfg.absence.clone(), cfg.slow.clone(), b).map(Some)
         }
         _ => Ok(None),
     }
