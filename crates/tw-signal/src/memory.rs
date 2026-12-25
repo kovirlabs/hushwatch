@@ -16,7 +16,8 @@
 //!
 //! **Evidence.** What rests on TCP connections in which both sides sent data is
 //! compared, noted and reported apart from what a lone packet can add to. Neither
-//! changes anything about the other.
+//! changes anything about the other. Only connections begun in the same hours as those
+//! that were completed are left out, as they are the same ones, and counted.
 //!
 //! **Unknown is not zero.** Only days known from end to end are learned from and
 //! judged.
@@ -98,6 +99,9 @@ pub struct Settings {
     pub least_mb: f64,
     /// Devices for which there is room, and as many accounts.
     pub places: usize,
+    /// Days with a completed connection before a device takes one of them, or with an
+    /// event for an account that never signed in: its name may be made up.
+    pub established_days: u32,
     /// How long after midnight a day is judged: tools write a connection down some
     /// minutes after its end.
     pub settle_minutes: u32,
@@ -117,6 +121,7 @@ impl Default for Settings {
             least_failures: 1,
             least_mb: 0.1,
             places: 1000,
+            established_days: 3,
             settle_minutes: 60,
         }
     }
@@ -134,6 +139,7 @@ impl Settings {
             ("least_failures", self.least_failures.into(), 1.0, 1e6),
             ("least_mb", self.least_mb, 0.001, 1e6),
             ("places", self.places as f64, 1.0, 20_000.0),
+            ("established_days", self.established_days.into(), 1.0, 14.0),
             ("settle_minutes", self.settle_minutes.into(), 0.0, 720.0),
         ] {
             if !(lo..=hi).contains(&n) {
@@ -247,6 +253,17 @@ struct Accepted {
     at: i64,
     who: String,
     why: String,
+    /// Which features, and how far off each was then.
+    what: Vec<Hours>,
+}
+
+/// How far off somebody is at present, for one feature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hours {
+    pub feature: Feature,
+    /// Hours of the last 14 days above and below their band.
+    pub above: u32,
+    pub below: u32,
 }
 
 /// The references for one feature.
@@ -257,6 +274,11 @@ struct Locked {
     first: Reference,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     finer: Option<Reference>,
+    /// How many of [`FINER`] are over.
+    steps: u8,
+    /// A new reference is learned from this day on. Until it is there, this one stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anew: Option<i64>,
 }
 
 impl Locked {
@@ -265,39 +287,36 @@ impl Locked {
     }
 }
 
-/// One whose habits are known, or learned from a certain day on.
+/// One whose habits are known.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Habit {
     key: Key,
     /// The time zone it was learned in, and is compared in.
     zone: String,
-    /// The latest day on which it was there.
+    /// The latest day with a sign of it, and how many such days are kept.
     seen: i64,
-    /// Empty while it is learned.
+    signs: u32,
+    /// An account that signed in. Anybody can fail to, under any name.
+    login: bool,
     locked: Vec<Locked>,
-    /// How many of [`FINER`] are over.
-    steps: u8,
-    /// A new reference is learned from this day on. Until it is there, the old one
-    /// stays.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    anew: Option<i64>,
+    /// How far off it was on the last day that was judged.
+    now: Vec<Hours>,
 }
 
-/// How many hours are above and below their band, for each feature.
-type Hours = Vec<(Feature, u32, u32)>;
-
-/// A change that was told.
+/// A change that was told: of one feature in one direction. It says nothing about any
+/// other.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Note {
     key: Key,
-    class: Class,
+    feature: Feature,
+    look: Look,
     /// The day on which it was last told, and that on which it was last found.
     told: i64,
     seen: i64,
     /// As it was then. A change that came at once is found while most of the 14 days
     /// are still from before it. So this is taken once more when all of them are from
     /// after it was told, and from then on it stands.
-    hours: Hours,
+    hours: u32,
     settled: bool,
 }
 
@@ -329,6 +348,8 @@ struct State {
     accepted_before: u64,
     /// References that went with the last of the series they were about.
     gone: u64,
+    /// Names that gave their place to somebody better known.
+    gave_way: u64,
     /// Who was left out when this was written.
     follow: Follow,
 }
@@ -344,7 +365,14 @@ struct Numbers {
     learning: usize,
     /// Too little is known of the last days.
     not_enough: usize,
+    /// Too few days with a sign of it.
+    seldom: usize,
+    /// Devices, and accounts that signed in.
     without_room: usize,
+    /// Accounts that never did.
+    names_without_room: usize,
+    /// Changes that are part of another one that was told.
+    explained: usize,
     changed: [usize; 2],
     less: usize,
 }
@@ -377,6 +405,8 @@ struct Item {
     feature: Feature,
     look: Look,
     hours: u32,
+    /// Those that nothing better proved explains.
+    alone: u32,
     text: String,
 }
 
@@ -384,16 +414,20 @@ struct Found {
     key: Key,
     class: Class,
     items: Vec<Item>,
-    /// As in [`Note`].
-    hours: Hours,
 }
 
 /// The days of somebody, for each feature in the order of [`features`].
 struct Life {
     days: Vec<(Feature, Vec<Day>)>,
-    /// The first and the last day with a sign of it.
+    /// The first and the last day with a sign of it. Of an account it is known as long as
+    /// somebody would have seen it.
     first: i64,
     last: i64,
+    /// The last day on which it did something, and how many such days there are.
+    seen: i64,
+    signs: u32,
+    /// An account with an event that was no failed sign-in.
+    login: bool,
 }
 
 impl Life {
@@ -404,13 +438,32 @@ impl Life {
             all.retain(|d| d.date < day);
             days.push((*f, all));
         }
-        // Whoever forges lone packets must not decide since when it is known. Of an
-        // account it is known as long as somebody would have seen it.
+        // Whoever forges lone packets must not decide since when it is known.
         let all = &days.first()?.1;
         let mut signs = all.iter().filter(|d| k.kind() != Kind::Host || d.any());
         let first = signs.next()?.date;
         let last = signs.next_back().map_or(first, |d| d.date);
-        Some(Life { days, first, last })
+        let sum = |v: &[Day]| -> u64 {
+            let all = v.iter().flat_map(|d| &d.hours);
+            all.filter_map(|h| h.1).sum()
+        };
+        let (mut seen, mut login) = (all.iter().filter(|d| d.any()).collect::<Vec<_>>(), false);
+        let mut events;
+        if k.kind() == Kind::Account {
+            events = clock.days(&src.hours(k, Feature::Events)?)?;
+            events.retain(|d| d.date < day);
+            login = sum(&events) > sum(all);
+            seen = events.iter().filter(|d| d.any()).collect();
+        }
+        let (seen, signs) = (seen.last()?.date, seen.len() as u32);
+        Some(Life {
+            days,
+            first,
+            last,
+            seen,
+            signs,
+            login,
+        })
     }
 
     /// Those from `from` up to `to`, which is not included.
@@ -458,53 +511,68 @@ fn enough(whole: &[i64], days: u32) -> Option<&[i64]> {
 }
 
 impl Habit {
-    /// Locks what is usual, when there are enough days. Returns whether it did.
-    fn lock(&mut self, life: &Life, set: &Settings) -> bool {
-        if !self.locked.is_empty() && self.anew.is_none() {
-            return false;
-        }
-        let whole = life.whole(self.anew.unwrap_or(i64::MIN));
-        let Some(days) = enough(&whole, set.learn_days) else {
-            return false;
-        };
-        let (Some(from), Some(to)) = (days.first(), days.last()) else {
-            return false;
-        };
+    /// Learns one feature from the first days that are enough, from `from` on.
+    fn learn(f: Feature, life: &Life, from: i64, set: &Settings) -> Option<Locked> {
+        let whole = life.whole(from);
+        let days = enough(&whole, set.learn_days)?;
+        let (from, to) = (*days.first()?, *days.last()?);
         // Whoever had the address for a few days only is no more than a guess.
-        if life.last < *to {
-            return false;
+        if life.last < to {
+            return None;
         }
-        let learn = |f: Feature| {
-            let mut all = life.between(f, *from, to + 1);
-            all.retain(|d| days.contains(&d.date));
-            Some(Locked {
-                feature: f,
-                first: Reference::learn(&all)?,
-                finer: None,
-            })
-        };
-        let all: Option<Vec<Locked>> = life.days.iter().map(|x| learn(x.0)).collect();
-        let Some(all) = all else { return false };
-        self.locked = all;
-        (self.steps, self.anew) = (0, None);
-        true
+        let mut all = life.between(f, from, to + 1);
+        all.retain(|d| days.contains(&d.date));
+        Some(Locked {
+            feature: f,
+            first: Reference::learn(&all)?,
+            finer: None,
+            steps: 0,
+            anew: None,
+        })
+    }
+
+    /// Somebody new, when there are enough days.
+    fn lock(key: &Key, zone: String, life: &Life, set: &Settings) -> Option<Habit> {
+        let learn = |x: &(Feature, Vec<Day>)| Self::learn(x.0, life, i64::MIN, set);
+        let locked: Option<Vec<Locked>> = life.days.iter().map(learn).collect();
+        Some(Habit {
+            key: key.clone(),
+            zone,
+            seen: life.seen,
+            signs: life.signs,
+            login: life.login,
+            locked: locked?,
+            now: vec![],
+        })
+    }
+
+    /// Puts new references in the place of those that were accepted, as soon as there are
+    /// enough days. Returns of which features.
+    fn relearn(&mut self, life: &Life, set: &Settings) -> Vec<Feature> {
+        let mut out = vec![];
+        for l in &mut self.locked {
+            let from = l.anew;
+            if let Some(new) = from.and_then(|d| Self::learn(l.feature, life, d, set)) {
+                *l = new;
+                out.push(l.feature);
+            }
+        }
+        out
     }
 
     /// Makes the references finer, when it is time and what came since fits them.
-    /// `told` says of which class a change is known. Returns whether anything changed.
-    fn refine(&mut self, life: &Life, day: i64, set: &Settings, told: [bool; 2]) -> bool {
-        let Some((span, skip, least)) = FINER.get(usize::from(self.steps)) else {
-            return false;
-        };
-        let Some(from) = self.locked.first().map(|l| l.first.from) else {
-            return false;
-        };
-        if day < from + span || self.anew.is_some() {
-            return false;
-        }
-        let fine = self.steps > 0;
-        self.steps += 1;
+    /// `told` says of which class a change is known.
+    fn refine(&mut self, life: &Life, day: i64, set: &Settings, told: [bool; 2]) {
         for l in &mut self.locked {
+            let Some((span, skip, least)) = FINER.get(usize::from(l.steps)) else {
+                continue;
+            };
+            let from = l.first.from;
+            if day < from + span || l.anew.is_some() {
+                continue;
+            }
+            let fine = l.steps > 0;
+            l.steps += 1;
             if told[class_of(self.key.kind(), l.feature) as usize] {
                 continue;
             }
@@ -527,11 +595,10 @@ impl Habit {
                 l.finer = Some(r);
             }
         }
-        true
     }
 
     /// What is different in the days before `day`. `None` if too little is known.
-    fn compare(&self, life: &Life, day: i64, set: &Settings) -> Option<(Vec<Item>, Hours)> {
+    fn compare(&self, life: &Life, day: i64, set: &Settings) -> Option<(Vec<Item>, Vec<Hours>)> {
         let (mut out, mut hours) = (vec![], vec![]);
         for l in &self.locked {
             let days = life.between(l.feature, day - WINDOW, day);
@@ -539,11 +606,45 @@ impl Habit {
             let Some(n) = r.count(&days, set.known_days as usize, set.edge(l.feature)) else {
                 continue;
             };
-            hours.push((l.feature, n.above, n.below));
+            hours.push(Hours {
+                feature: l.feature,
+                above: n.above,
+                below: n.below,
+            });
             out.extend(items(l.feature, r, n, &days, set));
+        }
+        for i in &mut out {
+            if let Some(by) = explains(i.feature) {
+                i.alone = self.alone(i, by, life, day, set);
+            }
         }
         (!hours.is_empty()).then_some((out, hours))
     }
+
+    /// The hours that are outside for this feature in which `by` is not, in the same
+    /// direction. An hour later counts, too: a connection is counted there if it ended then.
+    fn alone(&self, i: &Item, by: Feature, life: &Life, day: i64, set: &Settings) -> u32 {
+        let hours = |f: Feature| -> Vec<i64> {
+            let own = self.locked.iter().find(|l| l.feature == f);
+            let days = life.between(f, day - WINDOW, day);
+            let whole = days.into_iter().filter(|d| d.whole);
+            let of = |d: &Day| -> Vec<i64> {
+                let all = own.map(|l| l.now().which(d, i.look == Look::Above, set.edge(f)));
+                let all = all.into_iter().flatten();
+                all.map(|h| d.date * 24 + i64::from(h)).collect()
+            };
+            whole.flat_map(of).collect()
+        };
+        let better = hours(by);
+        let mut mine = hours(i.feature);
+        mine.retain(|h| ![*h, h + 1].iter().any(|h| better.binary_search(h).is_ok()));
+        mine.len() as u32
+    }
+}
+
+/// The feature that is proved and of which this one is a part when both change.
+fn explains(f: Feature) -> Option<Feature> {
+    (f == Feature::Connections).then_some(Feature::Exchanges)
 }
 
 fn items(f: Feature, r: &Reference, n: Outside, days: &[&Day], set: &Settings) -> Vec<Item> {
@@ -573,6 +674,7 @@ fn items(f: Feature, r: &Reference, n: Outside, days: &[&Day], set: &Settings) -
             feature: f,
             look,
             hours,
+            alone: hours,
             text,
         });
     }
@@ -605,12 +707,18 @@ fn one(f: &Found, items: &[&Item], r: &Reference, day: i64, limit: u32) -> Repor
             " Anybody on the network can add to these numbers in its name, so they may be forged."
         }
     };
+    // The same words whatever was begun, or a forger could change this report.
+    let part = if items.iter().any(|i| i.feature == Feature::Exchanges) {
+        " Connections begun in the same hours are part of it and accepted with it."
+    } else {
+        ""
+    };
     Report {
         class: f.class,
         entity: entity(&f.key),
         day,
         summary: format!(
-            "{} is no longer what it was. {}. {limit} such hours are the limit. It is compared with {} days from {} to {}, and this is not learned: if it is meant to be so, accept it.{trust}",
+            "{} is no longer what it was. {}. {limit} such hours are the limit. It is compared with {} days from {} to {}, and this is not learned: if it is meant to be so, accept it.{part}{trust}",
             plain(&f.key),
             all.join("; "),
             r.days,
@@ -692,60 +800,36 @@ impl State {
     }
 
     /// Takes in what was found. As long as it goes on it is no news, unless it has
-    /// grown well beyond what was told.
-    fn take(&mut self, all: &[Found], day: i64, limit: u32) {
+    /// grown well beyond what was told. Each feature and direction is remembered by
+    /// itself. Returns how many are part of something else that was told.
+    fn take(&mut self, all: &[Found], day: i64, limit: u32) -> usize {
         self.notes.retain(|n| n.seen > day - NEWS_AGAIN);
-        for class in [Class::Proved, Class::Loose] {
+        // Nothing that may be forged keeps back what is proved. The other way round it is
+        // only what is the same.
+        let mut explained = 0;
+        let news = [Class::Proved, Class::Loose].map(|class| {
             let mut new = vec![];
             for f in all.iter().filter(|f| f.class == class) {
-                // What is proved of it was told already. The other way round, nothing that
-                // may be forged keeps back what is proved.
-                let better = |n: &Note| n.class == Class::Proved && n.key == f.key;
-                if class == Class::Loose && self.notes.iter().any(better) {
-                    continue;
-                }
-                let is = |n: &&mut Note| n.class == class && n.key == f.key;
-                let Some(n) = self.notes.iter_mut().find(is) else {
-                    self.notes.push(Note {
-                        key: f.key.clone(),
-                        class,
-                        told: day,
-                        seen: day,
-                        hours: f.hours.clone(),
-                        settled: false,
-                    });
-                    new.push((f, f.items.iter().collect::<Vec<_>>()));
-                    continue;
+                let mine = |i: &&Item| {
+                    let is = self.explained(&f.key, i, limit);
+                    explained += usize::from(is);
+                    !is
                 };
-                n.seen = n.seen.max(day);
-                if day < n.told + WINDOW {
-                    continue;
+                let mine: Vec<&Item> = f.items.iter().filter(mine).collect();
+                let items: Vec<&Item> = (mine.into_iter())
+                    .filter(|i| self.news(&f.key, i, day, limit))
+                    .collect();
+                if !items.is_empty() {
+                    new.push((f, items));
                 }
-                if !n.settled {
-                    (n.hours, n.settled) = (f.hours.clone(), true);
-                    continue;
-                }
-                let of = |a: &Hours, i: &Item| {
-                    let one = a.iter().find(|x| x.0 == i.feature);
-                    one.map_or(0, |x| if i.look == Look::Above { x.1 } else { x.2 })
-                };
-                // As many again as were worth a word in the first place.
-                let news = (f.items.iter()).filter(|i| i.hours >= of(&n.hours, i) + limit);
-                let news: Vec<&Item> = news.collect();
-                if news.is_empty() {
-                    continue;
-                }
-                n.told = day;
-                (n.hours, n.settled) = (f.hours.clone(), false);
-                new.push((f, news));
             }
+            new
+        });
+        for (class, new) in [Class::Proved, Class::Loose].into_iter().zip(news) {
             let mut reports = vec![];
             if new.len() >= TOGETHER {
-                reports.push(many(
-                    class,
-                    new.iter().map(|x| x.0.key.clone()).collect(),
-                    day,
-                ));
+                let all = new.iter().map(|x| x.0.key.clone()).collect();
+                reports.push(many(class, all, day));
             } else {
                 for (f, items) in new {
                     let mine = self.habit(&f.key).ok().map(|i| &self.habits[i]);
@@ -766,6 +850,66 @@ impl State {
                 }
             }
         }
+        explained
+    }
+
+    /// Whether it is a part of something better proved that was told.
+    fn explained(&self, k: &Key, i: &Item, limit: u32) -> bool {
+        let is =
+            |n: &Note| Some(n.feature) == explains(i.feature) && n.look == i.look && n.key == *k;
+        i.alone < limit && self.notes.iter().any(is)
+    }
+
+    /// Notes what was found, and returns whether it is to be told.
+    fn news(&mut self, k: &Key, i: &Item, day: i64, limit: u32) -> bool {
+        let is = |n: &&mut Note| n.key == *k && n.feature == i.feature && n.look == i.look;
+        let Some(n) = self.notes.iter_mut().find(is) else {
+            self.notes.push(Note {
+                key: k.clone(),
+                feature: i.feature,
+                look: i.look,
+                told: day,
+                seen: day,
+                hours: i.hours,
+                settled: false,
+            });
+            return true;
+        };
+        n.seen = n.seen.max(day);
+        if day < n.told + WINDOW {
+            return false;
+        }
+        if !n.settled {
+            (n.hours, n.settled) = (i.hours, true);
+            return false;
+        }
+        // As many again as were worth a word in the first place.
+        if i.hours < n.hours + limit {
+            return false;
+        }
+        (n.told, n.hours, n.settled) = (day, i.hours, false);
+        true
+    }
+
+    /// Makes room for an account, if one is there that is less established: it never
+    /// signed in, and was seen on fewer days or the new one did sign in. No device gives
+    /// way, nor an account that signed in: nobody can push out what is locked for them.
+    fn make_room(&mut self, new: &Habit) -> bool {
+        if new.key.kind() != Kind::Account {
+            return false;
+        }
+        let all = self.habits.iter().enumerate();
+        let least = all
+            .filter(|(_, h)| h.key.kind() == Kind::Account && !h.login)
+            .min_by_key(|(_, h)| (h.signs, -h.locked.first().map_or(0, |l| l.first.from)));
+        let Some((i, h)) = least.filter(|(_, h)| new.login || h.signs < new.signs) else {
+            return false;
+        };
+        let gone = h.key.clone();
+        self.habits.remove(i);
+        self.notes.retain(|n| n.key != gone);
+        self.gave_way += 1;
+        true
     }
 }
 
@@ -909,13 +1053,12 @@ impl Memory {
         let mut clocks: BTreeMap<String, Clock> = BTreeMap::new();
         let mut n = Numbers::default();
         let mut found = vec![];
-        let mut habits = std::mem::take(&mut s.habits);
         for k in src.keys() {
             if features(k.kind()).is_empty() {
                 continue;
             }
-            let at = habits.binary_search_by(|h| h.key.cmp(&k));
-            let zone = at.map_or(self.zone.clone(), |i| habits[i].zone.clone());
+            let at = s.habit(&k);
+            let zone = at.map_or(self.zone.clone(), |i| s.habits[i].zone.clone());
             let clock = clocks.entry(zone.clone()).or_insert_with(|| {
                 let z = TimeZone::get(&zone).unwrap_or(TimeZone::UTC);
                 Clock::new(from, to, &z)
@@ -925,47 +1068,48 @@ impl Memory {
             };
             let at = match at {
                 Ok(i) => i,
-                Err(i) => {
-                    let mut h = Habit {
-                        key: k.clone(),
-                        zone,
-                        seen: life.last,
-                        locked: vec![],
-                        steps: 0,
-                        anew: None,
-                    };
-                    if !h.lock(&life, &self.set) {
+                Err(_) => {
+                    let Some(h) = Habit::lock(&k, zone, &life, &self.set) else {
                         n.learning += 1;
                         continue;
-                    }
-                    // Names of accounts can be made up, and must not take the room of
-                    // devices.
-                    let same = habits.iter().filter(|x| x.key.kind() == k.kind());
-                    if same.count() >= self.set.places {
-                        n.without_room += 1;
+                    };
+                    // Whoever tries a name once, or an address, takes no room.
+                    if !life.login && life.signs < self.set.established_days {
+                        n.seldom += 1;
                         continue;
                     }
-                    habits.insert(i, h);
+                    // Nor do names of accounts take that of devices.
+                    let same = s.habits.iter().filter(|x| x.key.kind() == k.kind());
+                    if same.count() >= self.set.places && !s.make_room(&h) {
+                        if k.kind() == Kind::Host || life.login {
+                            n.without_room += 1;
+                        } else {
+                            n.names_without_room += 1;
+                        }
+                        continue;
+                    }
+                    let (Ok(i) | Err(i)) = s.habit(&k);
+                    s.habits.insert(i, h);
                     i
                 }
             };
-            let h = &mut habits[at];
-            h.seen = h.seen.max(life.last);
-            if h.lock(&life, &self.set) {
-                // What was told is part of it now.
-                s.notes.retain(|x| x.key != k);
-            }
-            if h.locked.is_empty() {
-                n.learning += 1;
-                continue;
-            }
-            let told = [Class::Proved, Class::Loose];
-            let told = told.map(|c| s.notes.iter().any(|x| x.class == c && x.key == k));
+            let h = &mut s.habits[at];
+            h.seen = h.seen.max(life.seen);
+            (h.signs, h.login) = (life.signs, h.login || life.login);
+            // What was told of these is part of them now, and of nothing else.
+            let new = h.relearn(&life, &self.set);
+            s.notes.retain(|x| x.key != k || !new.contains(&x.feature));
+            let told = [Class::Proved, Class::Loose].map(|c| {
+                let is = |x: &Note| x.key == k && class_of(k.kind(), x.feature) == c;
+                s.notes.iter().any(is)
+            });
             h.refine(&life, day, &self.set, told);
+            h.now.clear();
             let Some((items, hours)) = h.compare(&life, day, &self.set) else {
                 n.not_enough += 1;
                 continue;
             };
+            h.now = hours;
             let less = |i: &Item| i.look == Look::Below;
             n.less += usize::from(items.iter().any(less));
             let (proved, loose): (Vec<Item>, Vec<Item>) = (items.into_iter())
@@ -978,29 +1122,94 @@ impl Memory {
                         key: k.clone(),
                         class,
                         items,
-                        hours: hours.clone(),
                     });
                 }
             }
         }
         // Without a sign for as long as series are kept: nothing is left to compare.
-        habits.retain(|h| {
-            let stays = h.seen >= day - self.kept;
-            s.gone += u64::from(!stays && !h.locked.is_empty());
-            stays
-        });
-        s.habits = habits;
-        s.take(&found, day, self.set.hours);
+        let before = s.habits.len();
+        s.habits.retain(|h| h.seen >= day - self.kept);
+        s.gone += (before - s.habits.len()) as u64;
+        n.explained = s.take(&found, day, self.set.hours);
         s.day = Some(day);
         i.numbers = Some(n);
         i.changed = true;
     }
 
-    /// Takes the days from tomorrow on for what is usual, instead of what was locked.
-    /// This is the only way to move it. Until there are enough of them, the old one stays
-    /// and what goes beyond what was told is still found. Only when it returns `Ok` is it
-    /// done, and in the file.
-    pub fn accept(&self, k: &Key, who: &str, why: &str, wall: i64) -> Result<(), String> {
+    /// How far off somebody is at present, for each feature that is compared. Empty if
+    /// nothing is locked, or too little is known of the last days.
+    pub fn present(&self, k: &Key) -> Vec<Hours> {
+        let i = self.inner();
+        let at = i.state.habit(k).ok();
+        at.map_or(vec![], |at| i.state.habits[at].now.clone())
+    }
+
+    /// Accepts what was reported of somebody under the rule `rule`, and nothing else: takes
+    /// the days from tomorrow on for what is usual, instead of what was locked, for these
+    /// features. This and [`Memory::accept_also`] are the only ways to move a reference.
+    /// Until there are enough days, the old one stays and what goes beyond what was told is
+    /// still found. Only when it returns `Ok` is it done, and in the file. Returns which
+    /// features these are, and how far off they are at present.
+    pub fn accept(
+        &self,
+        k: &Key,
+        rule: &str,
+        who: &str,
+        why: &str,
+        wall: i64,
+    ) -> Result<Vec<Hours>, String> {
+        self.move_to(k, (who, why), wall, |s| {
+            let told = |f: Feature| s.notes.iter().any(|n| n.key == *k && n.feature == f);
+            let of = features(k.kind()).iter();
+            let mine = |f: &&(Feature, Class)| {
+                let part = explains(f.0);
+                match part {
+                    // As the report says, unless there was one about these alone.
+                    Some(by) if class_of(k.kind(), by).rule() == rule => told(by) && !told(f.0),
+                    _ => f.1.rule() == rule && told(f.0),
+                }
+            };
+            let all: Vec<Feature> = of.filter(mine).map(|f| f.0).collect();
+            if all.is_empty() {
+                return Err(format!("nothing was reported of {k} as {rule}"));
+            }
+            Ok(all)
+        })
+    }
+
+    /// The same for features that are named one by one, whether or not they were
+    /// reported. [`Memory::present`] shows first how far off they are. If this is not
+    /// known, nothing is accepted.
+    pub fn accept_also(
+        &self,
+        k: &Key,
+        named: &[Feature],
+        who: &str,
+        why: &str,
+        wall: i64,
+    ) -> Result<Vec<Hours>, String> {
+        self.move_to(k, (who, why), wall, |s| {
+            let now = s.habit(k).map_or(&[][..], |i| &s.habits[i].now);
+            if let Some(f) = named.iter().find(|f| !now.iter().any(|h| h.feature == **f)) {
+                return Err(format!(
+                    "how far off {k} is with {} is not known",
+                    name_of(*f)
+                ));
+            }
+            if named.is_empty() {
+                return Err("nothing is named that is to be accepted".into());
+            }
+            Ok(named.to_vec())
+        })
+    }
+
+    fn move_to(
+        &self,
+        k: &Key,
+        (who, why): (&str, &str),
+        wall: i64,
+        which: impl Fn(&State) -> Result<Vec<Feature>, String>,
+    ) -> Result<Vec<Hours>, String> {
         let clean = |s: &str| tw_event::clean(s.trim(), WORDS);
         let (who, why) = (clean(who), clean(why));
         if who.is_empty() || why.is_empty() {
@@ -1009,20 +1218,25 @@ impl Memory {
         let mut i = self.inner();
         let before = i.state.clone();
         let s = &mut i.state;
-        let at = s.habit(k).ok().filter(|i| !s.habits[*i].locked.is_empty());
-        let Some(at) = at else {
+        let Ok(at) = s.habit(k) else {
             return Err(format!(
                 "nothing is locked for {k}, so there is nothing to accept"
             ));
         };
+        let which = which(s)?;
         let h = &mut s.habits[at];
         let zone = TimeZone::get(&h.zone).map_err(|e| e.to_string())?;
-        h.anew = Some(date_of(wall, &zone) + 1);
+        let from = date_of(wall, &zone) + 1;
+        let mine = h.locked.iter_mut().filter(|l| which.contains(&l.feature));
+        mine.for_each(|l| l.anew = Some(from));
+        let mut what = h.now.clone();
+        what.retain(|n| which.contains(&n.feature));
         s.accepted.push(Accepted {
             key: k.clone(),
             at: wall,
             who,
             why,
+            what: what.clone(),
         });
         if s.accepted.len() > ACCEPTED {
             s.accepted.remove(0);
@@ -1034,7 +1248,7 @@ impl Memory {
             i.changed = was;
             return Err(format!("cannot write {}", self.path.display()));
         }
-        Ok(())
+        Ok(what)
     }
 
     /// Writes what is new. Returns whether everything is in the file.
@@ -1100,23 +1314,26 @@ impl Memory {
             };
             locked[n] += 1;
         }
-        let known = s.habits.iter().filter(|h| !h.locked.is_empty()).count();
         json!({
             "judged_to": s.day.map(|d| date(d * DAY)),
             "waits_for": i.waits,
-            "locked": known,
+            "locked": s.habits.len(),
             "series_locked": {"first": locked[0], "four_weeks": locked[1], "by_hour_of_the_week": locked[2]},
-            "learning_anew": s.habits.iter().filter(|h| h.anew.is_some()).count(),
+            "learning_anew": s.habits.iter().filter(|h| h.locked.iter().any(|l| l.anew.is_some())).count(),
             "last_day": i.numbers.map(|n| json!({
                 "learning": n.learning,
                 "too_little_known": n.not_enough,
+                "too_seldom": n.seldom,
                 "without_room": n.without_room,
+                "names_without_room": n.names_without_room,
                 "changed": n.changed[0],
                 "changed_unproved": n.changed[1],
                 "less": n.less,
+                "explained": n.explained,
             })),
             "accepted": s.accepted.len() as u64 + s.accepted_before,
             "gone": s.gone,
+            "gave_way": s.gave_way,
             "reports_waiting": s.reports.len(),
             "not_told": s.not_told,
             "write_errors": i.write_errors,

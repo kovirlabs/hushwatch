@@ -5,7 +5,7 @@ mod life;
 
 use life::*;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use tw_event::{Event, Source};
@@ -64,6 +64,15 @@ fn locked(dir: &Path, i: usize) -> Vec<Value> {
     file(dir)["habits"][i]["locked"].as_array().unwrap().clone()
 }
 
+/// What each feature is called in a report.
+const NAMES: [&str; 5] = [
+    "completed TCP connections: ",
+    "data sent to the outside: ",
+    "connections begun, answered or not: ",
+    "different addresses asked: ",
+    "DNS lookups: ",
+];
+
 #[test]
 fn a_slow_rise_is_found_against_the_locked_reference_and_not_by_a_moving_one() {
     let set = Habits::default();
@@ -83,7 +92,12 @@ fn a_slow_rise_is_found_against_the_locked_reference_and_not_by_a_moving_one() {
             );
             assert!(r.observed >= 60 && r.threshold == 60);
             // It goes on for months, and that is no news each day.
-            assert!(told.len() <= 5, "{kind}: {told:#?}");
+            for name in NAMES {
+                let is = |r: &&(usize, Detection)| r.1.summary.contains(name);
+                let days: Vec<usize> = told.iter().filter(is).map(|r| r.0).collect();
+                assert!(days.len() <= 3, "{kind}: {told:#?}");
+                assert!(days.windows(2).all(|d| d[1] >= d[0] + 14), "{days:?}");
+            }
             for d in 43..=180 {
                 h.end = d * 24 + 2;
                 let found = moving(&h, &host(10), START / DAY + d as i64, &set, true);
@@ -671,23 +685,38 @@ fn only_accepting_moves_a_reference() {
     let key = host(10);
     // Nothing is locked yet, or it is somebody unknown.
     play(&m, &mut h, 1..5);
-    assert!(m.accept(&key, "ann", "new job", at(5)).is_err());
+    assert!(m.accept(&key, PROVED, "ann", "new job", at(5)).is_err());
     let told = play(&m, &mut h, 5..61);
     assert_eq!(proved(&told).len(), 1, "{told:#?}");
-    let first = locked(dir.path(), 0);
-    assert_eq!(first[0]["first"]["to"], START / DAY + 14);
-    assert!(m.accept(&host(99), "ann", "new job", at(60)).is_err());
+    let refs = |d: &Path| -> Vec<Value> {
+        let all = locked(d, 0).into_iter();
+        all.map(|l| json!([l["first"], l["finer"]])).collect()
+    };
+    let first = refs(dir.path());
+    assert_eq!(first[0][0]["to"], START / DAY + 14);
+    assert!(
+        m.accept(&host(99), PROVED, "ann", "new job", at(60))
+            .is_err()
+    );
     for (who, why) in [("", "new job"), ("ann", "  ")] {
-        assert!(m.accept(&key, who, why, at(60)).is_err());
+        assert!(m.accept(&key, PROVED, who, why, at(60)).is_err());
     }
     // If the disk refuses it is not done.
     std::fs::create_dir(dir.path().join("habits.new")).unwrap();
-    assert!(m.accept(&key, "ann", "new job", at(60)).is_err());
+    assert!(m.accept(&key, PROVED, "ann", "new job", at(60)).is_err());
     std::fs::remove_dir(dir.path().join("habits.new")).unwrap();
     assert_eq!(m.status()["accepted"], 0);
     assert_eq!(m.status()["learning_anew"], 0);
-    m.accept(&key, "ann\u{1b}[2J", &"a new job ".repeat(100), at(60))
-        .unwrap();
+    m.accept(
+        &key,
+        PROVED,
+        "ann\u{1b}[2J",
+        &"a new job ".repeat(100),
+        at(60),
+    )
+    .unwrap();
+    // What may be forged was reported by itself, and is accepted by itself.
+    m.accept(&key, LOOSE, "ann", "new job", at(60)).unwrap();
     // Killed at once: it is in the file, with who, when and why, and safe to show.
     drop(m);
     let a = &file(dir.path())["accepted"][0];
@@ -700,14 +729,14 @@ fn only_accepting_moves_a_reference() {
     let m = memory(dir.path(), &set, "UTC");
     // Until there is a new one, the old one stays.
     assert_eq!(play(&m, &mut h, 61..74), vec![]);
-    assert_eq!(locked(dir.path(), 0), first);
+    assert_eq!(refs(dir.path()), first);
     assert_eq!(play(&m, &mut h, 74..80), vec![]);
     let new = locked(dir.path(), 0);
     assert_eq!(new[0]["first"]["from"], START / DAY + 61);
     // Three times as much is usual now, and eight times that is not.
     let told = play(&m, &mut h, 80..100);
     assert_eq!(proved(&told).len(), 1, "{told:#?}");
-    assert_eq!(m.status()["accepted"], 1);
+    assert_eq!(m.status()["accepted"], 2);
 }
 
 /// While a new reference is learned, whoever does much more than what was accepted is
@@ -727,7 +756,7 @@ fn nobody_is_out_of_sight_after_accepting() {
     let dir = tempfile::tempdir().unwrap();
     let m = memory(dir.path(), &Habits::default(), "UTC");
     assert_eq!(proved(&play(&m, &mut h, 1..67)).len(), 1);
-    m.accept(&host(10), "ann", "backup", START + 66 * DAY)
+    m.accept(&host(10), PROVED, "ann", "backup", START + 66 * DAY)
         .unwrap();
     let told = play(&m, &mut h, 67..80);
     assert_eq!(proved(&told).len(), 1, "{told:#?}");
@@ -735,7 +764,7 @@ fn nobody_is_out_of_sight_after_accepting() {
 
 #[test]
 fn three_on_one_day_are_one_report() {
-    for (n, reports) in [(2, 2), (3, 1), (5, 1)] {
+    for n in [2, 3, 5] {
         let mut h = Home {
             end: 60 * 24,
             ..Home::default()
@@ -749,7 +778,15 @@ fn three_on_one_day_are_one_report() {
             h.hosts.insert(host(10 + i), one);
         }
         let told = run(&mut h, &Habits::default(), 60);
-        assert_eq!(told.len(), reports, "{n}: {told:#?}");
+        // Each feature is told on the day on which it is found.
+        let mut days: BTreeMap<_, usize> = BTreeMap::new();
+        for r in &told {
+            *days.entry((r.0, r.1.rule)).or_default() += 1;
+        }
+        assert!(!days.is_empty());
+        for reports in days.values() {
+            assert_eq!(*reports, if n == 2 { 2 } else { 1 }, "{n}: {told:#?}");
+        }
         let named = |i: u8| {
             told.iter()
                 .any(|r| r.1.summary.contains(&format!("10.0.0.{}", 10 + i)))
@@ -897,7 +934,7 @@ fn when_there_is_no_room_it_is_counted() {
     play(&m, &mut h, 1..41);
     let s = m.status();
     assert_eq!(
-        (&s["locked"], &s["last_day"]["without_room"]),
+        (&s["locked"], &s["last_day"]["names_without_room"]),
         (&json!(8), &json!(5))
     );
     let all = file(dir.path())["habits"].to_string();
@@ -947,6 +984,457 @@ fn ordinary_life_is_mostly_quiet() {
     }
     println!("{n} reports from {homes} homes in 90 days each");
     assert!(n <= homes / 8, "{n}");
+}
+
+/// One device that does each thing in the hours given for that day: connections that
+/// were answered, uploads, all connections, addresses, lookups.
+fn exact(days: usize, when: impl Fn(usize) -> [Vec<std::ops::Range<usize>>; 5]) -> Home {
+    let mut h = Home::default();
+    let hour = |i: usize| {
+        let all = when(i / 24);
+        let is = |f: usize| all[f].iter().any(|r| r.contains(&(i % 24)));
+        let of = |f: usize| if is(f) { 100 } else { 0 };
+        Some([of(0), of(1) << 20, of(2), of(3), of(4)])
+    };
+    h.hosts.insert(host(10), (0..days * 24).map(hour).collect());
+    h
+}
+
+fn only_in(hours: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+    std::iter::once(hours).collect()
+}
+
+/// By day it works, and from day `from` on also in the hours of `more`.
+fn also(d: usize, from: usize, more: std::ops::Range<usize>) -> Vec<std::ops::Range<usize>> {
+    if d < from {
+        only_in(8..16)
+    } else {
+        vec![8..16, more]
+    }
+}
+
+#[test]
+fn something_new_is_told_while_what_was_told_is_quiet() {
+    // Connections at night are told on day 50. What is sent in the evening from day 52 on
+    // is another change, and it is there when the first one settles.
+    let mut h = exact(90, |d| {
+        let night = also(d, 40, 0..6);
+        let usual = also(d, 99, 0..6);
+        [
+            night.clone(),
+            also(d, 52, 16..24),
+            night,
+            usual.clone(),
+            usual,
+        ]
+    });
+    let told = run(&mut h, &Habits::default(), 90);
+    let mine = proved(&told);
+    assert_eq!(mine.len(), 2, "{told:#?}");
+    assert_eq!((mine[0].0, mine[1].0), (50, 60));
+    assert!(mine[0].1.summary.contains("completed TCP connections: "));
+    assert!(!mine[0].1.summary.contains("data sent"));
+    assert!(mine[1].1.summary.contains("data sent to the outside: "));
+    assert!(!mine[1].1.summary.contains("completed TCP connections: "));
+}
+
+#[test]
+fn a_new_direction_is_told_while_the_other_is_quiet() {
+    let set = Habits {
+        less: true,
+        ..Habits::default()
+    };
+    // More at night from day 40 on, and nothing by day from day 52 on.
+    let mut h = exact(90, |d| {
+        let all = if d < 52 {
+            also(d, 40, 0..6)
+        } else {
+            only_in(0..6)
+        };
+        std::array::from_fn(|_| all.clone())
+    });
+    let told = run(&mut h, &set, 90);
+    let mine = proved(&told);
+    assert_eq!(mine.len(), 2, "{told:#?}");
+    assert_eq!((mine[0].0, mine[1].0), (50, 60));
+    assert!(
+        mine[1].1.summary.contains("had less than"),
+        "{}",
+        mine[1].1.summary
+    );
+}
+
+#[test]
+fn what_is_proved_leaves_out_only_what_it_explains() {
+    let usual = |d| also(d, 99, 0..6);
+    // Connections at night, and lookups that have nothing to do with them.
+    let mut h = exact(90, |d| {
+        let night = also(d, 40, 0..6);
+        [
+            night.clone(),
+            usual(d),
+            night,
+            usual(d),
+            also(d, 45, 16..24),
+        ]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    let told = play(&m, &mut h, 1..91);
+    let rules: Vec<&str> = told.iter().map(|r| r.1.rule).collect();
+    assert_eq!(rules, [PROVED, LOOSE], "{told:#?}");
+    assert!(told[1].1.summary.contains("DNS lookups: "));
+    assert!(!told[1].1.summary.contains("connections begun"));
+    assert!(
+        m.status()["last_day"]["explained"].as_u64() > Some(0),
+        "it is counted"
+    );
+    // Many more connections begun than were answered: that is a search, not the same.
+    let mut h = exact(90, |d| {
+        let mut begun = also(d, 40, 0..6);
+        if d >= 60 {
+            begun.push(16..24);
+        }
+        [also(d, 40, 0..6), usual(d), begun, usual(d), usual(d)]
+    });
+    let told = run(&mut h, &Habits::default(), 90);
+    let rules: Vec<&str> = told.iter().map(|r| r.1.rule).collect();
+    assert_eq!(rules, [PROVED, LOOSE], "{told:#?}");
+    assert!(told[1].1.summary.contains("connections begun"));
+}
+
+#[test]
+fn every_hour_stays_watched_when_a_reference_becomes_finer() {
+    // From day 16 on the sensor is off on each Monday.
+    let mut h = exact(110, |d| {
+        let all = also(d, 99, 0..6);
+        std::array::from_fn(|_| all.clone())
+    });
+    for d in (21..90).step_by(7) {
+        unknown(&mut h, d..d + 1);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    play(&m, &mut h, 1..92);
+    for l in locked(dir.path(), 0) {
+        let all = l["finer"]["hours"].as_array().unwrap();
+        assert_eq!(all.len(), 168);
+        for (i, band) in all.iter().enumerate() {
+            assert!(
+                band[0].as_u64() >= Some(4),
+                "hour {i} is not judged: {band}"
+            );
+        }
+    }
+}
+
+/// Names that a stranger tried once or twice, and one of ours that comes late.
+#[test]
+fn names_that_were_made_up_take_no_room() {
+    let set = Habits {
+        places: 3,
+        ..Habits::default()
+    };
+    let ours = Key::Account("zoe".into());
+    let one = |days: &[usize]| -> Vec<Option<u64>> {
+        let is = |i: usize| i % 24 == 9 && days.contains(&(i / 24));
+        (0..60 * 24).map(|i| Some(u64::from(is(i)))).collect()
+    };
+    let mut h = Home::default();
+    for i in 0..9 {
+        // Once, and on one day more.
+        let days = [0, 20 + i];
+        h.accounts.insert(Key::Account(format!("a{i}")), one(&days));
+    }
+    h.accounts.insert(ours.clone(), one(&[1, 30]));
+    let work: Vec<usize> = (1..60).collect();
+    h.logins.insert(ours, one(&work));
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &set, "UTC");
+    play(&m, &mut h, 1..50);
+    let all = file(dir.path())["habits"].clone();
+    let all = all.as_array().unwrap();
+    assert_eq!(
+        all.len(),
+        1,
+        "only ours: {:?}",
+        all.iter().map(|x| &x["key"]).collect::<Vec<_>>()
+    );
+    assert_eq!(all[0]["key"], json!({"account": "zoe"}));
+}
+
+#[test]
+fn accepting_what_may_be_forged_changes_nothing_that_is_proved() {
+    // Somebody provokes a report about lookups, and connects at night when it is accepted.
+    let usual = |d| also(d, 99, 0..6);
+    let mut h = exact(100, |d| {
+        let night = also(d, 57, 0..6);
+        [
+            night.clone(),
+            night.clone(),
+            night,
+            usual(d),
+            also(d, 40, 16..24),
+        ]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    let told = play(&m, &mut h, 1..57);
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert_eq!(told[0].1.rule, LOOSE);
+    let before = locked(dir.path(), 0);
+    m.accept(&host(10), LOOSE, "ann", "a new resolver", START + 56 * DAY)
+        .unwrap();
+    let told = play(&m, &mut h, 57..100);
+    assert_eq!(proved(&told).len(), 1, "{told:#?}");
+    let after = locked(dir.path(), 0);
+    for i in 0..4 {
+        assert_eq!(after[i]["first"], before[i]["first"], "{i}");
+    }
+    assert_ne!(after[4]["first"], before[4]["first"]);
+}
+
+#[test]
+fn whoever_is_least_established_gives_way() {
+    let set = Habits {
+        places: 3,
+        ..Habits::default()
+    };
+    let one = |days: Vec<usize>| -> Vec<Option<u64>> {
+        let is = |i: usize| i % 24 == 9 && days.contains(&(i / 24));
+        (0..140 * 24).map(|i| Some(u64::from(is(i)))).collect()
+    };
+    let name = |s: &str| Key::Account(s.into());
+    let mut h = Home::default();
+    // A stranger tries five names on 5 to 9 days, and later never again.
+    for i in 0..5 {
+        h.accounts
+            .insert(name(&format!("a{i}")), one((0..5 + i).collect()));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &set, "UTC");
+    let who = || -> Vec<String> {
+        m.save();
+        let all = file(dir.path())["habits"].clone();
+        let name = |h: &Value| h["key"]["account"].as_str().unwrap().to_string();
+        all.as_array().unwrap().iter().map(name).collect()
+    };
+    // Four who sign in come after them.
+    for i in 0..4 {
+        let key = name(&format!("z{i}"));
+        h.accounts.insert(key.clone(), one(vec![25 + i]));
+        h.logins.insert(key, one((25..140).collect()));
+    }
+    play(&m, &mut h, 1..25);
+    assert_eq!(who(), ["a2", "a3", "a4"], "those seen on most days");
+    let s = m.status();
+    assert_eq!(s["last_day"]["names_without_room"], 2);
+    assert_eq!(s["last_day"]["without_room"], 0);
+    play(&m, &mut h, 25..60);
+    assert_eq!(who(), ["z0", "z1", "z2"], "nobody who signed in gives way");
+    let s = m.status();
+    assert_eq!(s["last_day"]["without_room"], 1, "a real one has no room");
+    assert_eq!(s["last_day"]["names_without_room"], 5);
+    assert_eq!(s["gave_way"], 5);
+}
+
+#[test]
+fn whoever_signed_in_has_a_place_at_once() {
+    let one = |days: [usize; 1]| -> Vec<Option<u64>> {
+        let is = |i: usize| i % 24 == 9 && days.contains(&(i / 24));
+        (0..30 * 24).map(|i| Some(u64::from(is(i)))).collect()
+    };
+    let mut h = Home::default();
+    let (ours, other) = (Key::Account("zoe".into()), Key::Account("eve".into()));
+    h.accounts.insert(ours.clone(), one([0]));
+    h.accounts.insert(other, one([0]));
+    h.logins.insert(ours, one([0]));
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    play(&m, &mut h, 1..31);
+    let s = m.status();
+    assert_eq!(
+        (&s["locked"], &s["last_day"]["too_seldom"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(
+        file(dir.path())["habits"][0]["key"],
+        json!({"account": "zoe"})
+    );
+}
+
+#[test]
+fn a_name_nobody_tries_any_more_is_forgotten() {
+    let mut h = Home::default();
+    let n = |i: usize| Some(u64::from(i < 5 * 24));
+    h.accounts
+        .insert(Key::Account("eve".into()), (0..140 * 24).map(n).collect());
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    play(&m, &mut h, 1..90);
+    assert_eq!(m.status()["locked"], 1);
+    play(&m, &mut h, 90..97);
+    assert_eq!(
+        (&m.status()["locked"], &m.status()["gone"]),
+        (&json!(0), &json!(1))
+    );
+}
+
+#[test]
+fn addresses_that_were_made_up_take_no_room() {
+    let set = Habits {
+        places: 2,
+        ..Habits::default()
+    };
+    let mut h = Home::default();
+    // Lone packets on each day, or a real connection on two days only.
+    for i in 0..9 {
+        let hour = |d: usize| {
+            let real = if i % 2 == 0 && [0, 16].contains(&d) {
+                100
+            } else {
+                0
+            };
+            Some([real, real << 20, 100, 100, 100])
+        };
+        h.hosts
+            .insert(host(20 + i), (0..40 * 24).map(|x| hour(x / 24)).collect());
+    }
+    h.hosts
+        .insert(host(200), device("server", 31, 40, ORDINARY, &[]));
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &set, "UTC");
+    play(&m, &mut h, 1..41);
+    let all = file(dir.path())["habits"].clone();
+    assert_eq!(all.as_array().unwrap().len(), 1);
+    assert_eq!(all[0]["key"], json!({"host": "10.0.0.200"}));
+    let s = m.status();
+    assert_eq!(s["last_day"]["without_room"], 0);
+    assert_eq!(s["last_day"]["too_seldom"], 5);
+}
+
+#[test]
+fn what_was_not_reported_has_to_be_named_to_be_accepted() {
+    use tw_signal::Feature::{Connections, Destinations, Exchanges, Queries, Uploaded};
+    // Connections at night from day 40 on, and a few more lookups than usual.
+    let mut h = exact(100, |d| {
+        let night = also(d, 40, 0..6);
+        let usual = also(d, 99, 0..6);
+        [
+            night.clone(),
+            usual.clone(),
+            night,
+            usual,
+            also(d, 40, 20..22),
+        ]
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    let at = START + 60 * DAY;
+    assert_eq!(m.present(&host(10)), vec![]);
+    let told = play(&m, &mut h, 1..61);
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert!(told[0].1.summary.contains("accepted with it"));
+    let of = |all: &[tw_signal::Hours]| -> Vec<_> {
+        all.iter().map(|h| (h.feature, h.above, h.below)).collect()
+    };
+    let now = [
+        (Exchanges, 84, 0),
+        (Uploaded, 0, 0),
+        (Connections, 84, 0),
+        (Destinations, 0, 0),
+        (Queries, 28, 0),
+    ];
+    assert_eq!(of(&m.present(&host(10))), now);
+    // Nothing was reported of what may be forged.
+    assert!(m.accept(&host(10), LOOSE, "ann", "night", at).is_err());
+    assert!(m.accept(&host(10), "habit", "ann", "night", at).is_err());
+    assert!(m.accept_also(&host(10), &[], "ann", "night", at).is_err());
+    let other = [tw_signal::Feature::Failures];
+    assert!(
+        m.accept_also(&host(10), &other, "ann", "night", at)
+            .is_err()
+    );
+    assert!(
+        m.accept_also(&host(9), &[Queries], "ann", "night", at)
+            .is_err()
+    );
+    let anew = || -> Vec<bool> {
+        let all = locked(dir.path(), 0).into_iter();
+        all.map(|l| l.get("anew").is_some()).collect()
+    };
+    assert_eq!(anew(), [false; 5]);
+    let what = m.accept(&host(10), PROVED, "ann", "night", at).unwrap();
+    assert_eq!(of(&what), [now[0], now[2]]);
+    assert_eq!(anew(), [true, false, true, false, false]);
+    let what = m
+        .accept_also(&host(10), &[Queries], "ann", "night", at)
+        .unwrap();
+    assert_eq!(of(&what), [now[4]]);
+    assert_eq!(anew(), [true, false, true, false, true]);
+    let all = file(dir.path())["accepted"].clone();
+    assert_eq!(
+        all[1]["what"],
+        json!([{"feature": "queries", "above": 28, "below": 0}])
+    );
+    // It is usual now, and nothing is left to be told.
+    assert_eq!(play(&m, &mut h, 61..98), vec![]);
+    assert_eq!(m.status()["learning_anew"], 0);
+}
+
+/// A connection is counted when it begins, and a completed one when it ends.
+#[test]
+fn a_connection_that_ends_an_hour_later_is_the_same_one() {
+    // One each second hour, the last of them over midnight.
+    let every = |d: usize, first: usize| -> Vec<std::ops::Range<usize>> {
+        let more = (0..5).map(|i| (first + 2 * i) % 24).map(|h| h..h + 1);
+        only_in(8..16)
+            .into_iter()
+            .chain(more.filter(|_| d >= 40))
+            .collect()
+    };
+    let mut h = exact(90, |d| {
+        let usual = also(d, 99, 0..6);
+        [
+            every(d, 18),
+            usual.clone(),
+            every(d, 17),
+            usual.clone(),
+            usual,
+        ]
+    });
+    let told = run(&mut h, &Habits::default(), 90);
+    let rules: Vec<&str> = told.iter().map(|r| r.1.rule).collect();
+    assert_eq!(rules, [PROVED], "{told:#?}");
+}
+
+#[test]
+fn more_of_one_does_not_explain_less_of_the_other() {
+    let set = Habits {
+        less: true,
+        ..Habits::default()
+    };
+    // Both more at night, and later less by day. Of the completed ones less in 56 hours,
+    // which is not told; of those begun in 70.
+    let mut h = exact(90, |d| {
+        let usual = also(d, 99, 0..6);
+        let but = |from: usize| match d {
+            0..40 => usual.clone(),
+            40..60 => also(d, 40, 0..6),
+            _ => vec![0..6, from..16],
+        };
+        [
+            but(12),
+            usual.clone(),
+            but(13),
+            usual.clone(),
+            usual.clone(),
+        ]
+    });
+    let told = run(&mut h, &set, 90);
+    let rules: Vec<&str> = told.iter().map(|r| r.1.rule).collect();
+    assert_eq!(rules, [PROVED, LOOSE], "{told:#?}");
+    assert!(told[1].1.summary.contains("had less than"));
 }
 
 // From here on with events, through the series.
@@ -1116,7 +1604,8 @@ fn guests_are_not_in_the_file() {
         while m.look(&book, None, wall, now) {}
         let n = m.reports().reports.len();
         if n > 0 {
-            m.accept(&host(10), "ann", "works at night", wall).unwrap();
+            m.accept(&host(10), PROVED, "ann", "works at night", wall)
+                .unwrap();
         }
         assert!(m.save());
         book.work(now, true);

@@ -62,7 +62,7 @@ pub use book::Book;
 pub use key::{Feature, Key, Kind};
 pub use list::list;
 pub use memory::Settings as Habits;
-pub use memory::{Changes, Memory};
+pub use memory::{Changes, Hours, Memory};
 #[doc(hidden)]
 pub use memory::{Counts, moving};
 pub use slow::Settings as Slow;

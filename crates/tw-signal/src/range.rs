@@ -188,15 +188,33 @@ impl Reference {
 
     /// The same from more days, and split into the hours of the week if `fine`. What is
     /// outside of a band here counts as its edge. So nothing can be usual by the new one
-    /// that is outside by this one, however slowly it came.
+    /// that is outside by this one, however slowly it came. An hour of which too few are
+    /// known keeps the band it has here, or nobody would watch it.
     pub fn finer(&self, days: &[&Day], fine: bool, edge: Edge) -> Option<Reference> {
         let more = 1.0 + edge.beyond / 100.0;
-        Self::from(days, if fine { FINE } else { COARSE }, |d, h, n| {
-            let b = self.hours[d.slot(h, self.hours.len())];
+        let own = |d: &Day, h| self.hours[d.slot(h, self.hours.len())];
+        let places = if fine { FINE } else { COARSE };
+        let mut new = Self::from(days, places, |d, h, n| {
+            let b = own(d, h);
             let high = (b.high() as f64 * more) as u64;
             let low = (b.low() as f64 / more).ceil() as u64;
             n.clamp(low, high.max(edge.least - 1).max(low))
-        })
+        })?;
+        // A week has every hour of it.
+        for date in 0..7 {
+            let d = Day {
+                date,
+                hours: vec![],
+                whole: true,
+            };
+            for h in 0..24 {
+                let b = &mut new.hours[d.slot(h, places)];
+                if b.samples() < SAMPLES {
+                    *b = own(&d, h);
+                }
+            }
+        }
+        Some(new)
     }
 
     fn from(

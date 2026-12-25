@@ -83,6 +83,8 @@ pub struct Home {
     pub hosts: BTreeMap<Key, Vec<Hour>>,
     /// Failed sign-ins by hour.
     pub accounts: BTreeMap<Key, Vec<Option<u64>>>,
+    /// Sign-ins that worked.
+    pub logins: BTreeMap<Key, Vec<Option<u64>>>,
     /// What is told of it ends here, in hours.
     pub end: usize,
 }
@@ -102,7 +104,14 @@ impl Counts for Home {
 
     fn hours(&self, k: &Key, f: Feature) -> Option<Series> {
         let values: Vec<Option<u64>> = if let Some(a) = self.accounts.get(k) {
-            a.clone()
+            let mut all = a.clone();
+            // Events are all of them, whether or not they failed.
+            if let (Feature::Events, Some(l)) = (f, self.logins.get(k)) {
+                for (n, more) in all.iter_mut().zip(l) {
+                    *n = n.zip(*more).map(|(n, m)| n + m);
+                }
+            }
+            all
         } else {
             let i = FEATURES.iter().position(|x| *x == f)?;
             let all = self.hosts.get(k)?.iter();
@@ -215,8 +224,8 @@ pub fn home(seed: u64, days: usize, ways: Ways) -> Home {
     });
     Home {
         hosts: hosts.collect(),
-        accounts: BTreeMap::new(),
         end: days * 24,
+        ..Home::default()
     }
 }
 
