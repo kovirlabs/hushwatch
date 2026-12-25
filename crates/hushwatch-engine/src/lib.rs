@@ -22,6 +22,7 @@ pub mod keep;
 pub mod page;
 pub mod platform;
 pub mod respond;
+pub mod rhythms;
 pub mod run;
 pub mod series;
 pub mod tail;

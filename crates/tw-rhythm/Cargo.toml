@@ -1,0 +1,17 @@
+[package]
+name = "tw-rhythm"
+description = "Finds rhythms in irregular event times"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+tw-testgen.workspace = true
+serde_json.workspace = true

@@ -725,6 +725,7 @@ dependencies = [
  "flate2",
  "hushwatch-index-server",
  "hushwatch-index-store",
+ "ipnet",
  "jiff",
  "rustix",
  "rustls",
@@ -739,6 +740,8 @@ dependencies = [
  "tw-device",
  "tw-event",
  "tw-ingest",
+ "tw-key",
+ "tw-rhythm",
  "tw-rules",
  "tw-signal",
  "tw-template",
@@ -2167,6 +2170,14 @@ dependencies = [
  "tw-ingest",
  "tw-rules",
  "ureq",
+]
+
+[[package]]
+name = "tw-rhythm"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "tw-testgen",
 ]
 
 [[package]]

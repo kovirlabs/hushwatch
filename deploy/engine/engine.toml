@@ -149,6 +149,15 @@ consume = true
 # always_hours = 6       # whoever is silent for longer at times is not judged
 # job_late_minutes = 60  # how late a backup may begin
 
+# Devices that ask somebody outside again and again after about the same time,
+# grouped by TLS client fingerprint and by address. Log only. Off unless switched
+# on, because it keeps when a device asked whom; see docs/status/D6.md. All
+# settings are in crates/hushwatch-engine/src/rhythms.rs. Guests are left out.
+# [rhythms]
+# enabled = true
+# learn_days = 14               # nothing is reported before; what is there is usual
+# ignore = ["192.0.2.0/24"]     # networks outside not to look at: VPN, time servers
+
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
 wazuh_rules = ["100102"]
