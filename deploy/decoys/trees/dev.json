@@ -1,0 +1,32 @@
+{
+  "device.node_id": "dev",
+  "ip.ignorelist": [
+    "127.0.0.1"
+  ],
+  "logger": {
+    "class": "PyLogger",
+    "kwargs": {
+      "formatters": {
+        "plain": {
+          "format": "%(message)s"
+        }
+      },
+      "handlers": {
+        "file": {
+          "class": "logging.handlers.RotatingFileHandler",
+          "filename": "/raw/canary.log",
+          "maxBytes": 1000000,
+          "backupCount": 1
+        }
+      }
+    }
+  },
+  "ssh.enabled": true,
+  "ssh.port": 22,
+  "ssh.version": "SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5",
+  "redis.enabled": true,
+  "redis.port": 6379,
+  "git.enabled": true,
+  "git.port": 9418,
+  "redis.max_arg_length": 200
+}
