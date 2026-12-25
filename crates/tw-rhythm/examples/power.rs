@@ -159,7 +159,7 @@ fn chance(kind: &str, r: &mut Rng) -> Vec<(f64, usize)> {
         match kind {
             "even rate" => t += wait(r, mean),
             "rate that changes" => {
-                let slow = if (t / (mean * 40.0)) as u64 % 2 == 0 {
+                let slow = if ((t / (mean * 40.0)) as u64).is_multiple_of(2) {
                     1.0
                 } else {
                     6.0

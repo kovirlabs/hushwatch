@@ -103,14 +103,17 @@ fn chance_is_no_rhythm() {
 /// Awake for sixteen hours and busier in the evening: not a beat of twelve hours.
 #[test]
 fn the_day_of_a_person_is_no_rhythm() {
-    for seed in 0..100 {
+    for seed in 0..200 {
         let mut r = Rng::new(seed);
         let (mut v, mut t) = (vec![], 0.0);
         while v.len() < 128 {
             t += wait(&mut r, 5000.0);
             let hour = (t / 3600.0) % 24.0;
             if hour < 7.0 {
-                t += (7.0 - hour) * 3600.0;
+                // The first thing in the morning. With the evening this makes two
+                // times a day, which twelve hours fit better than a day does.
+                t += (7.0 - hour + even(&mut r) / 5.0) * 3600.0;
+                v.push(t);
             } else if hour >= 17.0 || even(&mut r) > 0.6 {
                 v.push(t);
             }
@@ -131,6 +134,19 @@ fn an_exact_beat_has_its_own_period_and_not_a_part_of_it() {
             let f = find(&micros(&v), &Search::default()).unwrap();
             assert!(close(f.period, period), "{period} {n}: {f:?}");
         }
+    }
+}
+
+/// Only the look at the grid leaves them out.
+#[test]
+fn a_real_beat_of_twelve_hours_is_found() {
+    for (jitter, n) in [(0.0, 8), (0.1, 20)] {
+        let v = beats(&mut Rng::new(1), 43_000.0, jitter, true, n);
+        let f = find(&micros(&v), &Search::default());
+        assert!(
+            f.is_some_and(|f| close(f.period, 43_000.0)),
+            "{jitter}: {f:?}"
+        );
     }
 }
 

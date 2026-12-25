@@ -9,6 +9,10 @@ const FINE: usize = 4;
 /// and those next to it that are left out because the peak reaches there.
 const AROUND: usize = 16;
 const BESIDE: usize = 2;
+/// Seconds of a day. People, and jobs that are started for them, have times of the
+/// day, so there is a grid of a day and of half a day in much that has no rhythm
+/// of its own.
+const DAY: f64 = 86_400.0;
 
 /// Adds up the events as if each were a hand of a clock that turns once in
 /// `period` seconds, squares it and divides by their number. For events by
@@ -63,7 +67,8 @@ pub fn by_phase(sorted: &[i64], s: &Search) -> Option<Rhythm> {
                 continue;
             }
             let surprise = surprise(p / noise(&all, f - low), tries);
-            if best.is_some_and(|b| surprise <= b.surprise) {
+            let turns = f as f64 / FINE as f64;
+            if best.is_some_and(|b| surprise <= b.surprise) || of_a_day(turns, span) {
                 continue;
             }
             if let Some(period) = slowest(&at, 1.0 / (f as f64 * step), p, s.longest) {
@@ -80,6 +85,14 @@ pub fn by_phase(sorted: &[i64], s: &Search) -> Option<Rhythm> {
         }
     }
     best
+}
+
+/// Whether something that turns so often in `span` cannot be told from the first
+/// two tones of a day. Such a beat can still be found by its gaps.
+fn of_a_day(turns: f64, span: f64) -> bool {
+    [1.0, 2.0]
+        .iter()
+        .any(|k| (turns - k * span / DAY).abs() < BESIDE as f64)
 }
 
 /// The period of which this may be an overtone, and whether that is slower than
