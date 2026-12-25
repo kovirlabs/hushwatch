@@ -11,8 +11,9 @@ use tw_event::{Event, FingerprintKind, Source, came_from, proto};
 
 pub(crate) struct Fact {
     pub key: Key,
-    /// Something that is hard to forge shows that it exists: it took part in a
-    /// TCP connection after the other side had answered, say.
+    /// More than a lone forged packet shows that it exists: it took part in a
+    /// TCP connection after the other side had answered, say. Whoever can send
+    /// both sides past the sensor can fake that, too.
     pub strong: bool,
     pub vlan: Option<u16>,
     pub adds: Vec<(Feature, u64)>,
