@@ -1,5 +1,5 @@
 //! Which devices are on the network: one record for each, kept over restarts.
-//! It raises no alarm and tells nobody anything by itself.
+//! What is new about them is reported, log only (`tell.rs`).
 //!
 //! **Identity.** The hardware address is the key. Everything else is evidence
 //! beside it: names, addresses with the time they were held, DHCP habits,
@@ -42,7 +42,9 @@ mod book;
 mod device;
 mod guests;
 mod list;
+mod news;
 mod register;
+mod tell;
 mod view;
 
 pub use book::{Book, Done, Order, Request, carry_out};
@@ -50,6 +52,7 @@ pub use device::{Address, Device, Dhcp, How, Name, NamedBy, Offer, Talk, To};
 pub use guests::{Guests, Who};
 pub use list::{Suggestion, list, read, suggestions};
 pub use register::{Change, Register, What};
+pub use tell::Handed;
 pub use view::{Snapshot, View};
 
 use ipnet::IpNet;
@@ -65,6 +68,9 @@ pub(crate) const DAY: i64 = 86_400 * SECOND;
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     pub enabled: bool,
+    /// Whether what is new is reported. Without it the record is kept all the
+    /// same, and nothing is learned for the reports.
+    pub reports: bool,
     /// Devices with an address from their maker.
     pub devices: usize,
     /// Devices with an address that was made up, as phones do. They have places
@@ -105,6 +111,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             enabled: true,
+            reports: true,
             devices: 500,
             made_up: 250,
             made_up_days: 7,

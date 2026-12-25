@@ -1,6 +1,6 @@
 [package]
 name = "tw-device"
-description = "The record of which devices are on the network, without alarms"
+description = "The record of which devices are on the network"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 tw-event.workspace = true
+tw-rules.workspace = true
 fs4.workspace = true
 ipnet.workspace = true
 jiff.workspace = true

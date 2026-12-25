@@ -124,6 +124,7 @@ consume = true
 # guest_vlans = [50]                  # in addition to the networks
 # dhcp_servers = ["192.0.2.1"]        # leases of others are not believed
 # routers = ["00:00:5e:00:00:01"]    # hardware addresses; far fewer disputes
+# reports = true                      # what is new about them, log only
 
 # Behaviour over time: counts by hour and minute, and what is usual for an hour
 # of the week. It reports nothing. Off unless switched on, because it tells who

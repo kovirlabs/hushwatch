@@ -12,6 +12,7 @@
 
 use crate::device::Device;
 use crate::register::{Change, General, Register, What};
+use crate::tell::Handed;
 use crate::view::Snapshot;
 use crate::{SECOND, Settings};
 use ipnet::IpNet;
@@ -49,6 +50,8 @@ const COMMAND: &str = "the command line";
 pub enum Order {
     /// The device is known. With a name, it is called that from now on.
     Confirm { mac: Mac, name: Option<String> },
+    /// It does one thing only, as a camera or a plug does, or not.
+    Single { mac: Mac, yes: bool },
     /// Forget it and everything about it.
     Delete { mac: Mac },
 }
@@ -359,6 +362,17 @@ impl Book {
         }
     }
 
+    /// Reports to be stored. They are in the files already, so call it after
+    /// [`Book::work`], and [`Book::stored`] when the index has them. `all` is
+    /// for the end.
+    pub fn reports(&self, now: Instant, all: bool) -> Handed {
+        self.register().hand_out(now, all)
+    }
+
+    pub fn stored(&self, handed: &Handed, now: Instant) {
+        self.register().stored(handed, now);
+    }
+
     /// Returns the names of files that could not be written or removed.
     ///
     /// The general file comes last, and only when all else is on the disk. It
@@ -451,6 +465,10 @@ fn obey(
             let what = name.as_ref().map_or(What::Confirmed, |_| What::Named);
             (what, *mac, r.confirm(*mac, name.as_deref(), wall, now))
         }
+        Order::Single { mac, yes } => {
+            let what = if *yes { What::Single } else { What::Several };
+            (what, *mac, r.single(*mac, *yes, now))
+        }
         Order::Delete { mac } => {
             let done = r.delete(*mac, now);
             let what = done.as_ref().map_or(What::Missing, |_| What::Deleted);
@@ -490,7 +508,9 @@ fn collect(r: &mut Register, now: Instant, all: bool) -> Due {
     let old = |t: Instant| all || pressed(t) || now.saturating_duration_since(t) >= SAVE;
     let mut left = false;
     for (m, d) in &mut r.devices {
-        let Some(t) = d.unsaved.filter(|t| old(*t)) else {
+        // A report waits until it is in the file.
+        let presses = d.it.news.presses();
+        let Some(t) = d.unsaved.filter(|t| presses || old(*t)) else {
             continue;
         };
         if due.files.len() >= AT_ONCE && !all {
@@ -498,6 +518,7 @@ fn collect(r: &mut Register, now: Instant, all: bool) -> Due {
             continue;
         }
         d.it.watched = watched;
+        d.it.news.writes();
         // Nothing in it can fail to be written as JSON.
         if let Ok(b) = serde_json::to_vec(&d.it) {
             d.writing = d.unsaved.take();
@@ -507,8 +528,10 @@ fn collect(r: &mut Register, now: Instant, all: bool) -> Due {
     // The clock is in it, so it is written now and then in any case.
     let g = &mut r.general;
     let behind = watched - g.it.watched >= SAVE.as_secs() as i64 * SECOND;
-    if all || behind || g.unsaved.is_some_and(old) {
+    let presses = g.it.full.iter().any(|c| c.state.unwritten());
+    if all || behind || presses || g.unsaved.is_some_and(old) {
         g.it.watched = watched;
+        g.it.full.iter_mut().for_each(|c| c.state.writes());
         if let Ok(b) = serde_json::to_vec(&g.it) {
             g.writing = g.unsaved.take();
             due.files.push((GENERAL.into(), b));
@@ -531,9 +554,16 @@ fn written(r: &mut Register, failed: &[String]) {
     if again(GENERAL) {
         g.unsaved = since.or(g.unsaved);
     }
+    let done = !again(GENERAL);
+    g.it.full.iter_mut().for_each(|c| c.state.wrote(done));
     for (m, d) in &mut r.devices {
         let since = d.writing.take();
-        if since.is_some() && again(&file_of(*m)) {
+        if since.is_none() {
+            continue;
+        }
+        let done = !again(&file_of(*m));
+        d.it.news.wrote(done);
+        if !done {
             d.unsaved = since;
         }
     }
@@ -781,5 +811,114 @@ mod tests {
         assert!(s.devices.is_empty() && !d.file());
         // Whoever holds a copy can see that it is an old one.
         assert!(s.version == b.version() && s.version != before);
+    }
+
+    #[test]
+    fn a_mark_is_not_set_before_it_is_in_the_file() {
+        let mark = |yes| Order::Single { mac: A, yes };
+        for file in [file_of(A).as_str(), GENERAL] {
+            let d = Disk::new();
+            for _ in 0..2 {
+                let b = d.open();
+                block(Some((Step::Write, file)));
+                order(&b, mark(true));
+                assert_eq!(b.done(), (vec![], true), "{file}");
+                assert!(b.snapshot().is_none());
+                drop(b);
+            }
+            block(None);
+            let b = d.open();
+            order(&b, mark(true));
+            assert!(b.done().0[0].done);
+            drop(b);
+            let b = d.open();
+            let r = b.register();
+            assert!(r.get(A).unwrap().single);
+            let c = r.snapshot().changes;
+            assert_eq!((c.len(), c[0].what), (1, What::Single), "{file}");
+        }
+    }
+
+    /// A device sees more than there is room for, and is known long enough.
+    fn with_reports(d: &Disk) -> Book {
+        let b = d.open();
+        let mut r = b.register();
+        let now = Instant::now();
+        r.single(A, true, now).unwrap();
+        let item = crate::news::Item {
+            key: "a.example".into(),
+            text: "a.example".into(),
+            basis: crate::news::Basis::Connection,
+            doubt: false,
+            macs: vec![],
+            addrs: vec![],
+            seen: Value::Null,
+        };
+        r.devices.get_mut(&A).unwrap().touch(now);
+        let d = &mut r.devices.get_mut(&A).unwrap().it;
+        crate::news::add(
+            &mut d.news.cases,
+            crate::news::What::Name,
+            WALL,
+            crate::news::COVERS,
+            Some(item),
+        );
+        crate::news::count_full(&mut r.general.it.full, WALL);
+        r.general.touch(now);
+        drop(r);
+        b
+    }
+
+    fn rules(b: &Book) -> Vec<&'static str> {
+        let all = b.reports(Instant::now(), true).reports;
+        all.iter().map(|r| r.rule).collect()
+    }
+
+    #[test]
+    fn a_report_is_not_told_before_it_is_in_the_file() {
+        const BOTH: [&str; 2] = ["devices_full", "new_destination"];
+        // The general file waits for all others.
+        let a = file_of(A);
+        let none: &[&str] = &[];
+        for (file, told) in [(a.as_str(), none), (GENERAL, &BOTH[1..])] {
+            let d = Disk::new();
+            let b = with_reports(&d);
+            assert!(rules(&b).is_empty());
+            block(Some((Step::Write, file)));
+            for _ in 0..3 {
+                work(&b);
+                assert_eq!(rules(&b), told, "{file}");
+            }
+            // What was told is there after a kill.
+            drop(b);
+            let b = d.open();
+            assert_eq!(rules(&b), told, "{file}");
+            drop(b);
+            // Without one, all is told as soon as it can be written, and not
+            // only after five minutes.
+            let d = Disk::new();
+            let b = with_reports(&d);
+            block(Some((Step::Write, file)));
+            work(&b);
+            block(None);
+            let now = Instant::now();
+            b.work(now, WALL, now, false);
+            assert_eq!(rules(&b), BOTH, "{file}");
+        }
+    }
+
+    #[test]
+    fn what_grows_while_it_is_written_is_written_again() {
+        let d = Disk::new();
+        let b = with_reports(&d);
+        let now = Instant::now();
+        let due = collect(&mut b.register(), now, false);
+        crate::news::count_full(&mut b.register().general.it.full, WALL);
+        let c = b.register().general.it.full[0].clone();
+        assert!(!c.state.due(now, Duration::ZERO), "it is on its way");
+        let failed = b.write(due);
+        written(&mut b.register(), &failed);
+        let full = b.register().general.it.full[0].clone();
+        assert!(full.state.due(now, Duration::ZERO) && full.state.unwritten());
     }
 }

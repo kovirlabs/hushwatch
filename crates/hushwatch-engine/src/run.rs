@@ -668,6 +668,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
     let mut marks: BTreeMap<usize, VecDeque<(Instant, Place)>> = BTreeMap::new();
     let mut batch = Waiting::default();
     let mut due: Option<Due> = None;
+    let mut handed: Option<tw_device::Handed> = None;
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
     let mut tries_left = 5;
@@ -701,9 +702,15 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
         }
         let recorded = lock(&s.recorded);
         let may_save = recorded.may_save();
-        // It reports nothing, so it need not wait for the index.
+        // The record need not wait for the index: a report is in its files until
+        // the index has it.
         if let Some(d) = s.devices.as_ref().filter(|_| may_save) {
             d.work(round, now_micros(), Instant::now(), ended);
+            if handed.is_none() {
+                let h = d.reports(Instant::now(), ended);
+                batch.found.extend(h.reports.iter().map(Doc::lasting));
+                handed = Some(h);
+            }
         }
         if let Some(b) = &s.series {
             b.clock(now_micros(), Instant::now());
@@ -762,6 +769,13 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             let may_save = lock(&s.recorded).may_save();
             let failed = if may_save { d.write(&dir) } else { d.put_off() };
             lock(c).written(&failed);
+        }
+        if let (Some(d), Some(h)) = (&s.devices, handed.take()) {
+            d.stored(&h, Instant::now());
+            // A report was handed out, so where reading began is on the disk.
+            if ended && lock(&s.recorded).may_save() {
+                d.work(round, now_micros(), Instant::now(), true);
+            }
         }
         let now = Instant::now();
         let mut changed = false;
