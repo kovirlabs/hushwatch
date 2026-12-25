@@ -23,6 +23,11 @@ pub struct Place {
     /// or, for a file of a day, made of the day and where the line begins.
     /// A line that is read again has the same number or a higher one. 0 if it
     /// is not known: the place was recorded before lines were counted.
+    ///
+    /// At offset 0 no line ends: reading began there. Then this is the number
+    /// before the first line, never 0, or 0 in a file of a day whose lines have
+    /// their numbers by their place. Versions that do not know of this go on
+    /// with the first and take the second for not known, which is safe.
     #[serde(default)]
     pub line: u64,
     /// Tells the file from another one in its place: a hash of its beginning.
@@ -72,6 +77,10 @@ pub struct Tail {
     head: u32,
     /// Inside a line that was too long: drop up to its end.
     skipping: bool,
+    /// The place where reading begins is still to be told.
+    telling: bool,
+    /// It has just been told, and `buf` has lines nobody was given.
+    held: bool,
     /// It has been rotated; one more look, in case a line came just before.
     over: bool,
     /// Whether the input has a file for each day, and how old one may be.
@@ -91,6 +100,9 @@ pub struct Tail {
     pub truncated: u64,
     /// Set when the file of the recorded place could not be found again.
     pub lost_place: bool,
+    /// Where reading began, if there was no place to go on from; see
+    /// [`Tail::tell_start`].
+    pub start: Option<Place>,
     /// Files that were not read, or not to their end, and what to say of them.
     pub not_read: u64,
     pub notes: Vec<String>,
@@ -152,6 +164,8 @@ impl Tail {
             known: 0,
             head: 0,
             skipping: false,
+            telling: false,
+            held: false,
             over: false,
             days,
             day: 0,
@@ -162,6 +176,7 @@ impl Tail {
             broken: None,
             truncated: 0,
             lost_place: false,
+            start: None,
             not_read: 0,
             notes: vec![],
         };
@@ -224,7 +239,8 @@ impl Tail {
             self.lines = p.line;
             let base = before_first(day);
             let own = day != 0 && p.line > base && p.line - base <= p.offset;
-            self.base = own.then_some(base);
+            let start = p.day != 0 && p.offset == 0 && p.line == 0;
+            self.base = (own || start).then_some(base);
         }
     }
 
@@ -253,8 +269,17 @@ impl Tail {
     pub fn number_after(mut self, known: u64) -> Tail {
         self.known = known;
         if self.lines == 0 {
-            self.lines = known;
+            // Not 0, which stands for "not known" in a place.
+            self.lines = known.max(1);
         }
+        self
+    }
+
+    /// If there is no place to go on from, puts the one where reading begins in
+    /// `start` before any line is handed over: that [`Tail::read`] returns none,
+    /// so that the place can be recorded first. Call it last.
+    pub fn tell_start(mut self) -> Tail {
+        self.telling = self.file.is_none();
         self
     }
 
@@ -395,7 +420,8 @@ impl Tail {
         let id = *id;
         let at = self.offset + self.buf.len() as u64;
         let rotated = || std::fs::metadata(&self.path).is_ok_and(|m| file_id(&m) != id);
-        let had = self.buf.len();
+        // What is held counts as new.
+        let had = if self.held { 0 } else { self.buf.len() };
         if self.broken.is_none() {
             match f.read(at, 256 << 10, &mut self.buf) {
                 Ok(Some(_)) => {}
@@ -408,12 +434,25 @@ impl Tail {
                 Err(e) => return Err(e),
             }
         }
+        self.held = false;
         let got = self.buf.len() - had;
         if let Source::Plain(f) = f
             && self.head == 0
             && got > 0
         {
             self.head = head_of(f)?;
+        }
+        // Without a head there is no whole line yet, and nothing to know it by.
+        if self.telling && got > 0 && self.offset == 0 && self.head != 0 {
+            self.start = Some(Place {
+                file: id,
+                offset: 0,
+                line: self.base.map_or(self.lines, |_| 0),
+                head: self.head,
+                day: self.day,
+            });
+            (self.telling, self.held, self.busy) = (false, true, true);
+            return Ok(0);
         }
         if got == 0 {
             let f = &*f;
@@ -489,7 +528,8 @@ impl Tail {
 
     /// Bytes that have not been read. Compressed files count as they are.
     pub fn behind(&self) -> u64 {
-        let at = self.offset + self.buf.len() as u64;
+        let had = if self.held { 0 } else { self.buf.len() };
+        let at = self.offset + had as u64;
         let len = match &self.file {
             Some((f, _)) if f.packed() => return f.bytes() + self.ahead,
             Some((f, _)) => f.bytes(),
@@ -627,6 +667,64 @@ mod tests {
         assert_eq!(v.len(), 4);
     }
 
+    /// Reads to the end, and returns where it began and the numbered lines.
+    fn told(t: Tail) -> (Option<Place>, Vec<(u64, String, Place)>) {
+        let mut t = t.tell_start();
+        let mut v = vec![];
+        for _ in 0..60 {
+            let before = t.start;
+            let add = |l: Vec<u8>, x: Place| v.push((x.line, String::from_utf8(l).unwrap(), x));
+            let n = t.read(add).unwrap();
+            if t.start != before {
+                assert!(n == 0 && v.is_empty(), "a line came before the start");
+                assert!(t.busy() && t.behind() > 0);
+            }
+        }
+        (t.start, v)
+    }
+
+    #[test]
+    fn from_where_it_began_lines_have_the_same_numbers() {
+        for known in [0, 1, 70] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("a.json");
+            let tail = |from, known| Tail::new(p.clone(), from).number_after(known);
+            // Nothing to tell of a file that is not there, is empty, or has half
+            // a line.
+            assert_eq!(told(tail(None, known)), (None, vec![]));
+            append(&p, "");
+            assert_eq!(told(tail(None, known)), (None, vec![]));
+            append(&p, "a");
+            assert_eq!(told(tail(None, known)), (None, vec![]));
+            append(&p, "\nb\nc");
+            let (start, first) = told(tail(None, known));
+            let start = start.unwrap();
+            assert!(start.offset == 0 && start.line > 0 && start.head != 0);
+            assert_eq!(texts(&first), ["a", "b"]);
+            assert!(first[0].0 > known);
+            assert!(first[0].2.is_after(&start));
+            append(&p, "c\nd\n");
+            // Whatever was saved in between, and also when it was renamed.
+            for remembered in [known, first[0].0, first[1].0] {
+                let (again, v) = told(tail(Some(start), remembered));
+                assert_eq!(again, None, "it has one");
+                assert_eq!(v[..2], first);
+                assert_eq!((v[2].0, v.len()), (first[1].0 + 1, 4));
+            }
+            std::fs::rename(&p, d.path().join("old")).unwrap();
+            append(&p, "e\n");
+            let (_, v) = told(tail(Some(start), first[1].0));
+            assert_eq!(v[..2], first);
+            assert_eq!(texts(&v), ["a", "b", "cc", "d", "e"]);
+            // Another one in its place: a new start, above all that is known.
+            std::fs::remove_file(d.path().join("old")).unwrap();
+            let t = tail(Some(start), 90);
+            assert!(t.lost_place);
+            let (start, v) = told(t);
+            assert_eq!((start.unwrap().line, v[0].0), (90, 91));
+        }
+    }
+
     #[test]
     fn a_line_without_end_does_not_fill_memory() {
         let d = tempfile::tempdir().unwrap();
@@ -758,6 +856,50 @@ mod tests {
                 assert!(again.iter().all(|x| x.2.is_after(&from.2)));
             }
         }
+    }
+
+    #[test]
+    fn from_where_it_began_lines_of_a_day_have_the_same_numbers() {
+        let a = Alerts::new();
+        a.rotate("24", "a\nb\n");
+        let base = before_first(day_of(
+            &mut File::open(a.live()).unwrap(),
+            &a.tail(None).list(),
+        ));
+        // Also if somebody remembers more than there can be: the clock was put
+        // back, or the places were deleted.
+        for known in [0, 7, base + 1, base + 1000] {
+            let (start, first) = told(a.tail(None).number_after(known));
+            let start = start.unwrap();
+            assert_eq!((start.offset, start.line == 0), (0, known < base));
+            assert_eq!(first[0].0, known.max(base) + 1);
+            let last = first[1].0;
+            let again = |from, remembered| told(a.tail(Some(from)).number_after(remembered));
+            for remembered in [known, first[0].0, last] {
+                assert_eq!(again(start, remembered), (None, first.clone()));
+            }
+        }
+        let (start, first) = told(a.tail(None).number_after(0));
+        append(&a.day("24"), "c\n");
+        a.compress("24");
+        a.rotate("25", "d\n");
+        // Later ones may have been read, too.
+        for remembered in [0, first[1].0, before_first(first[0].2.day + (1 << 10)) + 1] {
+            let (_, v) = told(a.tail(start).number_after(remembered));
+            assert_eq!(texts(&v), ["a", "b", "c", "d"]);
+            assert_eq!((v[0].0, v[1].0), (first[0].0, first[1].0));
+            assert_eq!(v[3].0, before_first(v[3].2.day) + 1);
+        }
+        // Gone: the next file has a start of its own, though it is compressed.
+        std::fs::remove_file(a.0.path().join("2026/Dec/ossec-alerts-24.json.gz")).unwrap();
+        a.compress("25");
+        a.rotate("26", "e\n");
+        let t = a.tail(start).number_after(first[1].0);
+        assert!(t.lost_place);
+        let (start, v) = told(t);
+        assert_eq!(texts(&v), ["d", "e"]);
+        assert_eq!(start.unwrap().day, v[0].2.day);
+        assert_eq!(told(a.tail(start).number_after(v[1].0)).1, v);
     }
 
     #[test]
