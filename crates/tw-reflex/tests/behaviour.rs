@@ -10,7 +10,7 @@ fn warmed(seed: u64) -> (HostReflex<1>, Rng, f64) {
     let mut r = Rng(seed);
     let mut h = host();
     let mut t = 0.0;
-    for _ in 0..3000 {
+    for _ in 0..9000 {
         h.tick(Now(at(t)), [20.0 + r.gauss()]);
         t += TICK;
     }

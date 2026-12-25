@@ -40,6 +40,38 @@ impl Baseline {
     }
 }
 
+/// The highest level that was usual lately. Learning a silence does not lower it,
+/// so a host that comes back is still known.
+#[derive(Debug, Clone, Default)]
+pub struct Remembered {
+    high: Baseline,
+    /// Samples since one was as high as that.
+    since: u32,
+}
+
+impl Remembered {
+    /// Spreads above it; `z`, those above what is usual now, if that is less or
+    /// nothing is remembered yet.
+    pub fn above(&self, z: f64, x: f64, min_std: f64) -> f64 {
+        self.high.score(x, min_std, 1).map_or(z, |high| high.min(z))
+    }
+
+    /// Once for each sample, learned or not. `now` takes its place if it is higher,
+    /// or if no sample was as high for `keep` of them.
+    pub fn update(&mut self, now: &Baseline, x: f64, warmup: u32, keep: u32) {
+        self.since = if x >= self.high.mean {
+            0
+        } else {
+            self.since.saturating_add(1)
+        };
+        let better = self.high.n == 0 || now.mean >= self.high.mean;
+        if now.n >= warmup.max(1) && (better || self.since > keep) {
+            self.high = now.clone();
+            self.since = 0;
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Drift {
     Up,

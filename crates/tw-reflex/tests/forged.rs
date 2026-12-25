@@ -237,13 +237,13 @@ fn forged_touches_neither_stop_nor_start_learning() {
         let mut r = Rng(7);
         let mut h = HostReflex::new(config(FEATURES), Now(T0));
         let mut seen = Vec::new();
-        for i in 0..2000 {
+        for i in 0..10_000 {
             let t = f64::from(i) * 10.0;
-            if forge && (600..1800).contains(&i) {
+            if forge && (8600..9800).contains(&i) {
                 hit(&mut h, t - 1.0, Evidence::one_way(20.0));
             }
             // Rises, but so little that it takes the slow detector.
-            let more = if i > 1000 { 1.5 } else { 0.0 };
+            let more = if i > 9000 { 1.5 } else { 0.0 };
             let level = |h: &HostReflex<2>| h.level(Now(at(t)));
             h.tick(Now(at(t)), [20.0 + more + r.gauss(), 5.0 + r.gauss()]);
             seen.push(level(&h) == ACT);

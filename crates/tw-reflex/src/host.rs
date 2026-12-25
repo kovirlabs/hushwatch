@@ -2,7 +2,7 @@
 
 use crate::Now;
 use crate::config::Config;
-use crate::detect::{Baseline, Cusum, Drift};
+use crate::detect::{Baseline, Cusum, Drift, Remembered};
 use crate::evidence::{Basis, Evidence};
 use crate::track::{Level, Track};
 use std::sync::Arc;
@@ -31,7 +31,10 @@ pub struct OddTimes {
 struct Channel {
     fast: Baseline,
     slow: Baseline,
+    before: Remembered,
     cusum: Cusum,
+    /// The same for what is above the remembered level, too.
+    cusum_proven: Cusum,
     /// What this feature itself has contributed. Only this, and proven evidence,
     /// stops it from learning.
     odd: Track,
@@ -50,6 +53,7 @@ pub struct HostReflex<const N: usize> {
     any: Track,
     told: Level,
     odd_times: OddTimes,
+    ticks: u32,
 }
 
 impl<const N: usize> HostReflex<N> {
@@ -59,7 +63,9 @@ impl<const N: usize> HostReflex<N> {
             channels: std::array::from_fn(|_| Channel {
                 fast: Baseline::default(),
                 slow: Baseline::default(),
+                before: Remembered::default(),
                 cusum: Cusum::default(),
+                cusum_proven: Cusum::default(),
                 odd: Track::new(now),
                 frozen: 0,
             }),
@@ -67,6 +73,7 @@ impl<const N: usize> HostReflex<N> {
             any: Track::new(now),
             told: Level::Quiet,
             odd_times: OddTimes::default(),
+            ticks: 0,
         }
     }
 
@@ -110,26 +117,33 @@ impl<const N: usize> HostReflex<N> {
         let mut odd = [Level::Quiet; N];
         for (i, c) in self.channels.iter_mut().enumerate() {
             let f = &set.features[i];
-            let (mut up, mut down) = (0.0, 0.0);
+            let mut all = 0.0;
+            // Less than usual proves nothing: a host falls silent when it is
+            // switched off, or when somebody else keeps it from the network. So
+            // when it returns to what was usual before, that proves nothing either.
+            let mut above = 0.0;
+            let charge = |z: f64| (z - set.z_floor).clamp(0.0, set.z_cap);
             if let Some(z) = c.fast.score(x[i], f.min_std, set.fast_warmup) {
-                let charge = (z.abs() - set.z_floor).clamp(0.0, set.z_cap);
-                *(if z > 0.0 { &mut up } else { &mut down }) += charge;
+                all += charge(z.abs());
+                above += charge(c.before.above(z, x[i], f.min_std));
             }
             if let Some(z) = c.slow.score(x[i], f.min_std, set.slow_warmup) {
-                match c.cusum.push(z, set.cusum_k, set.cusum_h, set.cusum_clip) {
-                    Some(Drift::Up) => up += set.drift_charge,
-                    Some(Drift::Down) => down += set.drift_charge,
-                    None => {}
+                let (k, h, clip) = (set.cusum_k, set.cusum_h, set.cusum_clip);
+                if c.cusum.push(z, k, h, clip).is_some() {
+                    all += set.drift_charge;
+                }
+                let z = c.before.above(z, x[i], f.min_std);
+                if c.cusum_proven.push(z, k, h, clip) == Some(Drift::Up) {
+                    above += set.drift_charge;
                 }
             }
-            odd[i] = c.odd.add(cfg, now, 0, up + down, Level::Watch);
-            any += up + down;
-            // Less than usual proves nothing: a host falls silent when it is
-            // switched off, or when somebody else keeps it from the network.
-            if f.basis == Basis::Exchange {
-                proven += up;
+            odd[i] = c.odd.add(cfg, now, 0, all, Level::Watch);
+            any += all;
+            if f.basis == Basis::Exchange && self.ticks >= set.known_after {
+                proven += above;
             }
         }
+        self.ticks = self.ticks.saturating_add(1);
         let level = self.proven.add(cfg, now, 0, proven, Level::Act);
         self.any.add(cfg, now, 0, any, Level::Watch);
         for (i, c) in self.channels.iter_mut().enumerate() {
@@ -142,6 +156,8 @@ impl<const N: usize> HostReflex<N> {
                 c.fast.learn(x[i], set.fast_alpha);
                 c.slow.learn(x[i], set.slow_alpha);
             }
+            c.before
+                .update(&c.fast, x[i], set.fast_warmup, set.remember);
         }
         self.tell(now)
     }

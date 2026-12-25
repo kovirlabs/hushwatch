@@ -50,6 +50,11 @@ pub struct Settings<const N: usize> {
     pub max_age: f64,
     /// Ticks after which a baseline learns again although something is odd.
     pub max_freeze: u32,
+    /// Ticks for which the highest usual level is remembered after it was last
+    /// seen. Up to it, samples prove nothing.
+    pub remember: u32,
+    /// Ticks before samples of a host can prove anything.
+    pub known_after: u32,
 }
 
 impl<const N: usize> Settings<N> {
@@ -75,6 +80,8 @@ impl<const N: usize> Settings<N> {
             cooldown: 30.0,
             max_age: 300.0,
             max_freeze: 360,
+            remember: 35 * 8640, // 35 days: a holiday, or what runs once a month
+            known_after: 8640,   // a day, so that a night is part of it
         }
     }
 }

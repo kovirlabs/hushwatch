@@ -51,6 +51,21 @@ evidence does not touch. So forged events
 - If the clock is put back, no time passes at that moment and it goes on from
   there. If it leaps ahead, charge drains, and nothing is blocked afterwards.
 
+## Coming back
+
+A host that was off for a night has learned silence as usual, and its first traffic
+stands out. That brings Watch, and proves nothing:
+
+- The highest level that was usual is remembered for 35 days (`remember`) after a
+  sample last reached it, which covers a holiday and what runs once a month. Only
+  what also stands out from that level can lead to Act.
+- In the first day of a host (`known_after`) samples prove nothing, because nobody
+  knows yet what it does by night. Completed exchanges that are reported as events
+  count from the beginning.
+
+So a burst well above the old level leads to Act, also right after a silence. A host
+that does less for good gets used to it as before.
+
 ## Limits
 
 - **`Exchange` is only as good as who saw it.** If the other end is ours, such as
@@ -68,8 +83,15 @@ evidence does not touch. So forged events
   the time in between is then reckoned from more points. Act is exact in both.
 - **A host first heard of through forged events** begins to learn then. If it is
   ticked with zeros until the real one appears, that one stands out.
-- **Something that lasts becomes usual** after `max_freeze` ticks (an hour).
-- **The baselines know no time of day.** Silence, too, is no more than Watch.
+- **Something that lasts becomes usual** after `max_freeze` ticks (an hour), and is
+  then remembered: the same again within 35 days is no more than Watch.
+- **A host that now does less** can go back up to its old level for 35 days with
+  no more than Watch.
+- **A host that was away for longer than 35 days**, that was on for less than ten
+  minutes before its first long silence, or that was idle for the whole first day
+  can reach Act by its usual traffic.
+- **The baselines know no time of day.** Silence is no more than Watch, and so is
+  coming back, which can bring Watch every morning.
 - **The default settings were tried on generated noise only.** No rate of false
   alarms and no speed was measured.
 - Exponentials may differ in the last digit from one platform to another, so
