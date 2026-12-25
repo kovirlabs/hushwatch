@@ -94,6 +94,12 @@ pub struct Detection {
     pub evidence: Vec<Value>,
 }
 
+/// Types of OpenCanary's events that prove who somebody is: he tried to sign in
+/// (SSH, MySQL, SQL Server twice) with an account name, for which he first had
+/// to receive what the canary answered. `tw-respond` has a list of its own and
+/// says there why no other evidence is enough, and which names are.
+pub const PROVEN: [i64; 4] = [4002, 8001, 9001, 9002];
+
 /// What happened to the events, so that nothing goes missing unnoticed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Stats {
@@ -485,6 +491,19 @@ impl Rules {
     /// Whether somebody touches a canary with this event.
     pub fn is_canary(&self, e: &Event) -> bool {
         self.canary(e).is_some()
+    }
+
+    /// The outside address that did what this event tells of, if the event
+    /// proves that it was him. Not only when [`Rules::see`] reports it: whoever
+    /// first knocks and then signs in is reported once, for the knock.
+    pub fn proven(&self, e: &Event) -> Option<IpAddr> {
+        let f = e.flow.filter(|f| f.proto == proto::TCP)?;
+        let kind = e.raw["logtype"].as_i64()?;
+        let a = folded(f.src_ip);
+        let inside = self.cfg.internal.iter().any(|n| n.contains(&a));
+        let fits =
+            e.source == Source::Opencanary && PROVEN.contains(&kind) && !inside && !self.ignored(a);
+        fits.then_some(a)
     }
 
     /// Looks at one event. `now` is the time by this machine's clock, in

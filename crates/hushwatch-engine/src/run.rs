@@ -4,6 +4,7 @@ use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::page;
+use crate::respond::{self, Asker};
 use crate::rhythms;
 use crate::series::{self, CaughtUp, Said, Use, Useful};
 use crate::tail::{MAX_LINE, Place, Tail, free};
@@ -174,6 +175,7 @@ struct Shared {
     catalogue: Option<Mutex<Catalogue>>,
     devices: Option<Book>,
     series: Option<tw_signal::Book>,
+    respond: Option<Arc<respond::Counts>>,
     rhythms: Option<rhythms::Book>,
     absence: Option<tw_signal::Watcher>,
     useful: Mutex<Useful>,
@@ -276,9 +278,17 @@ impl Engine {
         let open = || Book::open(&cfg.state, set.clone(), inside.clone(), Instant::now());
         let devices = set.enabled.then(open).transpose()?;
         let series = series::open(&cfg)?;
+        let (asker, asking) = match &cfg.respond {
+            Some(r) => {
+                let (a, t) = Asker::start(r.socket.clone());
+                (Some(a), Some(t))
+            }
+            None => (None, None),
+        };
         let rhythms = rhythms::open(&cfg)?;
         let absence = series::absence(&cfg, series.as_ref())?;
         let shared = Arc::new(Shared {
+            respond: asker.as_ref().map(Asker::counts),
             names: cfg.inputs.iter().map(name).collect(),
             catalogue: catalogue.map(Mutex::new),
             devices,
@@ -460,6 +470,7 @@ impl Engine {
 
         let s = shared.clone();
         stages.push(spawn_stage(spec("detect", 2), move |ctx| {
+            let mut asker = asker;
             let mut idler = Idler(0);
             ctx.ready();
             loop {
@@ -509,12 +520,12 @@ impl Engine {
                         b.see((&s.names[p.input], p.place.line), e, now, began);
                     }
                     if let Some(e) = &p.event {
-                        out_tx.send_all(
-                            rules
-                                .see(e, now)
-                                .into_iter()
-                                .map(|d| Out::Found(Box::new(Doc::new(&d)))),
-                        );
+                        let found = rules.see(e, now);
+                        if let Some(a) = &mut asker {
+                            a.offer(rules.proven(e), e, &found, now);
+                        }
+                        let found = found.into_iter();
+                        out_tx.send_all(found.map(|d| Out::Found(Box::new(Doc::new(&d)))));
                         let found = p.message.as_ref().and_then(|m| m.found.as_ref());
                         if let (Some(odd), Some(f)) = (odd, found) {
                             let d = rules.message(odd.rule(), &f.text, e, now).into_iter();
@@ -565,7 +576,7 @@ impl Engine {
             s.ended.store(true, Relaxed);
         }));
 
-        let mut threads = Vec::new();
+        let mut threads: Vec<_> = asking.into_iter().collect();
         for h in stages {
             let h = h.map_err(|e| e.to_string())?;
             threads.push(std::thread::spawn(move || {
@@ -651,6 +662,7 @@ impl Shared {
             "messages": self.catalogue.as_ref().map(|c| lock(c).status()),
             "devices": self.devices.as_ref().map(Book::status),
             "series": self.series.as_ref().map(tw_signal::Book::status),
+            "respond": self.respond.as_ref().map(|c| c.status()),
             "rhythms": self.rhythms.as_ref().map(rhythms::Book::status),
             "absence": self.absence.as_ref().map(tw_signal::Watcher::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),

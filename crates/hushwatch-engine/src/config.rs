@@ -76,6 +76,14 @@ pub struct Index {
     pub ca_file: PathBuf,
 }
 
+/// Where to ask for a block. What comes of it is not up to the engine.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Respond {
+    /// The socket of `tw-respond`.
+    pub socket: PathBuf,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
@@ -113,6 +121,9 @@ pub struct Config {
     /// Behaviour over time; see [`tw_signal::Settings`].
     #[serde(default)]
     pub series: tw_signal::Settings,
+    /// Without it nobody is asked anything.
+    #[serde(default)]
+    pub respond: Option<Respond>,
     /// Regular contacts with somebody outside; see [`crate::rhythms`].
     #[serde(default)]
     pub rhythms: crate::rhythms::Settings,

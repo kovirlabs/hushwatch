@@ -1,0 +1,7 @@
+# What tw-respond never touches: one address, network or MAC in each line.
+# After a # you can write why. A line it cannot read stops everything.
+#
+# Private and other special addresses are refused anyway. Here belong the
+# addresses on the internet that you cannot do without, such as your office,
+# your VPN, or the names servers you use. Nobody has this one:
+192.0.2.1   # so that the list is not empty

@@ -32,7 +32,7 @@ COPY --from=build-sensor-feed /hushwatch-feed /
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base
 RUN useradd --system --uid 10001 --user-group hushwatch \
- && install -d -o hushwatch -g hushwatch -m 750 /data /flows /demo /sensor
+ && install -d -o hushwatch -g hushwatch -m 750 /data /flows /demo /sensor /respond
 
 FROM base AS index
 COPY --from=build /src/target/release/hushwatch-index /usr/local/bin/
@@ -60,3 +60,18 @@ COPY --from=build /src/target/release/hushwatch-feed /usr/local/bin/
 USER hushwatch
 VOLUME /sensor
 CMD ["hushwatch-feed", "pull"]
+
+# tw-respond is built apart, so that the others do not change with it.
+FROM rust:1.100.0@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build-respond
+WORKDIR /src
+ARG JOBS=8
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo build --release --locked -j "$JOBS" -p tw-respond
+
+# /data holds its record, /respond the socket it shares with the engine.
+FROM base AS respond
+COPY --from=build-respond /src/target/release/tw-respond /usr/local/bin/
+USER hushwatch
+VOLUME /data
+CMD ["tw-respond", "run"]

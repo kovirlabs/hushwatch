@@ -1,0 +1,36 @@
+# tw-respond next to the prototype, and off unless asked for. From deploy/:
+#   docker compose -f compose.yml -f respond/compose.yml --profile respond up -d respond
+# It is a program of its own: the engine reaches it over a socket only, and
+# neither shares a network with the other nor sees its keys.
+services:
+  respond:
+    profiles: [respond]
+    build: { context: .., dockerfile: deploy/Dockerfile, target: respond }
+    image: hushwatch/respond:local
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+    networks: [respond]
+    volumes:
+      - respond-data:/data
+      - respond-socket:/respond
+      - ./local/respond:/etc/hushwatch:ro
+    healthcheck:
+      test: [CMD, tw-respond, health]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+
+  # Takes effect when the engine is started with this file as well, and its
+  # settings have a [respond] part.
+  engine:
+    volumes:
+      - respond-socket:/respond
+
+networks: { respond: {} }
+volumes: { respond-data: {}, respond-socket: {} }

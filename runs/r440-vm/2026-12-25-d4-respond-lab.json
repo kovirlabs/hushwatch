@@ -1,0 +1,227 @@
+{
+ "what": "lab/respond/run.py",
+ "date": "2026-12-25",
+ "kernel": "7.0.0-48-generic",
+ "checks": [
+  {
+   "check": "the host has no route and no address in the lab's networks",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "everybody gets through at first",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "dry-run: the attacker signs in at the canary with the planted name",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "dry-run: it is written down that he would be blocked",
+   "pass": true,
+   "seen": "0.3 s"
+  },
+  {
+   "check": "dry-run: the firewall's rules are the same before and after",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "dry-run: CrowdSec was asked for nothing",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "dry-run: the attacker still gets through",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "live without planted names: nothing is proven, and it says so",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "forged senders: nothing is asked for and nobody is blocked",
+   "pass": true,
+   "seen": "3000 packets"
+  },
+  {
+   "check": "forged senders: the bystander gets through",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "a login with another name is refused by the canary",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "whoever only uses the canary is not blocked, and it is written down why",
+   "pass": true,
+   "seen": "somebody tried to sign in at a canary, but not with a planted account name, which alone is not enough"
+  },
+  {
+   "check": "the attacker signs in with the planted name",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "the attacker is blocked",
+   "pass": true,
+   "seen": "after 2.7 s"
+  },
+  {
+   "check": "the bystander is not",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "nor is who was only curious",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "exactly one address is blocked",
+   "pass": true,
+   "seen": "['203.0.113.66']"
+  },
+  {
+   "check": "list says who, why, for how long and how to undo it",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "the block ends by itself",
+   "pass": true,
+   "seen": "after about 36.8 s, set are 40 s"
+  },
+  {
+   "check": "and is over in CrowdSec and on record",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "again, with the name in capitals: blocked, now for longer",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "on the never-touch list: the block is lifted",
+   "pass": true,
+   "seen": "after 2.5 s"
+  },
+  {
+   "check": "and he is not blocked any more",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "an empty list: nothing is done",
+   "pass": true,
+   "seen": "the never-touch list /etc/hushwatch/never.txt: it names no address and no network"
+  },
+  {
+   "check": "CrowdSec is away: whoever asks gets an answer at once",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "CrowdSec is away: it says so",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "CrowdSec is back: the block is made",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "undo one, by its address",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "what was undone is not blocked again",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "undo all",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "stop works while the program hangs",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "nothing new after the stop",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "an engine that was taken over gets 10 blocks and no more",
+   "pass": true,
+   "seen": "['planned', 'planned', 'planned', 'planned', 'known', 'planned', 'planned', 'planned', 'planned', 'planned', 'refused', 'refused', 'refused', 'refused', 'refused']"
+  },
+  {
+   "check": "it says loudly that it has halted",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "a restart does not reset the count",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "it goes on by hand",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "kill -9 in 30 rounds: no block is lost, doubled or left after an undo",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "one action for each request",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "all of them end by themselves",
+   "pass": true,
+   "seen": "13 were left, gone after 272.3 s"
+  },
+  {
+   "check": "the planted name is in no log of tw-respond",
+   "pass": true,
+   "seen": "220 lines"
+  },
+  {
+   "check": "no control characters in the logs",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "the engine has no network and no key",
+   "pass": true,
+   "seen": "['1', 'ca', 'engine.toml', 'password']"
+  },
+  {
+   "check": "no way out of the lab",
+   "pass": true,
+   "seen": ""
+  },
+  {
+   "check": "this machine's addresses, routes and network settings are as before",
+   "pass": true,
+   "seen": ""
+  }
+ ]
+}

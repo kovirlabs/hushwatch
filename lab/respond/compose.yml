@@ -1,0 +1,126 @@
+# Throwaway: an attacker, somebody curious and a bystander outside; a firewall
+# with a canary and a service behind it; CrowdSec, tw-respond and the engine
+# inside. run.py starts and removes it.
+#
+# No network has a way out, and in "isolated" mode the host has no address on
+# them either. No port is published. Only the firewall container may change
+# rules, and those are the ones of its own network namespace.
+name: hushwatch-respond-lab
+
+x-common: &common
+  cpuset: "${HW_CPUSET:-}"
+  mem_limit: 512m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging: { driver: json-file, options: { max-size: 10m } }
+
+x-person: &person
+  <<: *common
+  image: thinkst/opencanary@sha256:3908c4eaebf12d71db222d105f3e11d1aea5fab9ee635de94960ddb7c73551e4
+  entrypoint: [sleep, infinity]
+  init: true
+  user: "0:0"
+  volumes: ["./person.py:/person.py:ro"]
+
+services:
+  crowdsec:
+    <<: *common
+    image: crowdsecurity/crowdsec:v1.8.2@sha256:65b74942f7e7ed5c60fde4ac15fc4ba715904c398c8b16dd451f4907d90347d4
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    networks: [control]
+    environment:
+      DISABLE_ONLINE_API: "true"
+      DISABLE_AGENT: "true"
+      NO_HUB_UPGRADE: "true"
+      CROWDSEC_BYPASS_DB_VOLUME_CHECK: "TRUE"
+      # tw-respond and the firewall each have an account of their own.
+      AGENT_USERNAME: tw-respond
+      AGENT_PASSWORD: "${MACHINE_PASSWORD}"
+      BOUNCER_KEY_firewall: "${BOUNCER_KEY}"
+
+  firewall:
+    <<: *common
+    build: { context: ., dockerfile: Dockerfile }
+    image: hushwatch-respond-lab/firewall
+    cap_add: [NET_ADMIN]
+    init: true
+    networks:
+      control: {}
+      outside: { ipv4_address: 203.0.113.10 }
+    volumes: ["${WORK}/bouncer.yaml:/etc/bouncer.yaml:ro"]
+
+  # Both behind the firewall: they have its network.
+  canary:
+    <<: *common
+    image: thinkst/opencanary@sha256:3908c4eaebf12d71db222d105f3e11d1aea5fab9ee635de94960ddb7c73551e4
+    entrypoint: [sh, -c, "umask 022; exec opencanaryd --dev"]
+    init: true
+    user: "0:0"
+    network_mode: "service:firewall"
+    volumes: ["canary-log:/log", "./opencanary.conf:/etc/opencanaryd/opencanary.conf:ro"]
+  service:
+    <<: *person
+    entrypoint: [python3, -u, -m, http.server, "8080", --bind, 203.0.113.10, --directory, /var/empty]
+    network_mode: "service:firewall"
+    tmpfs: ["/var/empty"]
+
+  respond:
+    <<: *common
+    image: hushwatch-respond-lab/respond
+    # Not `init`: signals are for tw-respond itself.
+    read_only: true
+    networks: [control]
+    volumes:
+      - state:/data
+      - socket:/respond
+      - "${WORK}/respond:/etc/hushwatch:ro"
+
+  # Neither the engine nor the stand-in index has a network at all.
+  index:
+    <<: *person
+    entrypoint: [python3, -u, /index.py]
+    network_mode: none
+    volumes: ["../sensor-feed/index.py:/index.py:ro"]
+  engine:
+    <<: *common
+    image: hushwatch-respond-lab/engine
+    read_only: true
+    network_mode: "service:index"
+    volumes:
+      - engine-state:/data
+      - socket:/respond
+      - canary-log:/log:ro
+      - "${WORK}/engine:/etc/hushwatch:ro"
+    depends_on: [index, respond]
+  # Speaks to tw-respond as an engine would that somebody has taken over.
+  taken-over:
+    <<: *person
+    user: "10001:10001"
+    network_mode: none
+    volumes: ["./person.py:/person.py:ro", "socket:/respond"]
+
+  attacker:
+    <<: *person
+    networks: { outside: { ipv4_address: 203.0.113.66 } }
+  curious:
+    <<: *person
+    networks: { outside: { ipv4_address: 203.0.113.77 } }
+  bystander:
+    <<: *person
+    networks: { outside: { ipv4_address: 203.0.113.88 } }
+  forger:
+    <<: *person
+    cap_add: [NET_RAW]
+    networks: { outside: { ipv4_address: 203.0.113.99 } }
+
+networks:
+  outside:
+    internal: true
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }
+    ipam: { config: [{ subnet: 203.0.113.0/24 }] }
+  control:
+    internal: true
+    driver_opts: { com.docker.network.bridge.gateway_mode_ipv4: isolated }
+    ipam: { config: [{ subnet: 198.51.100.0/24 }] }
+
+volumes: { state: {}, socket: {}, engine-state: {}, canary-log: {} }

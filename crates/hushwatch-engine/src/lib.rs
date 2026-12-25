@@ -9,7 +9,8 @@
 //! once every detection from before it is stored in the index, so a stop,
 //! a crash or an index that is down loses nothing: the files wait.
 //!
-//! This version only writes detections. It takes no action.
+//! It writes detections and takes no action. If the configuration says so it
+//! tells `tw-respond`, a program of its own, which decides for itself.
 
 #![forbid(unsafe_code)]
 
@@ -20,6 +21,7 @@ pub mod index;
 pub mod keep;
 pub mod page;
 pub mod platform;
+pub mod respond;
 pub mod rhythms;
 pub mod run;
 pub mod series;
