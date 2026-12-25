@@ -1287,25 +1287,38 @@ fn a_name_that_is_tried_now_and_then_does_not_stay() {
     who(1);
 }
 
-/// The series hold a certain number of accounts a day. If more names are tried, nothing
-/// is known of somebody seldom seen: it may have been there.
+/// Of whom something is missing it cannot be said that it was not there. `from` to `to`
+/// are the days that are not known; `lost` is when the series were lost.
 #[test]
-fn days_of_which_nothing_is_known_take_no_place_away() {
-    let mut h = Home::default();
+fn nobody_loses_a_place_through_missing_days() {
     let days = |d: usize| [0, 5, 12, 60].contains(&d);
-    h.accounts.insert(account("ann"), tried(days));
-    let mut bob = tried(days);
-    bob[70 * 24..73 * 24].fill(None);
-    h.accounts.insert(account("bob"), bob);
-    let dir = tempfile::tempdir().unwrap();
-    let m = memory(dir.path(), &Habits::default(), "UTC");
-    play(&m, &mut h, 1..110);
-    let all = file(dir.path())["habits"].clone();
-    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
-    assert_eq!(all[0]["key"], json!({"account": "bob"}));
-    // Without any sign for 90 days it goes all the same.
-    play(&m, &mut h, 110..155);
-    assert_eq!(m.status()["locked"], 0);
+    for (what, unknown, lost, still, gone) in [
+        ("all is known", 0..0, 0, 90, 105),
+        ("a few days after a sign", 70..73, 0, 155, 165),
+        ("before the first sign that is left", 20..23, 0, 105, 118),
+        ("one day", 70..71, 0, 155, 165),
+        ("the sensor was away for long", 62..160, 0, 245, 255),
+        ("the series were lost", 0..0, 80, 165, 175),
+    ] {
+        let mut h = Home::default();
+        let mut bob = tried(days);
+        bob[unknown.start * 24..unknown.end * 24].fill(None);
+        h.accounts.insert(account("bob"), bob);
+        // Somebody else, or there would be no series at all.
+        h.accounts.insert(account("zoe"), tried(|_| true));
+        let dir = tempfile::tempdir().unwrap();
+        let m = memory(dir.path(), &Habits::default(), "UTC");
+        play(&m, &mut h, 1..80);
+        h.lost = lost;
+        let bob = || {
+            assert!(m.save());
+            file(dir.path())["habits"].to_string().contains("bob")
+        };
+        play(&m, &mut h, 80..still + 1);
+        assert!(bob(), "{what}: gone by day {still}");
+        play(&m, &mut h, still + 1..gone + 1);
+        assert!(!bob(), "{what}: still there on day {gone}");
+    }
 }
 
 /// Whoever completes connections under many addresses can fill free places, and no more.
@@ -1710,6 +1723,94 @@ fn an_alert_that_is_no_listed_failure_is_no_sign_in() {
     let who: Vec<&str> = all.filter_map(|h| h["key"]["account"].as_str()).collect();
     assert_eq!(who, ["bob"], "only whoever was there on three days");
     assert_eq!(m.status()["last_day"]["too_seldom"], 3);
+}
+
+/// A day on the wall is not one of the days by which series are kept.
+#[test]
+fn a_name_tried_on_some_days_expires_in_every_time_zone() {
+    for zone in [
+        "Europe/Berlin",
+        "America/New_York",
+        "Pacific/Auckland",
+        "Pacific/Honolulu",
+    ] {
+        let mut h = Home::default();
+        h.accounts.insert(account("eve"), tried(|d| d < 5));
+        h.accounts.insert(account("zoe"), tried(|_| true));
+        let dir = tempfile::tempdir().unwrap();
+        let m = memory(dir.path(), &Habits::default(), zone);
+        play(&m, &mut h, 1..80);
+        assert_eq!(m.status()["locked"], 2, "{zone}");
+        play(&m, &mut h, 80..98);
+        assert_eq!(m.status()["locked"], 1, "{zone}");
+    }
+}
+
+/// The same with a real store: somebody deletes the series, and the habits stay.
+#[test]
+fn a_store_that_was_deleted_takes_no_account_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let open = || {
+        let mut site = site(&[]);
+        site.witnesses.push(Witness {
+            name: "wazuh".into(),
+            tools: vec![Source::Wazuh],
+            silent_secs: 2 * 3600,
+        });
+        let set = Settings {
+            enabled: true,
+            ..Settings::default()
+        };
+        let book = Book::open(dir.path(), set, site, now).unwrap();
+        let m = Memory::open(dir.path(), Habits::default(), &book).unwrap();
+        (book, m)
+    };
+    let day = |book: &Book, d: i64| {
+        for h in 0..24 {
+            let t = START + d * DAY + h * HOUR;
+            let bob = (1..4).contains(&d) && h == 9;
+            for who in [Some("zoe"), bob.then_some("bob")].into_iter().flatten() {
+                let v = json!({"timestamp": "2026-12-01T10:00:00.000+0000",
+                    "agent": {"name": "pc"}, "data": {"dstuser": who},
+                    "rule": {"id": "1", "groups": ["authentication_failed"]}});
+                let format = tw_ingest::Format::WazuhAlerts;
+                let mut e = tw_ingest::read_line(format, &v.to_string()).unwrap();
+                (e.ts_micros, e.end_micros) = (Some(t), Some(t));
+                let line = (d * 100 + h * 2) as u64 + u64::from(who == "bob") + 1;
+                assert!(book.see(("alerts", line), "wazuh", &e, t, now));
+            }
+        }
+    };
+    let look = |book: &Book, m: &Memory, d: i64| {
+        while m.look(
+            book,
+            None,
+            START + d * DAY + 23 * HOUR,
+            now + Duration::from_secs(120 * d as u64),
+        ) {}
+        assert!(m.save());
+        file(dir.path())["habits"].to_string().contains("bob")
+    };
+    let (book, m) = open();
+    (0..30).for_each(|d| day(&book, d));
+    assert!(look(&book, &m, 29));
+    drop((book, m));
+    for f in std::fs::read_dir(dir.path()).unwrap() {
+        let f = f.unwrap().path();
+        if !f.ends_with("habits.json") {
+            let _ = std::fs::remove_dir_all(&f).or_else(|_| std::fs::remove_file(&f));
+        }
+    }
+    let (book, m) = open();
+    for d in 30..121 {
+        day(&book, d);
+        // Everything since the loss is known for 88 days on the 119th.
+        let there = look(&book, &m, d);
+        assert!(there || d > 115, "gone on day {d}");
+    }
+    (121..125).for_each(|d| day(&book, d));
+    assert!(!look(&book, &m, 124));
 }
 
 #[test]

@@ -101,7 +101,7 @@ pub struct Settings {
     pub places: usize,
     /// Days with a completed connection before a device takes one of them, or with an
     /// event for an account: whoever is there only once may be made up. An account with
-    /// fewer in the days that are kept loses its place.
+    /// fewer loses its place, if all the days are known for which series are kept.
     pub established_days: u32,
     /// How long after midnight a day is judged: tools write a connection down some
     /// minutes after its end.
@@ -171,6 +171,8 @@ impl Settings {
 pub trait Counts {
     fn keys(&self) -> Vec<Key>;
     fn hours(&self, k: &Key, f: Feature) -> Option<Series>;
+    /// The same from the first day there is of anybody.
+    fn all_hours(&self, k: &Key, f: Feature) -> Option<Series>;
     /// From when to when there can be any.
     fn span(&self) -> Option<(i64, i64)>;
 }
@@ -182,6 +184,10 @@ impl Counts for Store {
 
     fn hours(&self, k: &Key, f: Feature) -> Option<Series> {
         Store::hours(self, k, f)
+    }
+
+    fn all_hours(&self, k: &Key, f: Feature) -> Option<Series> {
+        self.hours_from(k, f, Some(self.days.keys().next()? * DAY))
     }
 
     fn span(&self) -> Option<(i64, i64)> {
@@ -423,8 +429,6 @@ struct Life {
     /// The last day on which it did something, and how many such days there are.
     seen: i64,
     signs: u32,
-    /// Days without a sign of it that are not known from end to end.
-    unknown: u32,
 }
 
 impl Life {
@@ -448,7 +452,6 @@ impl Life {
             events.retain(|d| d.date < day);
         }
         let did = if events.is_empty() { all } else { &events };
-        let unknown = did.iter().filter(|d| !d.whole && !d.any()).count() as u32;
         let did: Vec<i64> = did.iter().filter(|d| d.any()).map(|d| d.date).collect();
         let (seen, signs) = (*did.last()?, did.len() as u32);
         Some(Life {
@@ -457,7 +460,6 @@ impl Life {
             last,
             seen,
             signs,
-            unknown,
         })
     }
 
@@ -1056,19 +1058,6 @@ impl Memory {
                 continue;
             };
             let at = match at {
-                Ok(i)
-                    if k.kind() == Kind::Account
-                        && life.signs + life.unknown < self.set.established_days =>
-                {
-                    // Or a name that is tried now and then would keep its place for ever. On
-                    // days that are not known it may have been there: a stranger who tries very
-                    // many names must not push it out by that.
-                    s.habits.remove(i);
-                    s.notes.retain(|x| x.key != k);
-                    s.gone += 1;
-                    n.seldom += 1;
-                    continue;
-                }
                 Ok(i) => i,
                 Err(i) => {
                     let Some(h) = Habit::lock(&k, zone, &life, &self.set) else {
@@ -1124,10 +1113,26 @@ impl Memory {
                 }
             }
         }
-        // Without a sign for as long as series are kept: nothing is left to compare.
-        let before = s.habits.len();
-        s.habits.retain(|h| h.seen >= day - self.kept);
-        s.gone += (before - s.habits.len()) as u64;
+        // A device without a sign for as long as series are kept: nothing is left to
+        // compare. An account that is seen too seldom, or a name that is tried now and then
+        // would keep its place for ever.
+        let mut gone = |h: &Habit| match h.key.kind() {
+            Kind::Account => {
+                let zone = TimeZone::get(&h.zone).unwrap_or(TimeZone::UTC);
+                let clock = clocks
+                    .entry(h.zone.clone())
+                    .or_insert_with(|| Clock::new(from, to, &zone));
+                self.too_seldom(src, &h.key, clock, day)
+            }
+            _ => h.seen < day - self.kept,
+        };
+        let gone: Vec<Key> = s
+            .habits
+            .extract_if(.., |h| gone(h))
+            .map(|h| h.key)
+            .collect();
+        s.notes.retain(|x| !gone.contains(&x.key));
+        s.gone += gone.len() as u64;
         n.explained = s.take(&found, day, self.set.hours);
         if n.without_room != [0; 2] {
             s.hand_on(full(n.without_room, self.set.places, day));
@@ -1135,6 +1140,22 @@ impl Memory {
         s.day = Some(day);
         i.numbers = Some(n);
         i.changed = true;
+    }
+
+    /// Whether an account was surely there on too few of the days for which series are kept.
+    /// Not if anything is missing: the sensor was away, the series were lost, or somebody
+    /// tried so many names that this one may not have been written down.
+    fn too_seldom(&self, src: &dyn Counts, k: &Key, clock: &Clock, day: i64) -> bool {
+        // Series are kept by days in UTC, and so not all of the first one here.
+        let window = day - self.kept + 2..day;
+        let all = src.all_hours(k, Feature::Events);
+        let Some(mut days) = all.and_then(|s| clock.days(&s)) else {
+            return false;
+        };
+        days.retain(|d| window.contains(&d.date));
+        let signs = days.iter().filter(|d| d.any()).count();
+        let known = days.iter().filter(|d| d.whole || d.any()).count();
+        known as i64 == window.end - window.start && signs < self.set.established_days as usize
     }
 
     /// How far off somebody is at present, for each feature that is compared. Empty if

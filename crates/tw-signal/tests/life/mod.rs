@@ -85,12 +85,48 @@ pub struct Home {
     pub accounts: BTreeMap<Key, Vec<Option<u64>>>,
     /// Sign-ins that worked.
     pub logins: BTreeMap<Key, Vec<Option<u64>>>,
+    /// The series of all days before this one are lost.
+    pub lost: usize,
     /// What is told of it ends here, in hours.
     pub end: usize,
 }
 
 pub fn host(i: u8) -> Key {
     Key::Host(IpAddr::from([10, 0, 0, i]))
+}
+
+impl Home {
+    fn first_day(&self) -> usize {
+        (self.end / 24).saturating_sub(89).max(self.lost)
+    }
+
+    fn series(&self, k: &Key, f: Feature, all: bool) -> Option<Series> {
+        let values: Vec<Option<u64>> = if let Some(a) = self.accounts.get(k) {
+            let mut values = a.clone();
+            // Events are all of them, whether or not they failed.
+            if let (Feature::Events, Some(l)) = (f, self.logins.get(k)) {
+                for (n, more) in values.iter_mut().zip(l) {
+                    *n = n.zip(*more).map(|(n, m)| n + m);
+                }
+            }
+            values
+        } else {
+            let i = FEATURES.iter().position(|x| *x == f)?;
+            let hours = self.hosts.get(k)?.iter();
+            hours.map(|h| h.map(|n| n[i])).collect()
+        };
+        // As in the store, nothing is said of the time before it was first there.
+        let first = values.iter().position(|n| n.is_some_and(|n| n > 0));
+        let first = if all { 0 } else { first? };
+        let end = self.end.min(values.len());
+        // Series are kept for 90 days.
+        let first = first.max(self.first_day() * 24);
+        (first < end).then(|| Series {
+            start: START + first as i64 * HOUR,
+            step: HOUR,
+            values: values[first..end].to_vec(),
+        })
+    }
 }
 
 impl Counts for Home {
@@ -103,34 +139,15 @@ impl Counts for Home {
     }
 
     fn hours(&self, k: &Key, f: Feature) -> Option<Series> {
-        let values: Vec<Option<u64>> = if let Some(a) = self.accounts.get(k) {
-            let mut all = a.clone();
-            // Events are all of them, whether or not they failed.
-            if let (Feature::Events, Some(l)) = (f, self.logins.get(k)) {
-                for (n, more) in all.iter_mut().zip(l) {
-                    *n = n.zip(*more).map(|(n, m)| n + m);
-                }
-            }
-            all
-        } else {
-            let i = FEATURES.iter().position(|x| *x == f)?;
-            let all = self.hosts.get(k)?.iter();
-            all.map(|h| h.map(|n| n[i])).collect()
-        };
-        // As in the store, nothing is said of the time before it was first there.
-        let first = values.iter().position(|n| n.is_some_and(|n| n > 0))?;
-        let end = self.end.min(values.len());
-        // Series are kept for 90 days.
-        let first = first.max((self.end / 24).saturating_sub(89) * 24);
-        (first < end).then(|| Series {
-            start: START + first as i64 * HOUR,
-            step: HOUR,
-            values: values[first..end].to_vec(),
-        })
+        self.series(k, f, false)
+    }
+
+    fn all_hours(&self, k: &Key, f: Feature) -> Option<Series> {
+        self.series(k, f, true)
     }
 
     fn span(&self) -> Option<(i64, i64)> {
-        let first = (self.end / 24).saturating_sub(89) as i64 * DAY;
+        let first = self.first_day() as i64 * DAY;
         Some((START + first, START + self.end as i64 * HOUR))
     }
 }
