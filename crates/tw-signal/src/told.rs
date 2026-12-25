@@ -377,8 +377,10 @@ impl State {
                 all.filter(|n| n.alone == alone).count()
             };
             let (single, grouped) = (lately(true), lately(false));
-            // Many have been silent since the same cause, and nothing has changed.
+            // Many fell silent within the last day and still are: it is taken for
+            // the same cause, and only counted.
             let still = self.notes.iter().filter(|n| n.what == what && !n.alone);
+            let still = still.filter(|n| n.since >= day);
             let still = still.filter(|n| {
                 let seen = f.seen.get(&(what, n.key.clone()));
                 seen.is_none_or(|t| *t <= n.since)

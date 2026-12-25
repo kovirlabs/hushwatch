@@ -782,6 +782,34 @@ fn many_at_once_are_one_report() {
     assert_eq!(rules.len(), 1, "{rules:?}");
 }
 
+/// Those that went together and never come back do not hide the next one.
+#[test]
+fn many_that_are_gone_for_good_hide_nobody() {
+    let mut all = life(36, 20);
+    for host in 60..64 {
+        let e = alert(host, &format!("pc{host}"));
+        for m in (0..16 * 1440).step_by(2) {
+            all.push(Ev {
+                t: START + m * MINUTE + i64::from(host) * SECOND,
+                what: What::Agent,
+                host,
+                e: Some(e.clone()),
+                packets: 0,
+            });
+        }
+    }
+    all.sort_by_key(|e| (e.t, e.what, e.host));
+    let cut = START + 18 * DAY + 3 * HOUR;
+    let r = play(&all, 15, |x| {
+        (x.t < cut || x.what != What::Agent || x.host != SERVER).then(|| x.clone())
+    });
+    let want = [
+        ("agent_silent", "many:agent_silent"),
+        ("agent_silent", "host:pc10"),
+    ];
+    assert_eq!(r.rules(), want);
+}
+
 /// A server is replaced by another one at the same address.
 #[test]
 fn a_machine_that_was_replaced_is_not_missed() {
