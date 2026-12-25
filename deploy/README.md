@@ -205,6 +205,23 @@ noticed: `docs/status/S2.md`.
 To count two weeks of these reports, use the command for new messages above with
 `count-absence.json`.
 
+## What leaves slowly
+
+Also with `[series]` switched on, the engine reports a device that sends more to the
+outside than before, day after day, even if it is little on each day:
+
+| `rule` | Meaning |
+| --- | --- |
+| `slow_upload` | a device began to send something to one address on most days; or in many hours that used to be empty; or more each day than on three of four days before |
+| `slow_upload_udp` | the same over UDP, where anybody on the network can fake it: weaker evidence |
+
+It needs two weeks to learn and looks once a day, at whole days (UTC). So a report
+comes about a week after something began, and once as long as it goes on. A new
+backup in the cloud, a new camera or a new program that sends reports of its own look
+the same: ask what the device began to do on the day in the text. `absence` (above)
+lists who is judged and who sends more now. The settings are under `[slow]`. How
+much is found, and what is not: `docs/status/S3.md`.
+
 ## Devices on the network
 
 The engine keeps a record of each device it learns of from the sensor and from
