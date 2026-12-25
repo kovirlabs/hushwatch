@@ -33,6 +33,7 @@ tw-device = { path = "crates/tw-device" }
 tw-key = { path = "crates/tw-key" }
 tw-signal = { path = "crates/tw-signal" }
 tw-rhythm = { path = "crates/tw-rhythm" }
+tw-reflex = { path = "crates/tw-reflex" }
 tw-window = { path = "crates/tw-window" }
 tw-rules = { path = "crates/tw-rules" }
 hushwatch-index-store = { path = "crates/hushwatch-index-store" }

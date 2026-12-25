@@ -4,6 +4,7 @@ use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::page;
+use crate::reflex;
 use crate::respond::{self, Asker};
 use crate::rhythms;
 use crate::series::{self, CaughtUp, Said, Use, Useful};
@@ -177,6 +178,7 @@ struct Shared {
     series: Option<tw_signal::Book>,
     respond: Option<Arc<respond::Counts>>,
     rhythms: Option<rhythms::Book>,
+    reflex: Option<reflex::Book>,
     absence: Option<tw_signal::Watcher>,
     useful: Mutex<Useful>,
 }
@@ -286,6 +288,7 @@ impl Engine {
             None => (None, None),
         };
         let rhythms = rhythms::open(&cfg)?;
+        let reflex = reflex::open(&cfg)?;
         let absence = series::absence(&cfg, series.as_ref())?;
         let shared = Arc::new(Shared {
             respond: asker.as_ref().map(Asker::counts),
@@ -294,6 +297,7 @@ impl Engine {
             devices,
             series,
             rhythms,
+            reflex,
             absence,
             recorded: Mutex::new(Recorded {
                 places: places.clone(),
@@ -311,11 +315,12 @@ impl Engine {
             let recorded = shared.devices.as_ref().map_or(0, |d| d.last_line(&name));
             let counted = shared.series.as_ref().map_or(0, |b| b.last_line(&name));
             let regular = shared.rhythms.as_ref().map_or(0, |b| b.last_line(&name));
+            let judged = shared.reflex.as_ref().map_or(0, |b| b.last_line(&name));
             // Only Wazuh has a file for each day. The others are one that grows.
             let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
             let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
                 .max_line(i.max_line_bytes.unwrap_or(MAX_LINE))
-                .number_after(learned.max(recorded).max(counted).max(regular))
+                .number_after(learned.max(recorded).max(counted).max(regular).max(judged))
                 .tell_start();
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
@@ -477,6 +482,7 @@ impl Engine {
                 let mut done = BTreeMap::new();
                 let now = now_micros();
                 let began = Instant::now();
+                let wall = now;
                 let got = event_rx.recv_with(256, |mut p| {
                     let now = p.place.now(now);
                     // The rules have not seen it yet, and a canary is worth more
@@ -521,6 +527,15 @@ impl Engine {
                     }
                     if let Some(e) = &p.event {
                         let found = rules.see(e, now);
+                        if let Some(b) = &s.reflex {
+                            let line = reflex::Line {
+                                input: &s.names[p.input],
+                                number: p.place.line,
+                                event: e,
+                                found: &found,
+                            };
+                            b.see(line, &rules, wall, began);
+                        }
                         if let Some(a) = &mut asker {
                             a.offer(rules.proven(e), e, &found, now);
                         }
@@ -535,6 +550,11 @@ impl Engine {
                     done.insert(p.input, p.place);
                 });
                 out_tx.send_all(done.into_iter().map(|(i, p)| Out::Done(i, p)));
+                // Here and not where detections are delivered, which may have to wait
+                // for the index.
+                if let Some(b) = &s.reflex {
+                    b.tick(now_micros());
+                }
                 match got {
                     None => break,
                     Some(0) => idler.wait(ctx),
@@ -650,6 +670,19 @@ impl Shared {
         Ok(())
     }
 
+    /// Tells reflex what other parts report about devices and hosts, before that is
+    /// noted as stored. Returns whether there was anything new for it.
+    fn reflect(&self, reports: &[Detection]) -> bool {
+        let Some(b) = &self.reflex else { return false };
+        let mut new = false;
+        for d in reports {
+            let devices = self.devices.as_ref();
+            let who = devices.and_then(|x| reflex::address_of(x, &d.entity));
+            new |= b.told(d, who, now_micros(), Instant::now());
+        }
+        new
+    }
+
     fn status(&self) -> Value {
         let now = jiff::Timestamp::now();
         let tally = lock(&self.tally).clone();
@@ -664,6 +697,7 @@ impl Shared {
             "series": self.series.as_ref().map(tw_signal::Book::status),
             "respond": self.respond.as_ref().map(|c| c.status()),
             "rhythms": self.rhythms.as_ref().map(rhythms::Book::status),
+            "reflex": self.reflex.as_ref().map(reflex::Book::status),
             "absence": self.absence.as_ref().map(tw_signal::Watcher::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
@@ -716,6 +750,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
     let mut handed: Option<tw_device::Handed> = None;
     let mut regular: Option<rhythms::Handed> = None;
     let mut missed: Option<tw_signal::Handed> = None;
+    let mut risen: Option<reflex::Handed> = None;
     let mut caught = CaughtUp::default();
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
@@ -750,6 +785,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
         }
         let recorded = lock(&s.recorded);
         let may_save = recorded.may_save();
+        let mut reflected = false;
         // The record need not wait for the index: a report is in its files until
         // the index has it.
         if let Some(d) = s.devices.as_ref().filter(|_| may_save) {
@@ -757,6 +793,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             if handed.is_none() {
                 let h = d.reports(Instant::now(), ended);
                 batch.found.extend(h.reports.iter().map(Doc::lasting));
+                reflected |= s.reflect(&h.reports);
                 handed = Some(h);
             }
         }
@@ -777,6 +814,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 }
                 let h = a.reports();
                 batch.found.extend(h.reports.iter().map(Doc::lasting));
+                reflected |= s.reflect(&h.reports);
                 missed = Some(h);
             }
         }
@@ -785,7 +823,17 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             if regular.is_none() {
                 let h = b.reports();
                 batch.found.extend(h.reports.iter().map(Doc::lasting));
+                reflected |= s.reflect(&h.reports);
                 regular = Some(h);
+            }
+        }
+        // After the others, whose reports it has just been told.
+        if let Some(b) = s.reflex.as_ref().filter(|_| may_save) {
+            b.work(Instant::now(), ended || reflected);
+            if risen.is_none() {
+                let h = b.reports();
+                batch.found.extend(h.reports.iter().map(Doc::lasting));
+                risen = Some(h);
             }
         }
         drop(recorded);
@@ -853,6 +901,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 b.work(Instant::now(), true);
             }
         }
+        if let (Some(b), Some(h)) = (&s.reflex, risen.take()) {
+            b.stored(h, Instant::now());
+            if ended && lock(&s.recorded).may_save() {
+                b.work(Instant::now(), true);
+            }
+        }
         if let (Some(a), Some(h)) = (&s.absence, missed.take()) {
             a.stored(&h);
             if ended {
@@ -887,6 +941,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 && s.devices.as_ref().is_none_or(|d| d.saved_up_to(*t))
                 && s.series.as_ref().is_none_or(|b| b.saved_up_to(*t))
                 && s.rhythms.as_ref().is_none_or(|b| b.saved_up_to(*t))
+                && s.reflex.as_ref().is_none_or(|b| b.saved_up_to(*t))
             {
                 saved.insert(name, *p);
                 changed = true;
