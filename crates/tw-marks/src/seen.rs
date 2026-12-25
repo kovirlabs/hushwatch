@@ -31,6 +31,22 @@ pub enum Exchange {
     Unknown,
 }
 
+/// Who called whom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Way {
+    /// A machine of the home called one outside. Only this one chose what it asked for.
+    Out,
+    /// Somebody outside called a machine of the home, and can say to it what he likes.
+    In,
+    /// Both are inside.
+    Within,
+    /// Neither is.
+    Beyond,
+    /// The event does not say who began.
+    Unknown,
+}
+
 /// One end of the traffic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct End {
@@ -43,6 +59,8 @@ pub struct End {
 pub struct Seen<'a> {
     pub exchange: Exchange,
     pub ends: Option<[End; 2]>,
+    /// Which of `ends` began, if the event says it.
+    pub began: Option<usize>,
     pub names: Vec<Cow<'a, str>>,
     /// Names in the event that are none, and names beyond the limit.
     pub odd_names: usize,
@@ -116,6 +134,32 @@ fn exchange(e: &Event) -> Exchange {
     }
 }
 
+/// Which end of the flow began: 0 for the source, 1 for the destination.
+fn began(e: &Event) -> Option<usize> {
+    let f = e.flow?;
+    match (e.source, e.kind.as_str()) {
+        // The source is who sent the file. That can be the server that was asked, or
+        // somebody who puts a file on a server.
+        (Source::Suricata, "fileinfo") => None,
+        // Here the source is who sent the packet, and `flow` says who began.
+        (Source::Suricata, "alert") => {
+            let flow = &e.raw["flow"];
+            let a = text(flow, "src_ip")?.parse::<IpAddr>().ok()?.to_canonical();
+            let p = flow["src_port"].as_u64();
+            let is =
+                |ip: IpAddr, port: Option<u16>| ip.to_canonical() == a && port.map(u64::from) == p;
+            match (is(f.src_ip, f.src_port), is(f.dst_ip, f.dst_port)) {
+                (true, false) => Some(0),
+                (false, true) => Some(1),
+                _ => None,
+            }
+        }
+        // Zeek and the other records of Suricata write a flow as it began.
+        (Source::Zeek | Source::Suricata, _) => Some(0),
+        _ => None,
+    }
+}
+
 /// The link that was asked for, over plain HTTP.
 fn url(e: &Event) -> Option<String> {
     let r = &e.raw;
@@ -135,8 +179,8 @@ fn url(e: &Event) -> Option<String> {
         return None;
     }
     let f = e.flow?;
-    // Suricata writes a file with the server as the sender.
-    let (to, port) = if e.kind == "fileinfo" {
+    // Suricata writes a file with who sent it as the source, mostly the server.
+    let (to, port) = if began(e) == Some(1) || e.kind == "fileinfo" {
         (f.src_ip, f.src_port)
     } else {
         (f.dst_ip, f.dst_port)
@@ -161,6 +205,7 @@ impl<'a> Seen<'a> {
         let mut s = Seen {
             exchange: exchange(e),
             ends: None,
+            began: began(e),
             names: vec![],
             odd_names: 0,
             names_over: 0,
@@ -171,16 +216,16 @@ impl<'a> Seen<'a> {
             files: vec![],
         };
         if let Some(f) = e.flow {
-            // These two can be about the way back.
-            let either = suricata && matches!(e.kind.as_str(), "fileinfo" | "alert");
+            // The one who was called. If that is not known it may be either.
+            let called = |i: usize| s.began != Some(i);
             let end = |a: IpAddr, port, server| End {
                 address: a.to_canonical(),
                 port,
                 server,
             };
             s.ends = Some([
-                end(f.src_ip, f.src_port, either),
-                end(f.dst_ip, f.dst_port, true),
+                end(f.src_ip, f.src_port, called(0)),
+                end(f.dst_ip, f.dst_port, called(1)),
             ]);
         }
         // A certificate names whom it was made for, also hundreds of customers of

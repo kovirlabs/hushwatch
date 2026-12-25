@@ -28,7 +28,7 @@ pub use mark::{Host, Kind, Link, Mark};
 pub use matcher::{Counts, Hit, ListStatus, Matcher, Side, Status};
 pub use never::Never;
 pub use parse::{Format, Report};
-pub use seen::Exchange;
+pub use seen::{Exchange, Way};
 pub use store::{Note, Offer, Refusal, Store, Verdict};
 
 /// What is in a list, in numbers, without keeping it. The first list of the settings

@@ -5,7 +5,7 @@ use crate::local::{self, Entry};
 use crate::mark::{self, Kind};
 use crate::never::Never;
 use crate::parse::{Format, Report};
-use crate::seen::{End, Exchange, Seen};
+use crate::seen::{End, Exchange, Seen, Way};
 use crate::set::{Facts, NEVER, Set, Space, address};
 use crate::store::Note;
 use serde::Serialize;
@@ -39,6 +39,10 @@ pub struct Hit {
     /// For an address: which end it is. The device to look at is the other one.
     pub side: Option<Side>,
     pub exchange: Exchange,
+    pub way: Way,
+    /// The machine of the home that it is about: who called, or was called from
+    /// outside. `None` if neither end is inside, or both are and nobody knows who began.
+    pub host: Option<IpAddr>,
     /// [`Worth::Watch`] or [`Worth::Vote`].
     pub worth: Worth,
     /// Why it is no vote, by reason.
@@ -92,6 +96,8 @@ pub struct Counts {
     pub watch: BTreeMap<&'static str, u64>,
     /// Hits that a setting turns off.
     pub off: BTreeMap<&'static str, u64>,
+    /// Why hits were no vote. One hit can have several reasons.
+    pub weaker: BTreeMap<&'static str, u64>,
     /// Marks that were found but are over. An address with a port is two marks.
     pub expired: u64,
     /// Names in events that were not looked up: no names, or too many at once.
@@ -124,6 +130,8 @@ struct Look<'a> {
     never: &'a Never,
     list: &'a Loaded,
     exchange: Exchange,
+    way: Way,
+    host: Option<IpAddr>,
     now: u32,
     counts: &'a mut Counts,
     out: &'a mut Vec<Hit>,
@@ -198,6 +206,13 @@ impl Look<'_> {
             Exchange::Asked => weaker.push("only_asked"),
             Exchange::Unknown => weaker.push("exchange_unknown"),
         }
+        match self.way {
+            Way::Out => {}
+            Way::In => weaker.push("called_from_outside"),
+            Way::Within => weaker.push("both_inside"),
+            Way::Beyond => weaker.push("both_outside"),
+            Way::Unknown => weaker.push("direction_unknown"),
+        }
         if !f.sure {
             weaker.push("low_confidence");
         }
@@ -214,6 +229,9 @@ impl Look<'_> {
             _ => &mut self.counts.watch,
         };
         *by.entry(kind.name()).or_default() += 1;
+        for w in &weaker {
+            *self.counts.weaker.entry(w).or_default() += 1;
+        }
         let entry = self.list.local.get(f.what as usize);
         let what = match entry {
             Some(e) => clean(&e.why, SHOWN),
@@ -232,6 +250,8 @@ impl Look<'_> {
             what,
             side: how.end.map(|e| e.1),
             exchange: self.exchange,
+            way: self.way,
+            host: self.host,
             worth,
             weaker,
             confidence: f.confidence,
@@ -346,6 +366,7 @@ impl Matcher {
         let ends = s
             .ends
             .map(|e| e.map(|e| Some(e).filter(|e| outside(e.address))));
+        let (way, host) = self.way(&s);
         let now = u32::try_from(now / SECOND).unwrap_or(0);
         for list in &self.lists {
             let mut l = Look {
@@ -353,6 +374,8 @@ impl Matcher {
                 never: &self.never,
                 list,
                 exchange: s.exchange,
+                way,
+                host,
                 now,
                 counts: &mut self.counts,
                 out: &mut out,
@@ -386,6 +409,29 @@ impl Matcher {
         }
         self.counts.hit += u64::from(!out.is_empty());
         out
+    }
+
+    /// Who called whom, and which machine of the home it is about.
+    fn way(&self, s: &Seen) -> (Way, Option<IpAddr>) {
+        let Some(ends) = s.ends else {
+            return (Way::Unknown, None);
+        };
+        let ends = ends.map(|e| e.address);
+        let inside = ends.map(|a| self.never.inside(a));
+        let only = match inside {
+            [true, false] => Some(ends[0]),
+            [false, true] => Some(ends[1]),
+            _ => None,
+        };
+        let Some(i) = s.began else {
+            return (Way::Unknown, only);
+        };
+        match (inside[i], inside[1 - i]) {
+            (true, false) => (Way::Out, only),
+            (false, true) => (Way::In, only),
+            (true, true) => (Way::Within, Some(ends[i])),
+            (false, false) => (Way::Beyond, None),
+        }
     }
 
     /// Puts a list in, or in the place of the one with the same name.

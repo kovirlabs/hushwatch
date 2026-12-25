@@ -5,7 +5,9 @@ use common::*;
 use serde_json::json;
 use tw_event::Event;
 use tw_ingest::Format as Line;
-use tw_marks::{Exchange, Format, Kind, Matcher, Origin, Settings, Side, Wanted, Worth, worth};
+use tw_marks::{
+    Exchange, Format, Kind, Matcher, Origin, Settings, Side, Wanted, Way, Worth, worth,
+};
 
 fn fox_set() -> Settings {
     settings(&[("fox", Format::ThreatfoxCsv)])
@@ -223,8 +225,8 @@ fn suricata() {
         assert_eq!(all(&mut m, &flow(a, b)), ["address_port Watch"], "{a} {b}");
     }
     let alert = |p: Option<&str>| {
-        let mut v =
-            json!({"alert": {"signature": "x"}, "flow": {"pkts_toserver": 3, "pkts_toclient": 3}});
+        let mut v = json!({"alert": {"signature": "x"}, "flow": {"pkts_toserver": 3, "pkts_toclient": 3,
+            "src_ip": "10.0.0.5", "src_port": 50000, "dest_ip": "192.0.2.1", "dest_port": 8443}});
         if let Some(p) = p {
             v["app_proto"] = p.into();
         }
@@ -291,11 +293,11 @@ fn certificates_fingerprints_and_files() {
     let v = json!({"ts": 5.0, "uid": "C3", "id.orig_h": "10.0.0.5", "id.orig_p": 5, "id.resp_h": "198.51.100.200",
         "id.resp_p": 443, "version": "TLSv12", "established": true, "cert_chain_fps": [sha256.to_uppercase(), sha1]});
     assert_eq!(all(&mut m, &read(Line::ZeekSsl, v)), ["certificate Vote"]);
-    // The file comes back, so the server is the sender.
+    // Nobody knows who called: a server that was asked, or one who puts a file on ours.
     let v = json!({"src_ip": "198.51.100.7", "src_port": 80, "dest_ip": "10.0.0.5", "dest_port": 50000,
         "http": {"hostname": "x.example", "url": "/f", "status": 200}, "app_proto": "http",
         "fileinfo": {"filename": "/f", "state": "CLOSED", "sha1": sha1}});
-    assert_eq!(all(&mut m, &eve("fileinfo", v)), ["file Vote"]);
+    assert_eq!(all(&mut m, &eve("fileinfo", v)), ["file Watch"]);
 }
 
 #[test]
@@ -542,4 +544,130 @@ fn the_status_has_numbers_only() {
         assert!(!s.contains(secret), "{secret} in {s}");
     }
     assert!(s.contains("\"votes\":{\"domain\":2}"), "{s}");
+}
+
+/// Somebody outside can open a connection to a service of the home and say any name in
+/// it. That is no visit of a machine inside to a listed place.
+#[test]
+fn a_stranger_who_calls_in_brands_nobody() {
+    let sha1 = "0123456789abcdef0123456789abcdef01234567";
+    let l = store(fox_set());
+    let s = threatfox(&[
+        ("bad.example", "domain"),
+        ("http://bad.example/a", "url"),
+        ("203.0.113.9:443", "ip:port"),
+        (sha1, "sha1_hash"),
+    ]);
+    l.store.offer("fox", s.as_bytes(), NOW, false).unwrap();
+    let ja4 = "t13d1516h2_8daaf6152771_02713d6af862";
+    for mark in [
+        format!("cert:{sha1}"),
+        format!("ja4:{ja4}"),
+        "203.0.113.9:8443".into(),
+        "203.0.113.9:443".into(),
+    ] {
+        l.store
+            .add(
+                Wanted {
+                    mark: &mark,
+                    by: "me",
+                    why: "x",
+                    ..Wanted::default()
+                },
+                NOW,
+            )
+            .unwrap();
+    }
+    let mut m = l.store.load();
+    let zeek = |kind, from: &str, to: &str, port: u16| {
+        let more = match kind {
+            Line::ZeekSsl => {
+                json!({"version": "TLSv12", "server_name": "bad.example", "established": true, "cert_chain_fps": [sha1], "ja4": ja4})
+            }
+            _ => json!({"host": "bad.example", "uri": "/a", "method": "GET", "status_code": 200}),
+        };
+        let mut v = json!({"ts": 5.0, "uid": "C", "id.orig_h": from, "id.orig_p": 8443, "id.resp_h": to, "id.resp_p": port});
+        v.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        read(kind, v)
+    };
+    let suricata = |kind: &str, from: &str, to: &str, began: Option<&str>| {
+        let mut v = json!({"timestamp": "2026-12-25T10:00:00.000000+0000", "flow_id": 1, "event_type": kind,
+            "src_ip": from, "src_port": 8443, "dest_ip": to, "dest_port": 443, "proto": "TCP", "app_proto": "http",
+            "http": {"hostname": "bad.example", "url": "/a", "status": 200, "http_method": "POST"},
+            "tls": {"version": "TLS 1.2", "sni": "bad.example", "fingerprint": sha1, "ja4": ja4},
+            "alert": {"signature": "x"}, "fileinfo": {"filename": "/a", "sha1": sha1}});
+        if let Some(b) = began {
+            let (port, other, its) = if b == from {
+                (8443, to, 443)
+            } else {
+                (443, from, 8443)
+            };
+            v["flow"] = json!({"pkts_toserver": 3, "pkts_toclient": 3, "src_ip": b, "src_port": port, "dest_ip": other, "dest_port": its});
+        }
+        read(Line::SuricataEve, v)
+    };
+    let (home, far) = ("10.0.0.5", "203.0.113.9");
+    let mut never = vec![];
+    // Called from outside, between two at home, and between two strangers.
+    for (from, to) in [
+        (far, home),
+        ("::ffff:203.0.113.9", "::ffff:10.0.0.5"),
+        ("10.0.0.6", home),
+        (far, "198.51.100.1"),
+    ] {
+        never.push(zeek(Line::ZeekSsl, from, to, 80));
+        never.push(zeek(Line::ZeekHttp, from, to, 80));
+        for kind in ["tls", "http", "alert", "fileinfo"] {
+            never.push(suricata(kind, from, to, Some(from)));
+        }
+    }
+    // The way back of a call from outside, and events that do not say who began.
+    never.push(suricata("alert", home, far, Some(far)));
+    never.push(suricata("alert", far, home, None));
+    never.push(suricata("fileinfo", far, home, None));
+    for e in &never {
+        let h = m.look(e, NOW);
+        assert!(!h.is_empty());
+        for h in h {
+            assert_eq!(h.worth, Worth::Watch, "{:?} {:?} {h:?}", e.kind, e.flow);
+            let why = match h.way {
+                Way::Out => panic!("{h:?}"),
+                Way::In => "called_from_outside",
+                Way::Within => "both_inside",
+                Way::Beyond => "both_outside",
+                Way::Unknown => "direction_unknown",
+            };
+            assert!(h.weaker.contains(&why), "{h:?}");
+            let f = e.flow.unwrap();
+            let at_home =
+                [f.src_ip, f.dst_ip].map(|a| a.to_canonical().to_string().starts_with("10."));
+            let host = match (h.way, at_home) {
+                (Way::Within, _) => "10.0.0.6".parse().ok(),
+                (_, [true, false] | [false, true]) => home.parse().ok(),
+                _ => None,
+            };
+            assert_eq!(h.host, host, "{h:?}");
+            // His own port says nothing about a service of his.
+            assert!(
+                h.way != Way::In || h.kind != Kind::AddressPort && h.kind != Kind::AddressWebPort
+            );
+        }
+    }
+    // The same out of the home still votes, also on its way back.
+    for e in [
+        zeek(Line::ZeekSsl, home, far, 80),
+        zeek(Line::ZeekHttp, "::ffff:10.0.0.5", "::ffff:203.0.113.9", 80),
+        suricata("tls", home, far, Some(home)),
+        suricata("http", home, far, Some(home)),
+        suricata("alert", home, far, Some(home)),
+        suricata("alert", far, home, Some(home)),
+    ] {
+        assert!(
+            m.look(&e, NOW).iter().any(|h| h.worth == Worth::Vote),
+            "{:?}",
+            e.kind
+        );
+    }
 }
