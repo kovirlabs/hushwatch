@@ -90,7 +90,10 @@ pub struct Shelf {
     pub kill: Option<(&'static str, Kill)>,
     pub pid: Option<u32>,
     pub killed: u32,
-    token: u32,
+    /// Tokens given out so far, and those of them that have expired. As with the
+    /// real one, a new token does not end the older ones.
+    pub tokens: u32,
+    pub expired: u32,
     // UniFi's.
     pub items: Vec<Value>,
     pub policy: Value,
@@ -212,13 +215,15 @@ impl Shelf {
             if b["machine_id"] != "tw-respond" || b["password"] != "secret" {
                 return (403, json!({"message": "incorrect Username or Password"}));
             }
-            self.token += 1;
+            self.tokens += 1;
             return (
                 200,
-                json!({"code": 200, "token": format!("t{}", self.token), "expire": "x"}),
+                json!({"code": 200, "token": format!("t{}", self.tokens), "expire": "x"}),
             );
         }
-        if a.headers.get("authorization") != Some(&format!("Bearer t{}", self.token)) {
+        let token = a.headers.get("authorization");
+        let token = token.and_then(|t| t.strip_prefix("Bearer t")?.parse().ok());
+        if !token.is_some_and(|t: u32| t > self.expired && t <= self.tokens) {
             return (401, json!({"message": "cookie token is empty"}));
         }
         let now = Instant::now();

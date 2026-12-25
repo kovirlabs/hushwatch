@@ -372,6 +372,22 @@ fn killed_at_random() {
     }
 }
 
+#[test]
+fn a_token_that_expires_is_replaced() {
+    let mut s = Set::new(false, LIVE);
+    s.start();
+    s.ask(&touch(A, now()).to_string());
+    s.wait_blocked(&[A]);
+    let mut stand = s.stand.get();
+    let before = stand.tokens;
+    stand.expired = before;
+    drop(stand);
+    s.ask(&touch(B, now()).to_string());
+    s.wait_blocked(&[B, A]);
+    assert!(s.stand.get().tokens > before);
+    s.fine();
+}
+
 fn signal(c: &Child, what: &str) {
     assert!(
         Command::new("kill")
