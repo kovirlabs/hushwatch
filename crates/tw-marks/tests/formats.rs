@@ -68,6 +68,10 @@ fn columns_are_found_by_their_names() {
         let r = check(&settings(&[("x", Format::ThreatfoxCsv)]), s.as_bytes(), NOW);
         assert!(r.is_err());
     }
+    // Without the port, an entry would be about the whole machine.
+    let s = "# Firstseen,DstIP\n2026-12-20 10:00:00,192.0.2.1\n";
+    let set = settings(&[("x", Format::SslblAddressCsv)]);
+    assert!(check(&set, s.as_bytes(), NOW).is_err());
 }
 
 #[test]

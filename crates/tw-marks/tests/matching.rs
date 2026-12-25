@@ -42,6 +42,7 @@ fn an_address_with_its_port_votes_only_in_a_completed_connection() {
         ("tcp", "ShAFf", "Watch", Exchange::Incomplete),
         ("tcp", "SADFa", "Watch", Exchange::Incomplete),
         ("tcp", "DadA", "Watch", Exchange::Incomplete),
+        ("tcp", "SADad", "Watch", Exchange::Incomplete),
         ("tcp", "^ShADad", "Watch", Exchange::Incomplete),
         ("udp", "Dd", "Watch", Exchange::Datagram),
         ("udp", "ShADad", "Watch", Exchange::Datagram),
@@ -126,8 +127,16 @@ fn names() {
         "id.resp_p": 443, "version": "TLSv13", "server_name": "bad.example", "resumed": false,
         "established": false, "ssl_history": "Cs"});
     assert_eq!(all(&mut m, &read(Line::ZeekSsl, v)), ["domain Watch"]);
+    // Asked straight outside.
+    let mut e = dns("bad.example");
+    e.flow.as_mut().unwrap().dst_ip = "198.51.100.53".parse().unwrap();
+    let h = m.look(&e, NOW);
+    assert_eq!(
+        (short(&h), &*h[0].weaker),
+        (vec!["domain Watch".into()], &["only_asked"][..])
+    );
     // Who asks over TCP has only asked, too.
-    let v = json!({"ts": 5.0, "uid": "C2", "id.orig_h": "10.0.0.5", "id.orig_p": 5, "id.resp_h": "10.0.0.1",
+    let v = json!({"ts": 5.0, "uid": "C2", "id.orig_h": "10.0.0.5", "id.orig_p": 5, "id.resp_h": "198.51.100.53",
         "id.resp_p": 53, "proto": "tcp", "query": "bad.example", "rcode": 0});
     assert_eq!(all(&mut m, &read(Line::ZeekDns, v)), ["domain Watch"]);
     // A name that looks alike, one above, one under it, one that goes on.
@@ -627,6 +636,9 @@ fn a_stranger_who_calls_in_brands_nobody() {
     never.push(suricata("alert", home, far, Some(far)));
     never.push(suricata("alert", far, home, None));
     never.push(suricata("fileinfo", far, home, None));
+    // He fetches a file from a server at home; and a record that contradicts itself.
+    never.push(suricata("fileinfo", home, far, None));
+    never.push(suricata("alert", home, far, Some("10.0.0.77")));
     for e in &never {
         let h = m.look(e, NOW);
         assert!(!h.is_empty());
