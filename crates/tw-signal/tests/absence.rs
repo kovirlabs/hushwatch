@@ -477,7 +477,7 @@ fn a_source_that_stops_is_no_silence_of_those_behind_it() {
 /// of holidays, the end of summer time and restarts, looked at all the time.
 #[test]
 fn ordinary_life_is_quiet() {
-    for seed in 10..13 {
+    for seed in 100..100 + seeds(3) {
         let all = life(seed, 45);
         let r = play(&all, 0, |x| Some(x.clone()));
         let said: Vec<_> = r.told.iter().map(|(_, d)| &d.summary).collect();
@@ -564,11 +564,17 @@ fn forged(seed: u64, from: i64, to: i64) -> Vec<Ev> {
     out
 }
 
+/// How many random sets, `SEEDS` in the environment.
+fn seeds(usual: u64) -> u64 {
+    let n = std::env::var("SEEDS").ok();
+    n.map_or(usual, |n| n.parse().unwrap())
+}
+
 /// The same days with and without the forger: whatever is told without him is
 /// told with him, of the same time.
 #[test]
 fn a_forger_hides_nothing() {
-    for seed in 20..23 {
+    for seed in 20..20 + seeds(3) {
         let all = life(seed, 18);
         let cut = START + 16 * DAY + 13 * HOUR;
         let none = dns(SLOW, false);
