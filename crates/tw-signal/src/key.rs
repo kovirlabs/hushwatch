@@ -71,6 +71,13 @@ pub enum Feature {
     /// TCP connections it began in which both sides sent data, in the hour in
     /// which they ended: only then does a tool write them down.
     Exchanges,
+    /// Bytes sent to addresses outside, less a tenth of what came back on the same
+    /// connection: a download needs acknowledgements, and these are no upload.
+    /// Only connections in which both sides sent data.
+    Uploaded,
+    /// The same over anything else that was answered, such as UDP. A lone packet can
+    /// fake the answer.
+    UploadedLoosely,
 }
 
 /// Minutes of a slot. For each day it is kept in which slots something was seen
@@ -137,12 +144,14 @@ impl Kind {
                 Queries,
                 Destinations,
                 Exchanges,
+                Uploaded,
+                UploadedLoosely,
             ],
             Kind::Account => &[Events, Failures],
             Kind::Agent | Kind::Stream => &[Events],
             Kind::Fingerprint => &[Connections, Destinations],
             Kind::Sensor => &[Packets],
-            Kind::Pair => &[Connections, BytesOut],
+            Kind::Pair => &[Connections, BytesOut, Uploaded, UploadedLoosely],
             Kind::AccountAt => &[Events, Failures],
             Kind::FingerprintAt => &[Connections],
         }

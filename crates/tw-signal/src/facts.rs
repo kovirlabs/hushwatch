@@ -49,6 +49,18 @@ struct Conn {
     back: u64,
 }
 
+impl Conn {
+    /// What was sent and is no answer to what came.
+    fn uploaded(&self) -> [(Feature, u64); 2] {
+        let n = self.out.saturating_sub(self.back / 10);
+        let loosely = self.answered && !self.exchanged;
+        [
+            (Feature::Uploaded, if self.exchanged { n } else { 0 }),
+            (Feature::UploadedLoosely, if loosely { n } else { 0 }),
+        ]
+    }
+}
+
 fn conn(e: &Event, tcp: bool) -> Option<Conn> {
     let r = &e.raw;
     let n = |v: &Value| v.as_u64().unwrap_or(0);
@@ -226,6 +238,11 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
     let host = |a: IpAddr| single(a) && within(&site.internal, a) && follow.home(a, vlan);
     if e.source == set.network_from.source() {
         if let Some(c) = conn(e, f.proto == proto::TCP) {
+            let up = if single(dst) && !within(&site.internal, dst) {
+                c.uploaded()
+            } else {
+                [(Feature::Uploaded, 0), (Feature::UploadedLoosely, 0)]
+            };
             if host(src) {
                 let failed = single(dst) && !c.answered;
                 let adds = [
@@ -234,6 +251,8 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
                     (Feature::BytesOut, c.out),
                     (Feature::BytesIn, c.back),
                     (Feature::Destinations, bit(dst)),
+                    up[0],
+                    up[1],
                 ];
                 out.push(fact(Key::Host(src), c.proved, &adds));
                 if c.exchanged {
@@ -244,7 +263,12 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
                     });
                 }
                 if single(dst) && kept(dst) {
-                    let adds = [(Feature::Connections, 1), (Feature::BytesOut, c.out)];
+                    let adds = [
+                        (Feature::Connections, 1),
+                        (Feature::BytesOut, c.out),
+                        up[0],
+                        up[1],
+                    ];
                     let pair = Key::Pair(src, dst);
                     if c.exchanged {
                         out.push(Fact {
@@ -415,8 +439,8 @@ mod tests {
         assert_eq!(
             c("10.0.0.1", "192.0.2.1", "tcp", "ShADadFf"),
             [
-                "host 10.0.0.1: Connections=1 Failed=0 BytesOut=100 BytesIn=200",
-                "pair 10.0.0.1 > 192.0.2.1: Connections=1 BytesOut=100"
+                "host 10.0.0.1: Connections=1 Failed=0 BytesOut=100 BytesIn=200 Uploaded=80 UploadedLoosely=0",
+                "pair 10.0.0.1 > 192.0.2.1: Connections=1 BytesOut=100 Uploaded=80 UploadedLoosely=0"
             ]
         );
         // A server that sends much is seen to send much.
@@ -500,8 +524,8 @@ mod tests {
         assert_eq!(
             of(&set, Format::SuricataEve, flow("1b", "1b")),
             [
-                "host 10.0.0.1: Connections=1 Failed=0 BytesOut=7 BytesIn=9",
-                "pair 10.0.0.1 > 10.0.0.2: Connections=1 BytesOut=7",
+                "host 10.0.0.1: Connections=1 Failed=0 BytesOut=7 BytesIn=9 Uploaded=0 UploadedLoosely=0",
+                "pair 10.0.0.1 > 10.0.0.2: Connections=1 BytesOut=7 Uploaded=0 UploadedLoosely=0",
                 "host 10.0.0.2: Served=1 BytesOut=9 BytesIn=7"
             ]
         );
