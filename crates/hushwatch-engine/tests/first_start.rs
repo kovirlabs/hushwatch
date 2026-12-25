@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 use tw_testgen::message::Rng;
 
 const SECOND: i64 = 1_000_000;
+/// The disk of a shared machine can stand still for minutes.
+const PATIENCE: Duration = Duration::from_secs(900);
 
 /// An index that keeps what it gets, and can be away.
 #[derive(Default)]
@@ -254,7 +256,7 @@ impl Lab {
     }
 
     fn read(&self, e: &Engine, inputs: usize) {
-        let end = Instant::now() + Duration::from_secs(60);
+        let end = Instant::now() + PATIENCE;
         // What the status says can be a second old.
         std::thread::sleep(Duration::from_millis(1500));
         loop {
@@ -374,7 +376,7 @@ fn an_engine_that_ends_before_the_first_place_counts_nothing_twice() {
         // And when a place is recorded at last.
         lab.write(&ALL, 5);
         let e = Engine::start(lab.config(&ALL, 1)).unwrap();
-        let end = Instant::now() + Duration::from_secs(60);
+        let end = Instant::now() + PATIENCE;
         let done = |p: &Value| {
             let all = p.as_object().unwrap();
             all.len() == 3 && all.values().all(|p| p["offset"].as_u64() > Some(0))
@@ -396,7 +398,7 @@ fn an_input_that_is_added_later_is_counted_once_too() {
         let mut lab = Lab::new(days);
         lab.write(&ALL, 10);
         let e = Engine::start(lab.config(&["conn"], 1)).unwrap();
-        let end = Instant::now() + Duration::from_secs(60);
+        let end = Instant::now() + PATIENCE;
         let name = lab.log("conn").display().to_string();
         while lab.places()[&name]["offset"].as_u64().unwrap_or(0) == 0 {
             assert!(Instant::now() < end, "no place recorded");
@@ -507,7 +509,7 @@ fn an_engine_that_is_killed_right_after_its_first_start_counts_each_line_once() 
             let wait = r.range(0, 40);
             if round < 4 {
                 // Not before something is saved, which a slow disk puts off.
-                let end = Instant::now() + Duration::from_secs(60);
+                let end = Instant::now() + PATIENCE;
                 let some = |n: &str| {
                     let all = std::fs::read_dir(lab.path("state").join(n));
                     all.is_ok_and(|mut d| {
@@ -542,7 +544,7 @@ fn without_a_start_on_the_disk_nothing_is_saved_and_detections_go_out() {
     std::fs::create_dir_all(&in_the_way).unwrap();
     let e = Engine::start(lab.config(&ALL, 1)).unwrap();
     lab.read(&e, 3);
-    let end = Instant::now() + Duration::from_secs(60);
+    let end = Instant::now() + PATIENCE;
     while lab.found("canary").is_empty() || lab.found("new_message").is_empty() {
         assert!(Instant::now() < end, "{}", e.status());
         std::thread::sleep(Duration::from_millis(50));

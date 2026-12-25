@@ -50,6 +50,13 @@ The same reports whether alerts are read one by one or all at once | pass (faile
 Names that `serde_json` can give a meaning, in alerts: read as any other name, no canary hidden, strings in strings add no depth | pass (all failed while `raw_value` was on) | `cargo test -p tw-ingest --test names`
 The same in documents: stored and returned as they were sent | pass (12 of 24 failed while it was on) | `cargo test -p hushwatch-index-server --test api no_name`
 hushwatch-index finds what was written just before | pass | `cargo test -p hushwatch-index-server --test api what_was`
+**Before**: an engine that ended before its first recorded place counted lines twice, in the devices, the series and the catalogue | gap shown, all tests failed | `cargo test -p hushwatch-engine --test first_start` without the change in `run.rs`
+The first start: files that grow and files of a day, ended once or twice, an input added later, a file renamed, compressed, replaced, empty or with half a line, the index away: the same as one engine that reads each line once, and the canary is reported | pass | the same command
+Killed with `kill -9` at random moments after the first start | pass, with eight seeds | the same, `an_engine_that_is_killed`; `SEED=n` before it
+The place where reading begins cannot be written: nothing learned is saved, reports go out, and the next start counts once | pass | the same, `without_a_start`
+From where reading began, lines have the numbers they had | pass | `cargo test -p hushwatch-engine --lib from_where`
+Broken on purpose, tests fail: the start not told; not written; devices and series, or the catalogue, saved without it; number 0 for a new input; the start in a file of a day not understood; none after a lost place; the first lines forgotten | yes, tried by hand | one change at a time
+Back to the version before this one and forward again | in a file that grows nothing is counted twice; in a file of a day the older version counts the lines again | tried by hand with both programs
 Everything: 384 passed, 1 ignored (`make_the_old_index`, which made test data once), with the checks against live Zeek, Suricata and Docker left out | pass | `HUSHWATCH_SKIP_LIVE=1 cargo test --workspace`
 Format, lints | pass | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`
 ARM64 | pass | `CC_aarch64_unknown_linux_gnu=gcc cargo check --workspace --all-targets --target aarch64-unknown-linux-gnu`

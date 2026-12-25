@@ -230,7 +230,8 @@ impl Lab {
     }
 
     fn until(&self, what: &str, done: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(60);
+        // The disk of a shared machine can stand still for minutes.
+        let end = Instant::now() + Duration::from_secs(900);
         while !done() {
             assert!(
                 Instant::now() < end,

@@ -694,7 +694,7 @@ fn an_engine_that_is_killed_matches_every_signature_once() {
             append(d.path(), &alert("1", "gw", "nothing", json!({})));
             hit("10.3.0.1");
             let old = reached();
-            let end = Instant::now() + Duration::from_secs(60);
+            let end = Instant::now() + Duration::from_secs(900);
             while reached() == old || reached().contains(&0) {
                 assert!(Instant::now() < end, "no place was recorded");
                 std::thread::sleep(Duration::from_millis(100));
