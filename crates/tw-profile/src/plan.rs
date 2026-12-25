@@ -57,6 +57,9 @@ pub struct Counts {
     pub looked_at: u64,
     pub address_not_its_own: u64,
     pub direction_unknown: u64,
+    /// One UDP packet from the port of a service to a high port, and nothing back. It
+    /// may be an answer that came late, or a device that hides behind such a port.
+    pub maybe_a_late_answer: u64,
     pub no_single_machine: u64,
     /// Somebody asked the device, and it did not answer. That is not its doing.
     pub not_answered: u64,
@@ -125,11 +128,29 @@ impl Plan {
         } else {
             Strength::Weaker
         };
-        self.judge(
-            |r| r.when.is_about(c, side),
-            |r| r.broken_by(c, side),
-            strength,
-        )
+        let one = |name: Option<&str>| {
+            self.judge(
+                |r| r.when.is_about(c, side, name),
+                |r| r.broken_by(c, side, name),
+                strength,
+            )
+        };
+        // Each name by itself: one that is allowed says nothing about the others.
+        let Some((first, more)) = c.names.split_first() else {
+            return one(None);
+        };
+        let mut v = one(Some(first));
+        for w in more.iter().map(|n| one(Some(n))) {
+            v.allowed = v.allowed.or(w.allowed);
+            v.by_owner |= w.by_owner;
+            v.forbidden |= w.forbidden;
+            for n in w.notices {
+                if !v.notices.contains(&n) {
+                    v.notices.push(n);
+                }
+            }
+        }
+        v
     }
 
     pub(crate) fn judge_finding(&self, finding: &str, place: Place) -> Verdict<'_> {
@@ -212,6 +233,8 @@ impl Plan {
             &mut counts.address_not_its_own
         } else if !c.direction {
             &mut counts.direction_unknown
+        } else if c.maybe_late {
+            &mut counts.maybe_a_late_answer
         } else if place == Place::Nobody {
             &mut counts.no_single_machine
         } else if not_its_doing(c, side) {
@@ -229,7 +252,8 @@ impl Plan {
 
     /// Holds a finding of another detector against the rules, by the name of its
     /// rule. Such a finding counts packets that can be forged, so a notice is never
-    /// a full one. What the detector reports stays as it is.
+    /// a full one. What the detector reports stays as it is. If the finding is about
+    /// machines inside and outside, `place` is [`Place::Unsure`].
     pub fn look_at_finding(
         &self,
         finding: &str,

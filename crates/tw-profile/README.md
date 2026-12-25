@@ -38,6 +38,7 @@ if let Some(c) = Contact::read(&event, &Site::default(), &mut counts) {
 | Somebody else began, and the device did not answer | none |
 | A finding of another detector (`host_sweep`) | weaker |
 | It is not known who began | none |
+| One UDP packet from a port below 1024 to a higher one, and nothing back | none: it may be an answer that came late. Counted for itself, because a device can also hide behind such a port |
 | The address was not surely the device's | none |
 | The other side is multicast, broadcast or the device itself | none |
 
@@ -115,7 +116,7 @@ samples = [
 | `side` | `began`: the device asked; `asked`: it was asked |
 | `with` | `inside`, `outside`, `anywhere` |
 | `proto`, `ports` | `tcp` or `udp`; ports of the side that was asked, such as `[80, "8000-8010"]`. Without ports: any |
-| `names` | `a.example.com`, or `*.example.com` for all below it. Held against records that have a name (TLS, HTTP, DNS), not those of connections |
+| `names` | `a.example.com`, or `*.example.com` for all below it. Held against records that have a name (TLS, HTTP, DNS), not those of connections. If a record has several, each is judged by itself |
 | `addresses` | of the other side |
 | `finding` | `host_sweep` or `port_sweep`, instead of all but `with` |
 
@@ -185,7 +186,7 @@ in one, 2,000 files, 20,000 rules, 8 levels.
 
 - **All rules were tried on generated traffic only.** How many notices a real network gives is not known.
 - **An attacker who does what the device may do is not noticed**, nor is anything on another port than
-  the usual. No notice says nothing about whether a device is sound.
+  the usual, or in UDP that gets no answer and is sent from a port below 1024. No notice says nothing about whether a device is sound.
 - Whoever can send both sides of a connection past the sensor can make a full notice about
   any device, and nothing here can tell.
 - A wrong label gives wrong notices. A device that passes on the traffic of others (a router, a

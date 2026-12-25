@@ -126,7 +126,8 @@ fn some<T>(a: &[T], b: &[T], meets: impl Fn(&T, &T) -> bool) -> bool {
 }
 
 impl When {
-    pub(crate) fn is_about(&self, c: &Contact, s: Side) -> bool {
+    /// `name` is one of those in the record, or none if it has none.
+    pub(crate) fn is_about(&self, c: &Contact, s: Side, name: Option<&str>) -> bool {
         let When::Contact {
             side,
             with,
@@ -142,9 +143,11 @@ impl When {
         *side == s
             && *proto == c.proto
             && with.has(c.place(s))
-            && names.is_empty() == c.names.is_empty()
             && (ports.is_empty() || c.port.is_some_and(port))
-            && (names.is_empty() || c.names.iter().any(|n| names.iter().any(|p| named(p, n))))
+            && match name {
+                Some(n) => names.iter().any(|p| named(p, n)),
+                None => names.is_empty(),
+            }
             && (addresses.is_empty() || addresses.iter().any(|n| n.contains(&c.peer(s))))
     }
 
@@ -205,8 +208,8 @@ impl Rule {
         self.says != Says::May
     }
 
-    pub(crate) fn broken_by(&self, c: &Contact, s: Side) -> bool {
-        self.when.is_about(c, s)
+    pub(crate) fn broken_by(&self, c: &Contact, s: Side, name: Option<&str>) -> bool {
+        self.when.is_about(c, s, name)
             && match self.says {
                 Says::Never => true,
                 Says::Should => c.sent(s).is_some_and(|n| Some(n) > self.sent_at_most),

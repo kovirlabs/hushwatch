@@ -85,16 +85,16 @@ pub fn folder(path: &Path, set: &Settings) -> Result<Vec<Text>, Problems> {
         let all = match std::fs::read_dir(&dir) {
             Ok(all) => all,
             Err(e) => {
-                wrong.push(format!("{}: {e}", dir.display()));
+                wrong.push(format!("{}: {e}", shown(&dir)));
                 continue;
             }
         };
         for f in all {
             let Ok(f) = f else {
-                wrong.push(format!("{}: cannot be read", dir.display()));
+                wrong.push(format!("{}: cannot be read", shown(&dir)));
                 continue;
             };
-            if out.len() >= set.files {
+            if out.len() + wrong.len() >= set.files {
                 wrong.push(format!("more than {} files", set.files));
                 return Err(Problems(wrong));
             }
@@ -107,16 +107,10 @@ pub fn folder(path: &Path, set: &Settings) -> Result<Vec<Text>, Problems> {
             if top && is(std::fs::FileType::is_dir) && ["kind", "maker", "model"].contains(&&*short)
             {
                 dirs.push((f.path(), format!("{name}/")));
-            } else if is(std::fs::FileType::is_file)
-                && if top {
-                    name == NAMES
-                } else {
-                    name.ends_with(".toml")
-                }
-            {
+            } else if is(std::fs::FileType::is_file) && good_name(&name) {
                 match read(&f.path(), set.file_bytes) {
                     Ok(text) => out.push(Text { name, text }),
-                    Err(e) => wrong.push(format!("{name}: {e}")),
+                    Err(e) => wrong.push(format!("{}: {e}", tw_event::clean(&name, 90))),
                 }
             } else {
                 wrong.push(format!(
@@ -129,6 +123,19 @@ pub fn folder(path: &Path, set: &Settings) -> Result<Vec<Text>, Problems> {
     Problems::from(wrong)?;
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+fn shown(path: &Path) -> String {
+    tw_event::clean(&path.to_string_lossy(), 300)
+}
+
+/// Whether a file can have this name: that of a layer, and a plain one below it.
+fn good_name(name: &str) -> bool {
+    let below = name.split_once('/').and_then(|(layer, n)| {
+        let known = ["kind", "maker", "model"].contains(&layer);
+        n.strip_suffix(".toml").filter(|_| known)
+    });
+    name == NAMES || below.is_some_and(crate::text::slug)
 }
 
 fn read(path: &Path, most: usize) -> Result<String, String> {
@@ -259,6 +266,11 @@ impl Profiles {
         let mut names = None;
         let mut rules = 0;
         for t in texts {
+            if !good_name(&t.name) {
+                let name = tw_event::clean(&t.name, 90);
+                wrong.push(format!("{name:?} is no name for a file"));
+                continue;
+            }
             if t.name == NAMES {
                 match file::names(NAMES, &t.text, set) {
                     Ok(n) => names = Some(n),
@@ -410,7 +422,7 @@ impl Profiles {
                     }
                 }
                 None => {
-                    unknown.push(r.kind.clone());
+                    unknown.push(tw_event::clean(&r.kind, 90));
                     // The owner may have rules for a kind of his own.
                     roles.push(r);
                 }

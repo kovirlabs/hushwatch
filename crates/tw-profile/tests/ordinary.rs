@@ -27,6 +27,7 @@ fn service(name: &str) -> (&'static str, u16) {
         "mail" => ("tcp", 25),
         "submission" => ("tcp", 587),
         "dns" => ("udp", 53),
+        "dhcp" => ("udp", 67),
         "tftp" => ("udp", 69),
         "http" => ("tcp", 80),
         "rpc" => ("tcp", 111),
@@ -97,7 +98,11 @@ impl Week {
             ("udp", 0..=3) => "D",
             (_, _) => "Dd",
         };
-        let sp = self.r.range(32_768, 60_999);
+        let sp = match what {
+            "dhcp" => 68,
+            "ntp" if self.r.range(0, 1) == 0 => 123,
+            _ => self.r.range(32_768, 60_999),
+        };
         let mut v = json!({"ts": t as f64, "uid": format!("C{}", self.lines.len()),
             "id.orig_h": from.to_string(), "id.orig_p": sp, "id.resp_h": to.to_string(),
             "id.resp_p": port, "proto": proto, "history": h, "duration": 1.0,
@@ -135,6 +140,7 @@ impl Week {
     fn lives(&mut self, who: &str, dns: &str) {
         self.every(20 * MINUTE, who, dns, "dns");
         self.every(6 * HOUR, who, "198.51.100.123", "ntp");
+        self.every(12 * HOUR, who, dns, "dhcp");
     }
 
     /// Goes through all addresses of a network, as somebody who looks for devices.
@@ -489,7 +495,7 @@ fn a_week_without_a_notice() {
             assert!(s.counts.looked_at > 1_000 && s.sweeps > 0);
             // What is told apart does occur.
             let c = s.counts;
-            assert!(c.direction_unknown > 0 && c.fits > 0);
+            assert!(c.direction_unknown > 0 && c.maybe_a_late_answer > 0 && c.fits > 0);
             if name == "home" {
                 assert!(
                     c.not_answered > 0 && c.no_single_machine > 0 && c.allowed_by_other_kind > 0

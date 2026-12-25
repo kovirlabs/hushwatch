@@ -50,6 +50,7 @@ fn only_a_whole_connection_that_it_began_is_full() {
         ("ShA", Some(Weaker)),
         ("ShAD", Some(Weaker)),
         ("SAD", Some(Weaker)),
+        ("Shd", Some(Weaker)),
         // Nobody saw who began.
         ("", None),
         ("DadA", None),
@@ -245,6 +246,7 @@ fn everything_is_counted_once() {
         looked_at: 10,
         address_not_its_own: 2,
         direction_unknown: 1,
+        maybe_a_late_answer: 0,
         no_single_machine: 1,
         not_answered: 1,
         fits: 2,
@@ -286,4 +288,91 @@ fn names() {
     );
     assert!(ssl("tracker.example", true).is_empty() && ssl("nottracker.example", true).is_empty());
     assert_eq!(broken(&p, OUTSIDE, 443), ["cam-no-web"]);
+}
+
+fn from_port(sp: u16, dp: u16, history: &str) -> tw_event::Event {
+    let l = format!(
+        r#"{{"ts":1.0,"id.orig_h":"{DEVICE}","id.orig_p":{sp},"id.resp_h":"{INSIDE}","id.resp_p":{dp},"proto":"udp","history":"{history}"}}"#
+    );
+    read_line(Format::ZeekConn, &l).unwrap()
+}
+
+/// A device chooses the port it sends from. That must not take it out of the rules.
+#[test]
+fn the_port_it_sends_from_hides_nothing() {
+    let p = strict();
+    for sp in [1, 53, 123, 1023] {
+        // Answered, so it was a question.
+        let e = from_port(sp, 40_000, "Dd");
+        let got = one(&p, &e, Side::Began).map(|n| n.1);
+        assert_eq!(got, Some(Weaker), "{sp}");
+        // Not answered: a question, or an answer that came late. Nobody can tell, and it
+        // is counted for itself.
+        let mut n = Counts::default();
+        let c = Contact::read(&from_port(sp, 40_000, "D"), &site(), &mut n).unwrap();
+        assert!(p.look(&c, Side::Began, true, &mut n).is_empty());
+        assert_eq!((n.maybe_a_late_answer, n.direction_unknown), (1, 0));
+    }
+    let line = |back: u64| {
+        let v = serde_json::json!({"timestamp": "2026-12-25T10:00:00.000000+0000", "event_type": "flow",
+            "src_ip": DEVICE, "src_port": 53, "dest_ip": INSIDE, "dest_port": 40_000, "proto": "UDP",
+            "flow": {"bytes_toserver": 90, "bytes_toclient": back, "pkts_toserver": 1, "pkts_toclient": back.min(1)}});
+        let e = read_line(Format::SuricataEve, &v.to_string()).unwrap();
+        one(&p, &e, Side::Began).map(|n| n.1)
+    };
+    assert_eq!((line(90), line(0)), (Some(Weaker), None));
+}
+
+/// One record can hold several names. Each is judged by itself.
+#[test]
+fn an_allowed_name_does_not_cover_for_another() {
+    let when = |n: &str| format!("{}, names = [{n:?}]", began("outside", "443"));
+    let cam = file(
+        "cam",
+        &[rule("cam-no-bad", "never", &when("*.bad.example"), &[])],
+    );
+    let nas = file(
+        "nas",
+        &[
+            rule("nas-may-good", "may", &when("*.good.example"), &[]),
+            rule("nas-may-x", "may", &when("x.bad.example"), &[]),
+        ],
+    );
+    let own = |n: &str| {
+        let more = ["for = { device = \"d\" }", "source = { from = \"owner\" }"];
+        owner(&rule("own-may", "may", &when(n), &more))
+    };
+    let get = |label: &str, own: Option<&str>, names: &[&str]| {
+        let p = load(vec![cam.clone(), nas.clone()], own).unwrap();
+        let plan = p.plan(&device(label, &["cam", "nas"]));
+        let mut e = zeek(DEVICE, OUTSIDE, "tcp", 443, WHOLE);
+        e.kind = "ssl".into();
+        e.domains = names.iter().map(|n| n.to_string()).collect();
+        says(&plan, &e, Side::Began).len()
+    };
+    let (good, bad, x) = ("a.good.example", "a.bad.example", "x.bad.example");
+    for names in [
+        &[good, bad][..],
+        &[bad, good],
+        &[x, bad],
+        &[bad, x],
+        &[bad, "b.bad.example"],
+    ] {
+        assert_eq!(get("", None, names), 1, "{names:?}");
+    }
+    for names in [
+        &[][..],
+        &[""],
+        &[good],
+        &[x],
+        &[good, x],
+        &["else.example", x],
+    ] {
+        assert_eq!(get("", None, names), 0, "{names:?}");
+    }
+    // The same for the owner's word.
+    let mine = own("a.good.example");
+    assert_eq!(get("d", Some(&mine), &[good, bad]), 1);
+    let mine = own("*.bad.example");
+    assert_eq!(get("d", Some(&mine), &["else.example", bad]), 0);
 }

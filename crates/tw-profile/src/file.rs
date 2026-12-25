@@ -275,6 +275,12 @@ fn open<T: serde::de::DeserializeOwned>(
     }
     if shipped {
         let mut all = vec![];
+        // Comments, too. What is written with escapes is only found in the values.
+        for (i, l) in text.lines().enumerate() {
+            if let Some(what) = private(l, true) {
+                all.push(format!("{file}: line {}: {what}", i + 1));
+            }
+        }
         texts(&table, "", &mut |s, key| {
             if let Some(what) = private(s, key == "link") {
                 all.push(format!("{file}: {what} in {:?}", clean(s, 80)));

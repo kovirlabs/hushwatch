@@ -31,7 +31,7 @@ fn run(args: &[String]) -> Result<String, Problems> {
         }
         (Some("own"), 2 | 3) => {
             let most = Settings::default().file_bytes as u64;
-            let bad = |e: String| Problems(vec![format!("{}: {e}", args[1])]);
+            let bad = |e: String| Problems(vec![format!("{:?}: {e}", args[1])]);
             let size = std::fs::metadata(&args[1]).map_err(|e| bad(e.to_string()))?;
             if !size.is_file() || size.len() > most {
                 return Err(bad(format!("must be a file of up to {most} bytes")));

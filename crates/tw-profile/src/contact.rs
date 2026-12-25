@@ -59,6 +59,8 @@ pub struct Contact {
     pub names: Vec<String>,
     /// Whether the sensor saw who began.
     pub direction: bool,
+    /// It has the form of an answer that came late, and got none itself.
+    pub maybe_late: bool,
     pub proof: Proof,
     /// Bytes of whole packets sent by each side.
     pub bytes: [Option<u64>; 2],
@@ -162,16 +164,18 @@ impl Contact {
             }
             _ => return None,
         }
-        // An answer that comes late looks like a question.
+        // An answer that comes late looks like a question, but gets no answer. The port
+        // alone says nothing: whoever sends chooses it.
         let low = |p: Option<u16>| p.is_some_and(|p| p < 1024);
-        let answer = !tcp && low(f.src_port) && !low(f.dst_port);
+        let maybe_late = !tcp && !answered && low(f.src_port) && !low(f.dst_port);
         let ends = [f.src_ip.to_canonical(), f.dst_ip.to_canonical()];
         Some(Contact {
             ends,
             proto: f.proto,
             port: f.dst_port,
             names,
-            direction: direction && !answer,
+            direction,
+            maybe_late,
             proof: match (tcp && exchanged, answered) {
                 (true, _) => Proof::Exchanged,
                 (false, true) => Proof::Answered,

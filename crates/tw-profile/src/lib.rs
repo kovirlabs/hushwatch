@@ -81,6 +81,10 @@ impl Problems {
             all.truncate(NAMED);
             all.push(format!("and {more} more"));
         }
+        // Whatever a file holds, no order for a terminal comes out of here.
+        for l in &mut all {
+            *l = tw_event::clean(l, 1_000);
+        }
         if all.is_empty() {
             Ok(())
         } else {

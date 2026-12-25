@@ -158,8 +158,18 @@ fn nothing_about_somebodys_network() {
         with(&[&when("addresses = [\"203.0.113.300\"]")]),
         "cannot be read",
     );
-    // Also where nobody would look: in the name of a field, or a comment is no text.
+    // Also where nobody would look: in the name of a field, in a comment, or written
+    // with escapes.
     refused(with(&["\"192.168.1.1\" = 1"]), "a private or local address");
+    refused(
+        with(&["reason = \"192.168.1.\\u0031\""]),
+        "a private or local address",
+    );
+    let mut f = with(&[]);
+    f.text += "# mine is 192.168.1.7\n";
+    refused(f.clone(), "a private or local address");
+    f.text = f.text.replace("192.168.1.7", "02:00:5e:10:00:ff");
+    refused(f, "a hardware address");
 }
 
 #[test]
@@ -466,4 +476,121 @@ fn the_folder() {
     );
     std::fs::create_dir_all(d.path().join("kind/deep.toml")).unwrap();
     assert!(get().unwrap_err().contains("does not belong here"));
+}
+
+/// Whatever somebody wrote, nothing that gives orders to a terminal is passed on.
+#[test]
+fn no_orders_to_the_terminal() {
+    const ESC: &str = "\u{1b}[2J\u{202e}\n";
+    let odd = |s: &str| s.chars().any(|c| c.is_control() || c == '\u{202e}');
+    let set = Settings::default();
+    let clean = |t: &[Text], own: Option<&str>| {
+        let e = Profiles::load(t, own, &set).err().expect("refused");
+        assert!(!e.0.iter().any(|l| odd(l)), "{e:?}");
+        e.to_string()
+    };
+    let good = all(vec![with(&[])], "");
+    // Names of files, also of good ones, from whoever calls it.
+    for name in [
+        &format!("kind/{ESC}.toml")[..],
+        "kind/../x.toml",
+        "kind/a b.toml",
+        "kind/.toml",
+        "kind/x",
+        "kind/a/b.toml",
+        "/etc/x.toml",
+        "other.toml",
+        "",
+    ] {
+        let mut t = good.clone();
+        t[0].name = name.into();
+        assert!(
+            clean(&t, None).contains("is no name for a file"),
+            "{name:?}"
+        );
+        t[0].text = "x".into();
+        clean(&t, None);
+    }
+    // Every text of a file, one after the other, with an escape in it.
+    let esc = "\\u001b[2J\\u202e\\n";
+    let link =
+        "source = { from = \"maker\", link = \"https://a.example/x\", date = \"2026-12-25\" }";
+    let shipped = with(&[link])
+        .text
+        .replace("title = \"x\"", "title = \"x\"\nalso = [\"eye\"]");
+    let names = "schema = 1\nused = [\"cam-no-login\"]\n[[retired]]\nname = \"cam-old\"\ndate = \"2026-12-31\"\nnow = \"cam-no-login\"\nreason = \"why\"\n";
+    let own = owner(&format!(
+        "{}[[off]]\nrule = \"cam-old\"\nreason = \"mine\"\nfor = {{ kind = \"boat\" }}\n",
+        rule(
+            "own-x",
+            "may",
+            &began("inside", "22"),
+            &["for = { kind = \"cam\" }", link]
+        )
+    ));
+    let spoil = |s: &str| -> Vec<String> {
+        let ends: Vec<usize> = s
+            .match_indices('"')
+            .map(|(i, _)| i)
+            .skip(1)
+            .step_by(2)
+            .collect();
+        ends.iter()
+            .map(|i| format!("{}{esc}{}", &s[..*i], &s[*i..]))
+            .collect()
+    };
+    let text = |name: &str, text: &str| Text {
+        name: name.into(),
+        text: text.into(),
+    };
+    let base = [text("kind/cam.toml", &shipped), text("names.toml", names)];
+    let p = Profiles::load(&base, Some(&own), &set).unwrap();
+    assert_eq!(p.warnings.len(), 2);
+    let mut n = 0;
+    for (i, all) in [spoil(&shipped), spoil(names), spoil(&own)]
+        .into_iter()
+        .enumerate()
+    {
+        for s in all {
+            let mut t = base.clone();
+            let mut o = own.clone();
+            if i < 2 {
+                t[i].text = s.clone()
+            } else {
+                o = s.clone()
+            }
+            n += 1;
+            match Profiles::load(&t, Some(&o), &set).and_then(|p| check(&p).map(|_| p)) {
+                Err(e) => assert!(!e.0.iter().any(|l| odd(l)), "{s}\n{e:?}"),
+                // What a label is compared with may hold anything, but is not shown so.
+                Ok(p) => {
+                    assert!(!p.warnings.iter().any(|w| odd(w)), "{:?}", p.warnings);
+                    for (_, r) in p.rules() {
+                        assert!(!odd(&format!("{}{}", r.name, r.reason)), "{s}");
+                    }
+                    let plan = p.plan(&device("", &["cam"]));
+                    for r in plan.rules() {
+                        assert!(
+                            !odd(&format!("{}{}{:?}", r.name, r.reason, r.source.link)),
+                            "{s}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    assert!(n > 35, "{n}");
+    // A kind that no profile knows is shown to the owner.
+    let plan = p.plan(&device("", &[&format!("boat{ESC}x")]));
+    assert!(
+        !plan.unknown_kinds.iter().any(|k| odd(k)),
+        "{:?}",
+        plan.unknown_kinds
+    );
+    // And a file in the folder.
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir(d.path().join("kind")).unwrap();
+    std::fs::write(d.path().join("kind").join("\u{1b}[2J.toml"), "x").unwrap();
+    let e = folder(d.path(), &set).unwrap_err();
+    assert!(!e.0.iter().any(|l| odd(l)), "{e:?}");
 }
