@@ -42,7 +42,7 @@ mod window;
 
 pub use config::Config;
 use config::Threshold;
-pub use signatures::{Settings as SignatureSettings, Stats as SignatureStats};
+pub use signatures::{Settings as SignatureSettings, SignatureHit, Stats as SignatureStats};
 
 use known::{Counted, Known, Report, Verdict};
 use serde::Serialize;
@@ -506,6 +506,42 @@ impl Rules {
         fits.then_some(a)
     }
 
+    /// The signature hit in an event, if it is one that counts as evidence and nobody
+    /// from `ignore_sources` began it. It is not noted here, and it does not matter
+    /// whether [`Rules::see`] reports it.
+    pub fn signature_hit(&self, e: &Event) -> Option<SignatureHit> {
+        let a = Alert::read(e, self.signatures.settings())?;
+        let ignored = a.began.is_some_and(|a| self.ignored(folded(a)));
+        if ignored || self.signatures.no_evidence(&a).is_some() || self.is_canary(e) {
+            return None;
+        }
+        let mut hit = a.hit(|a| self.cfg.internal.iter().any(|n| n.contains(&a)));
+        hit.about.retain(|a| !self.ignored(*a));
+        Some(hit)
+    }
+
+    /// Who failed to sign in at a machine that told of it itself, and the account as a
+    /// number that says nothing else about it.
+    ///
+    /// Only what a Wazuh agent sends counts. Agent 000 is the manager: it tells of
+    /// whatever reaches it over syslog, where anybody can write anything in the
+    /// name of another. What an agent reads from others over the network is taken at the
+    /// agent's word. Zeek only sees that a session was short.
+    pub fn failed_at_itself(&self, e: &Event) -> Option<(IpAddr, u64)> {
+        let agent = text(&e.raw, "agent.id")?;
+        let itself = e.source == Source::Wazuh && agent.chars().any(|c| c != '0');
+        if !itself || !self.failed_sign_in(e) || self.is_canary(e) {
+            return None;
+        }
+        let EntityId::Account(account) = EntityId::account(e.account.as_deref()?)? else {
+            return None;
+        };
+        let who = source_of(e).filter(|a| !self.ignored(*a))?;
+        let mut h = DefaultHasher::new();
+        account.hash(&mut h);
+        Some((who, h.finish()))
+    }
+
     /// Looks at one event. `now` is the time by this machine's clock, in
     /// microseconds since 1970; it only matters for events dated after it.
     pub fn see(&mut self, e: &Event, now: i64) -> Vec<Detection> {
@@ -602,6 +638,11 @@ impl Rules {
     }
 
     fn look(&mut self, e: &Event, believed: Option<i64>, now: i64) -> Vec<Detection> {
+        // The kit judges and tells what happened at a decoy itself, and its lines
+        // have account names that must not get into a report.
+        if e.source == Source::Decoys {
+            return self.skip("decoy_kit");
+        }
         let alert = Alert::read(e, self.signatures.settings());
         // An answer to one of your own scanners is not the doing of who gave it,
         // and what somebody else did to a scanner is not the scanner's.
