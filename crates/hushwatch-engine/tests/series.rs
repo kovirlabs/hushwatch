@@ -101,6 +101,29 @@ fn hours_ago(n: i64) -> i64 {
     (hushwatch_engine::index::now_micros() / HOUR - n) * HOUR
 }
 
+/// Compares what two stores hold, and says what differs.
+fn same(got: &Value, want: &Value) {
+    let lines = |v: &Value| -> Vec<String> {
+        let days = v.as_object().unwrap().iter();
+        let of = |(day, v): (&String, &Value)| {
+            let all = v["all"].as_array().unwrap().iter();
+            let mut l: Vec<String> = all.map(|r| format!("day {day}: {r}\n")).collect();
+            l.push(format!(
+                "day {day}: heard {} lost {}\n",
+                v["heard"], v["lost"]
+            ));
+            l
+        };
+        days.flat_map(of).collect()
+    };
+    let (a, b) = (lines(got), lines(want));
+    let only = |a: &[String], b: &[String]| -> String {
+        a.iter().filter(|l| !b.contains(l)).cloned().collect()
+    };
+    let (more, less) = (only(&a, &b), only(&b, &a));
+    assert!(got == want, "counted:\n{more}and there was:\n{less}");
+}
+
 #[test]
 fn an_engine_that_is_killed_counts_each_line_once() {
     let d = tempfile::tempdir().unwrap();
@@ -161,7 +184,8 @@ fn an_engine_that_is_killed_counts_each_line_once() {
     e.stop();
     assert_eq!(s["series"]["clock_ahead"], 0, "{s}");
     let b = tw_signal::Book::open(&cfg.state, cfg.series.clone(), site(&cfg), now).unwrap();
-    assert!(b.store().dump() == want.dump(), "{s}");
+    println!("{s}");
+    same(&b.store().dump(), &want.dump());
     let places = std::fs::read_to_string(cfg.state.join("places.json")).unwrap();
     assert!(places.contains("conn"), "{places}");
 
@@ -306,4 +330,29 @@ fn the_series_are_off_unless_switched_on_and_settings_are_checked() {
         let e = Config::read(&c).unwrap_err();
         assert!(e.contains(why), "{e}");
     }
+}
+
+/// The first counts are on the disk, and the first place is not.
+#[test]
+fn a_first_start_that_ends_before_the_place_counts_nothing_twice() {
+    let d = tempfile::tempdir().unwrap();
+    let config = config(d.path(), &index(), "");
+    let from = hours_ago(10);
+    for n in 0..20 {
+        let v = conn(from + n * SECOND, "10.0.0.1", "192.0.2.1");
+        append(d.path(), "conn", &v);
+    }
+    append(d.path(), "stats", &stats(from, 9));
+    let mut cfg = Config::read(&config).unwrap();
+    cfg.replay_secs = 900;
+    let run = || {
+        let e = Engine::start(cfg.clone()).unwrap();
+        std::thread::sleep(Duration::from_secs(4));
+        e.stop();
+        let b = tw_signal::Book::open(&cfg.state, cfg.series.clone(), site(&cfg), Instant::now());
+        b.unwrap().store().dump()
+    };
+    let once = run();
+    assert!(once.to_string().contains("10.0.0.1"), "{once}");
+    same(&run(), &once);
 }

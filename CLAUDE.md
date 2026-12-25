@@ -271,6 +271,7 @@ Restarts of the engine:
 
 ```
 cargo test -p hushwatch-engine --test restart         # the real program: missed days, kill -9, weaker reports
+cargo test -p hushwatch-engine --test first_start     # ended before the first place; SEED=n for other moments
 ```
 
 S1 (series over time):
