@@ -68,6 +68,7 @@ impl All<'_> {
             "made_up": d.mac.is_local(),
             "label": d.label,
             "confirmed": d.confirmed.map(ms),
+            "single": d.single,
             "first": ms(d.first),
             "last": ms(d.last),
             "calls_itself": latest(d, NamedBy::Itself),
@@ -214,7 +215,7 @@ mod tests {
         let mut d = Device::new(Mac([0, 0, 0x5e, 0, 0x53, 1]), 100 * DAY, 0);
         for i in 0..50 {
             let to = To::Name(format!("{i}.example"));
-            d.talks_to(to, 100, true, 100);
+            d.talks_to(to, 100, true, 100, None);
         }
         let mut other = d.clone();
         other.mac = Mac([0, 0, 0x5e, 0, 0x53, 2]);

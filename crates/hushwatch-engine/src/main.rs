@@ -24,6 +24,9 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
                                     about those with TEXT in their address or name
   hushwatch-engine devices CONFIG confirm ADDRESS [NAME]
                                     this device is known, and called NAME
+  hushwatch-engine devices CONFIG single ADDRESS [no]
+                                    say that it does one thing only, as a camera
+                                    does: then new names it asks for are reported
   hushwatch-engine devices CONFIG delete ADDRESS
                                     forget a device and everything about it
   hushwatch-engine series CONFIG [TEXT]
@@ -52,6 +55,10 @@ fn main() -> ExitCode {
             mac,
             name: Some(name.into()),
         }),
+        ["devices", c, "single", mac] => order(c, mac, |mac| Order::Single { mac, yes: true }),
+        ["devices", c, "single", mac, "no"] => {
+            order(c, mac, |mac| Order::Single { mac, yes: false })
+        }
         ["devices", c, "delete", mac] => order(c, mac, |mac| Order::Delete { mac }),
         ["devices", c, only] => devices(c, only),
         ["series", c] => series(c, ""),

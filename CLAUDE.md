@@ -257,6 +257,16 @@ Reflex (fast score per host; nothing calls it yet):
 cargo test -p tw-reflex                               # forged evidence, wrong clocks, behaviour
 ```
 
+R4 (reports about devices):
+
+```
+cargo test -p tw-device --test reports                # each report once, a quiet home, floods, forged packets, guests
+cargo test -p tw-device --test forged                 # forged packets take no report away
+SEEDS=300 cargo test -p tw-device --test reports --test forged   # the random ones, for longer
+cargo test -p hushwatch-engine --test delivery what_is_new  # the real program, killed, with an index that comes and goes
+hushwatch-engine devices CONFIG single ADDRESS [no]   # one purpose: new names it asks for are reported
+```
+
 D7a (signature hits as evidence):
 
 ```
@@ -268,6 +278,7 @@ Restarts of the engine:
 
 ```
 cargo test -p hushwatch-engine --test restart         # the real program: missed days, kill -9, weaker reports
+cargo test -p hushwatch-engine --test first_start     # ended before the first place; SEED=n for other moments
 ```
 
 S1 (series over time):

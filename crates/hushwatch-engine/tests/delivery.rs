@@ -589,18 +589,7 @@ fn the_record_of_devices_survives_being_killed() {
     };
     const ROUNDS: u64 = 10;
     let key = "00:00:5e:00:53:03";
-    // Until a place was recorded, a start is a first one: it reads the file from
-    // the beginning, and cannot know that it did so before.
-    say(0);
-    let e = Running(program(&["run"]).spawn().unwrap());
-    let places = d.path().join("state/places.json");
-    let until = std::time::Instant::now() + Duration::from_secs(60);
-    while !std::fs::read_to_string(&places).is_ok_and(|t| t.contains("dhcp.log")) {
-        assert!(std::time::Instant::now() < until, "no place recorded");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    drop(e);
-    for round in 1..ROUNDS {
+    for round in 0..ROUNDS {
         let e = Running(program(&["run"]).spawn().unwrap());
         say(round);
         // Long enough now and then for the place to move on.
@@ -628,8 +617,122 @@ fn the_record_of_devices_survives_being_killed() {
     assert!(ask(&["devices", "confirm", "00:00:5e:00:53:04"]).0);
     let (_, text) = ask(&["devices"]);
     assert!(!text.contains(key) && !text.contains("Printer"), "{text}");
+    let other = "00:00:5e:00:53:04";
+    for (args, n) in [
+        (&["devices", "single", other][..], 1),
+        (&["devices", "single", other, "no"], 0),
+    ] {
+        assert!(ask(args).0);
+        assert_eq!(
+            ask(&["devices"]).1.matches("has a single purpose").count(),
+            n
+        );
+    }
     assert_eq!(text.matches("calls itself").count(), 7, "{text}");
     drop(e);
+}
+
+/// The real program with a record that is past its learning, killed again and
+/// again while the index comes and goes: each report has one id, and what is
+/// noted as stored is stored.
+#[test]
+fn what_is_new_about_devices_is_told_once_when_killed() {
+    static TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let (url, stored) =
+        index(
+            |_, ops| match TRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 3 {
+                1 => Err(503),
+                _ => Ok(vec![201; ops.len()]),
+            },
+        );
+    let d = tempfile::tempdir().unwrap();
+    let config = message_config(d.path(), &url);
+    let log = d.path().join("conn.log");
+    let toml = std::fs::read_to_string(&config).unwrap();
+    let more = format!(
+        "[[input]]\npath = '{}'\nformat = 'zeek-conn'\n[templates]",
+        log.display()
+    );
+    std::fs::write(&config, toml.replace("[templates]", &more)).unwrap();
+    let mac = |n: u8| format!("00:00:5e:00:53:{n:02x}");
+    let line = |ts: i64, a: u8, b: u8, port: u16| {
+        json!({"ts": ts as f64 / 1e6, "uid": "C", "id.orig_h": format!("10.0.0.{a}"), "id.orig_p": 50000,
+            "id.resp_h": format!("10.0.0.{b}"), "id.resp_p": port, "proto": "tcp", "conn_state": "SF",
+            "history": "ShADadFf", "orig_pkts": 5, "resp_pkts": 5, "orig_l2_addr": mac(a), "resp_l2_addr": mac(b)})
+        .to_string()
+            + "\n"
+    };
+    // Sixteen days of the same, with the record's own code and a clock that
+    // runs faster.
+    let c = Config::read(&config).unwrap();
+    let state = d.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let now = || jiff::Timestamp::now().as_microsecond();
+    let (start, hour) = (Instant::now(), 3600 * 1_000_000i64);
+    let steps = 16 * 6;
+    let mut lines = String::new();
+    {
+        let open =
+            tw_device::Book::open(&state, c.devices.clone(), c.rules.internal.clone(), start);
+        let book = open.unwrap();
+        for i in 0..=steps {
+            let at = start + Duration::from_secs(4 * 3600 * i);
+            let wall = now() - (steps - i) as i64 * 4 * hour;
+            for (a, b) in [(3, 4), (4, 5), (5, 3)] {
+                let l = line(wall, a, b, 445);
+                let e = tw_ingest::read_line(tw_ingest::Format::ZeekConn, &l).unwrap();
+                let n = lines.lines().count() as u64 + 1;
+                book.see((&log.display().to_string(), n), &e, wall, at);
+                lines += &l;
+            }
+            book.work(at, wall, at, true);
+            let h = book.reports(at, true);
+            assert!(h.reports.iter().all(|r| r.rule == "devices_learned"));
+            book.stored(&h, at);
+        }
+        let at = start + Duration::from_secs(4 * 3600 * steps);
+        book.work(at, now(), at, true);
+    }
+    std::fs::write(&log, &lines).unwrap();
+    let engine = || {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"));
+        c.args(["run", config.to_str().unwrap()]);
+        c.stderr(std::process::Stdio::null());
+        Running(c.spawn().unwrap())
+    };
+    let say = |a, b, port| {
+        let mut f = std::fs::File::options().append(true).open(&log).unwrap();
+        f.write_all(line(now(), a, b, port).as_bytes()).unwrap();
+    };
+    for round in 0..8u64 {
+        let e = engine();
+        match round {
+            1 => say(3, 5, 22),
+            3 => say(4, 3, 445),
+            5 => say(3, 4, 8443),
+            _ => say(3, 4, 445),
+        }
+        std::thread::sleep(Duration::from_millis(200 + 700 * (round * 5 % 4)));
+        drop(e);
+    }
+    let e = engine();
+    // One for each index and id.
+    let ids = |rule: &str| reports(&stored, rule);
+    let end = Instant::now() + Duration::from_secs(30);
+    while (ids("new_contact").len(), ids("new_service").len()) != (2, 2) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(2));
+    drop(e);
+    let (contacts, services) = (ids("new_contact"), ids("new_service"));
+    assert_eq!(
+        (contacts.len(), services.len()),
+        (2, 2),
+        "{contacts:#?} {services:#?}"
+    );
+    for rule in ["new_device", "device_conflict", "devices_full"] {
+        assert!(ids(rule).is_empty(), "{rule}");
+    }
 }
 
 #[test]
@@ -674,7 +777,13 @@ fn an_engine_that_is_killed_matches_every_signature_once() {
             .unwrap()
     };
     const ROUNDS: u64 = 14;
-    let places = d.path().join("state/places.json");
+    // How far each input is done with. At first that is where it begins.
+    let reached = || -> Vec<u64> {
+        let b = std::fs::read(d.path().join("state/places.json")).unwrap_or_default();
+        let v: Value = serde_json::from_slice(&b).unwrap_or_default();
+        let all = v.as_object().into_iter().flatten();
+        all.map(|p| p.1["offset"].as_u64().unwrap()).collect()
+    };
     // Of the pairs one half is written, and the other later, mostly after the
     // engine has been killed. Every second one begins with the signature.
     let half = |i: u64, second: bool| {
@@ -698,9 +807,9 @@ fn an_engine_that_is_killed_matches_every_signature_once() {
             // Until it has a place to go on from, behind all that was written.
             append(d.path(), &alert("1", "gw", "nothing", json!({})));
             hit("10.3.0.1");
-            let old = std::fs::read(&places).ok();
-            let end = Instant::now() + Duration::from_secs(60);
-            while std::fs::read(&places).ok() == old {
+            let old = reached();
+            let end = Instant::now() + Duration::from_secs(900);
+            while reached() == old || reached().contains(&0) {
                 assert!(Instant::now() < end, "no place was recorded");
                 std::thread::sleep(Duration::from_millis(100));
             }

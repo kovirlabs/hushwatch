@@ -101,6 +101,9 @@ fn one_line(d: &Device, set: &Settings, watched: i64) -> String {
     if d.confirmed.is_some() {
         s += "  confirmed";
     }
+    if d.single {
+        s += "  has a single purpose";
+    }
     for by in [NamedBy::Itself, NamedBy::Gateway] {
         if let Some(n) = latest(d, by) {
             let _ = write!(s, "  {} {n:?}", called(by));
@@ -115,6 +118,9 @@ fn one_line(d: &Device, set: &Settings, watched: i64) -> String {
         s += "  passes on traffic of others";
     }
     let _ = write!(s, "  {} to {}", time(d.first), time(d.last));
+    if set.reports && d.news.learning(watched, true) {
+        s += "  is being learned";
+    }
     s
 }
 

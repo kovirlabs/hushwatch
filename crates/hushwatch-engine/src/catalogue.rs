@@ -1067,6 +1067,11 @@ fn state(k: &Kept, set: &Settings, watched: i64) -> (&'static str, Option<i64>) 
 }
 
 impl Due {
+    /// Writes nothing, and returns all files as failed: they are due again.
+    pub fn put_off(self) -> Vec<String> {
+        self.files.into_iter().map(|f| f.0).collect()
+    }
+
     /// Writes the files, each in one step, and returns those that failed.
     pub fn write(self, dir: &Path) -> Vec<String> {
         // First, because a source that has come back has the same file again. One

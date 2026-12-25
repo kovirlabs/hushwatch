@@ -151,7 +151,7 @@ function part(name, about, ...body) {
   return el('section', {}, el('h2', {}, name), about ? el('p', { class: 'soft' }, about) : null, ...body);
 }
 
-const DONE = { confirmed: 'confirmed', named: 'named and confirmed', deleted: 'deleted a device', missing: 'asked to delete a device that was not there' };
+const DONE = { confirmed: 'confirmed', named: 'named and confirmed', single: 'marked as having a single purpose:', several: 'marked as having no single purpose:', deleted: 'deleted a device', missing: 'asked to delete a device that was not there' };
 function change(c) {
   const known = Object.hasOwn(DONE, c.what) ? DONE[c.what] : 'changed something';
   const gone = c.what !== 'deleted' && c.what !== 'missing' && c.mac === null;
@@ -253,7 +253,8 @@ function drawDevice(d) {
     // The form is below lists that can be long.
     el('p', {}, el('button', { type: 'button', id: 'to-form', click: () => $('name')?.focus() }, d.confirmed === null ? 'Name or confirm it' : 'Change it'))];
   const facts = [['Hardware address', d.mac + (d.made_up ? ' (made up by the device)' : '')], ['First seen', time(d.first)], ['Last seen', time(d.last)],
-    ['Confirmed', d.confirmed === null ? 'not yet' : time(d.confirmed)]];
+    ['Confirmed', d.confirmed === null ? 'not yet' : time(d.confirmed)],
+    ['Single purpose', d.single ? 'yes' : 'no']];
   if (d.vlans.length) facts.push(['VLAN', d.vlans.map((v) => v.id).join(', ')]);
   if (d.dhcp) {
     const h = d.dhcp;
@@ -353,7 +354,7 @@ function drawChange(d) {
       await order(d.mac, what, body);
       pass.value = '';
       sign.hidden = true;
-      name.defaultValue = name.value;
+      if (what === 'confirm') name.defaultValue = name.value;
       if (here()) {
         then();
       } else {
@@ -381,12 +382,20 @@ function drawChange(d) {
     el('button', { type: 'button', id: 'delete', class: 'danger', click: () => run('delete', {}, () => { keep = true; location.hash = ''; tell('The device was deleted.'); }) }, 'Delete it'), ' ',
     el('button', { type: 'button', id: 'keep', click: () => { sure.hidden = true; ask1.focus(); } }, 'Keep it'));
   const ask1 = el('button', { type: 'button', id: 'ask', click: () => { sure.hidden = false; $('keep').focus(); } }, 'Delete\u2026');
+  // A name half typed stays, so this may not wait for a new form.
+  let single = d.single;
+  const label = () => (single ? 'It has more than one purpose' : 'It has a single purpose');
+  const mark = el('button', { type: 'button', id: 'single', click: () => {
+    const yes = !single;
+    run('single', { yes }, () => { single = yes; mark.textContent = label(); tell('Saved.'); load(true); });
+  } }, label());
   box.replaceChildren(el('h2', {}, d.confirmed === null ? 'What is it?' : 'Change'),
     el('form', { id: 'naming', submit: (e) => {
       e.preventDefault();
       run('confirm', { name: name.value }, () => { tell('Saved.'); load(true); });
     } }, sign, el('p', {}, el('label', {}, 'Name ', name), ' ', el('button', { type: 'submit' }, d.confirmed === null ? 'Confirm' : 'Save')),
     el('p', { class: 'soft' }, 'Such as "Printer in the hall". Confirming means that you know this device. It may be left without a name.')),
+    el('p', {}, mark, ' ', el('span', { class: 'soft' }, 'For a camera, a television or a plug: then every name it asks for that it never asked for before is reported.')),
     ask1, sure);
   lock();
   form = { mac: d.mac, touched: () => !sure.hidden || pass.value !== '' || user.value !== user.defaultValue || name.value !== name.defaultValue };

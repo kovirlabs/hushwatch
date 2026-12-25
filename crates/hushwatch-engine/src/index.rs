@@ -30,10 +30,11 @@ fn time(ts_micros: i64) -> jiff::Timestamp {
 
 /// The index for a detection written now. The time in an event is whatever
 /// its sender says, and must not choose an index that retention would keep
-/// for ever or remove at once. Within the last day it is used, so that a
-/// detection found again after a restart gets the same index.
-fn index_name(ts_micros: i64, now: i64) -> String {
-    let recent = (now - 86_400_000_000..=now).contains(&ts_micros);
+/// for ever or remove at once. Within the last days it is used (see
+/// [`Doc::lasting`]), so that a detection found again after a restart gets the
+/// same index.
+fn index_name(ts_micros: i64, days: i64, now: i64) -> String {
+    let recent = (now - days * 86_400_000_000..=now).contains(&ts_micros);
     let day = time(if recent { ts_micros } else { now });
     format!("hushwatch-detections-{}", day.strftime("%Y.%m.%d"))
 }
@@ -74,6 +75,8 @@ pub fn document(d: &Detection) -> Value {
 pub struct Doc {
     id: String,
     ts_micros: i64,
+    /// For how many days that chooses the index.
+    days: i64,
     pub body: String,
     /// The same without evidence, for when that is refused. Made from the
     /// detection itself, not from `body`: evidence can hold what cannot be
@@ -90,8 +93,19 @@ impl Doc {
         Doc {
             id: id(d),
             ts_micros: d.ts_micros,
+            days: 1,
             body,
             bare: Some(v.to_string()),
+        }
+    }
+
+    /// One that can still grow after a week. Its time must be one the engine has
+    /// checked, not just what an event says. Otherwise a later version would
+    /// be another document, in the index of another day.
+    pub fn lasting(d: &Detection) -> Doc {
+        Doc {
+            days: 10,
+            ..Doc::new(d)
         }
     }
 
@@ -304,7 +318,8 @@ impl Client {
         let now = now_micros();
         let mut known: HashMap<(String, String), Result<Option<Value>, ()>> = HashMap::new();
         for docs in queue.make_contiguous()[..n].chunks(LOOK) {
-            let name = |d: &Doc| json!({"_index": index_name(d.ts_micros, now), "_id": d.id});
+            let name =
+                |d: &Doc| json!({"_index": index_name(d.ts_micros, d.days, now), "_id": d.id});
             let body = json!({"docs": docs.iter().map(name).collect::<Vec<_>>()});
             let (status, text) = self.ask(false, "/_mget", &body.to_string())?;
             if status >= 500 || [401, 408, 429].contains(&status) {
@@ -313,12 +328,13 @@ impl Client {
             }
             let ids: Vec<&str> = docs.iter().map(|d| d.id.as_str()).collect();
             for (d, s) in docs.iter().zip(keep::stored(&text, &ids)) {
-                known.insert((index_name(d.ts_micros, now), d.id.clone()), s);
+                known.insert((index_name(d.ts_micros, d.days, now), d.id.clone()), s);
             }
         }
         let mut left = Vec::new();
         for mut d in queue.drain(..n) {
-            let Some(s) = known.get_mut(&(index_name(d.ts_micros, now), d.id.clone())) else {
+            let Some(s) = known.get_mut(&(index_name(d.ts_micros, d.days, now), d.id.clone()))
+            else {
                 left.push(d);
                 continue;
             };
@@ -354,7 +370,7 @@ impl Client {
         let now = now_micros();
         let mut body = String::new();
         for d in docs {
-            let index = index_name(d.ts_micros, now);
+            let index = index_name(d.ts_micros, d.days, now);
             body += &json!({"index": {"_index": index, "_id": d.id}}).to_string();
             body.push('\n');
             body += &d.body;
@@ -400,7 +416,11 @@ mod tests {
             (i64::MIN, "2026.12.23"),
         ] {
             let name = format!("hushwatch-detections-{day}");
-            assert_eq!(index_name(ts, now), name, "{ts}");
+            assert_eq!(index_name(ts, 1, now), name, "{ts}");
         }
+        // A report about devices goes on for a week.
+        let at = |ts| index_name(ts, 10, now);
+        assert_eq!(at(now - 9 * 24 * HOUR), "hushwatch-detections-2026.12.14");
+        assert_eq!(at(now - 11 * 24 * HOUR), "hushwatch-detections-2026.12.23");
     }
 }

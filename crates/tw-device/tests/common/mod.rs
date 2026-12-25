@@ -2,10 +2,12 @@
 #![allow(dead_code)]
 
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use tw_device::{Book, Device, Settings};
 use tw_event::Mac;
 use tw_ingest::{Format, read_line};
+use tw_rules::Detection;
 
 pub const WALL: i64 = 1_796_083_200_000_000;
 pub const SECOND: i64 = 1_000_000;
@@ -35,6 +37,9 @@ pub struct Sim {
     pub secs: u64,
     /// Everything that was said, with the time.
     pub log: Vec<(Format, String, u64)>,
+    /// What an index would hold: by rule, entity and time, as the engine makes
+    /// its ids. The last version, and how often it was stored.
+    pub index: BTreeMap<(&'static str, String, i64), (Detection, usize)>,
 }
 
 impl Sim {
@@ -48,6 +53,7 @@ impl Sim {
             start: Instant::now(),
             secs: 0,
             log: vec![],
+            index: BTreeMap::new(),
         };
         s.restart();
         s
@@ -77,6 +83,33 @@ impl Sim {
     pub fn wait(&mut self, secs: u64) {
         self.secs += secs;
         self.work(false);
+    }
+    pub fn store(&mut self, handed: &tw_device::Handed) {
+        for d in &handed.reports {
+            let id = (d.rule, d.entity.clone(), d.ts_micros);
+            let n = self.index.get(&id).map_or(0, |x| x.1);
+            self.index.insert(id, (d.clone(), n + 1));
+        }
+    }
+    /// What the engine does all the time: files, then the index, then a note.
+    pub fn deliver(&mut self) {
+        self.work(false);
+        let h = self.b().reports(self.now(), false);
+        self.store(&h);
+        self.b().stored(&h, self.now());
+    }
+    /// Lets time go by with deliveries.
+    pub fn pass(&mut self, secs: u64) {
+        let end = self.secs + secs;
+        while self.secs < end {
+            self.secs = end.min(self.secs + 900);
+            self.deliver();
+        }
+        self.deliver();
+    }
+    pub fn found(&self, rule: &str) -> Vec<Detection> {
+        let same = self.index.values().filter(|d| d.0.rule == rule);
+        same.map(|d| d.0.clone()).collect()
     }
     /// Lines of each format are an input of their own. Reads number `i` of all.
     pub fn read(&self, i: usize) {

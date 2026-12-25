@@ -1,0 +1,18 @@
+{
+  "size": 0,
+  "query": {"bool": {"filter": [
+    {"terms": {"rule": [
+      "new_device", "new_contact", "new_service", "device_conflict", "new_destination",
+      "devices_learned", "devices_full"
+    ]}},
+    {"range": {"@timestamp": {"gte": "now-14d"}}}
+  ]}},
+  "aggs": {
+    "rule": {"terms": {"field": "rule", "size": 10}, "aggs": {
+      "things": {"sum": {"field": "observed"}},
+      "confidence": {"terms": {"field": "confidence", "size": 3}},
+      "day": {"date_histogram": {"field": "@timestamp", "calendar_interval": "day", "min_doc_count": 1}},
+      "device": {"terms": {"field": "entity", "size": 100}}
+    }}
+  }
+}

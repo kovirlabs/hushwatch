@@ -85,6 +85,8 @@ fn who_may_see_change_and_report() {
             }
         }
         assert_eq!(s.change(who, &confirm, "{}", &PAGE).0, changes, "{who}");
+        let single = s.change(who, &format!("{MAC}/single"), r#"{"yes":true}"#, &PAGE);
+        assert_eq!(single.0, changes, "{who}");
         let gone = s.change(who, &format!("{MAC}/delete"), "", &PAGE);
         assert_eq!(gone.0, changes, "{who}");
         let r = s.send(who, "POST", "/_hushwatch/devices/report", NONE, None);
@@ -109,7 +111,7 @@ fn who_may_see_change_and_report() {
         let (c, v) = s.send(READER, m, &p, "{}", None);
         assert!((400..500).contains(&c), "{m} {p}: {c} {v}");
     }
-    assert_eq!(s.tell(NONE)["orders"].as_array().unwrap().len(), 2);
+    assert_eq!(s.tell(NONE)["orders"].as_array().unwrap().len(), 3);
     s.stop();
 }
 
@@ -175,6 +177,13 @@ fn an_order_goes_to_the_engine_and_its_outcome_back() {
     assert_eq!(s.tell(&report(done, &[MAC]))["orders"], json!([]));
     assert_eq!(state(&id), json!({"state": "done", "text": "it is Lamp"}));
     assert_eq!(state("x")["state"], "unknown");
+    let single = format!("{MAC}/single");
+    let id = s.change(OWNER, &single, r#"{"yes":false}"#, &PAGE).1["order"].clone();
+    let order = json!({"single": {"mac": MAC, "yes": false}});
+    let want = json!([{"id": id, "by": "owner", "order": order}]);
+    assert_eq!(s.tell(NONE)["orders"], want);
+    let done = json!([{"id": id, "done": true, "text": ""}]);
+    assert_eq!(s.tell(&report(done, &[MAC]))["orders"], json!([]));
     // Orders that make no sense get no further.
     for (p, b) in [
         ("nonsense/confirm", "{}".to_string()),
@@ -183,6 +192,8 @@ fn an_order_goes_to_the_engine_and_its_outcome_back() {
         (&confirm, json!({"name": "x".repeat(65)}).to_string()),
         (&confirm, "x".repeat(5000)),
         (&confirm, "{".into()),
+        (&single, "{}".into()),
+        (&single, json!({"yes": "true"}).to_string()),
     ] {
         assert_eq!(s.change(OWNER, p, &b, &PAGE).0, 400, "{p} {b}");
     }
