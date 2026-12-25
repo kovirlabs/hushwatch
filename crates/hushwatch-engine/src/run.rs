@@ -4,6 +4,7 @@ use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::page;
+use crate::rhythms;
 use crate::series::{self, Said};
 use crate::tail::{MAX_LINE, Place, Tail, free};
 use crate::watch::{Captures, Heard, News, State, Watch};
@@ -171,6 +172,7 @@ struct Shared {
     catalogue: Option<Mutex<Catalogue>>,
     devices: Option<Book>,
     series: Option<tw_signal::Book>,
+    rhythms: Option<rhythms::Book>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -270,11 +272,13 @@ impl Engine {
         let open = || Book::open(&cfg.state, set.clone(), inside.clone(), Instant::now());
         let devices = set.enabled.then(open).transpose()?;
         let series = series::open(&cfg)?;
+        let rhythms = rhythms::open(&cfg)?;
         let shared = Arc::new(Shared {
             names: cfg.inputs.iter().map(name).collect(),
             catalogue: catalogue.map(Mutex::new),
             devices,
             series,
+            rhythms,
             recorded: Mutex::new(Recorded {
                 places: places.clone(),
                 ..Recorded::default()
@@ -290,11 +294,12 @@ impl Engine {
             let learned = learned.map_or(0, |c| lock(c).last_line(&name));
             let recorded = shared.devices.as_ref().map_or(0, |d| d.last_line(&name));
             let counted = shared.series.as_ref().map_or(0, |b| b.last_line(&name));
+            let regular = shared.rhythms.as_ref().map_or(0, |b| b.last_line(&name));
             // Only Wazuh has a file for each day. The others are one that grows.
             let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
             let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
                 .max_line(i.max_line_bytes.unwrap_or(MAX_LINE))
-                .number_after(learned.max(recorded).max(counted))
+                .number_after(learned.max(recorded).max(counted).max(regular))
                 .tell_start();
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
@@ -477,6 +482,9 @@ impl Engine {
                             b.said(line, source, (x.at, x.packets), now, began);
                         }
                     }
+                    if let (Some(b), Some(e)) = (&s.rhythms, &p.event) {
+                        b.see((&s.names[p.input], p.place.line), e, now, began);
+                    }
                     if let Some(e) = &p.event {
                         out_tx.send_all(
                             rules
@@ -620,6 +628,7 @@ impl Shared {
             "messages": self.catalogue.as_ref().map(|c| lock(c).status()),
             "devices": self.devices.as_ref().map(Book::status),
             "series": self.series.as_ref().map(tw_signal::Book::status),
+            "rhythms": self.rhythms.as_ref().map(rhythms::Book::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
             "detections_stored": self.stored.load(Relaxed),
@@ -669,6 +678,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
     let mut batch = Waiting::default();
     let mut due: Option<Due> = None;
     let mut handed: Option<tw_device::Handed> = None;
+    let mut regular: Option<rhythms::Handed> = None;
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
     let mut tries_left = 5;
@@ -716,6 +726,14 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             b.clock(now_micros(), Instant::now());
             if may_save {
                 b.work(Instant::now(), ended);
+            }
+        }
+        if let Some(b) = s.rhythms.as_ref().filter(|_| may_save) {
+            b.work(Instant::now(), ended);
+            if regular.is_none() {
+                let h = b.reports();
+                batch.found.extend(h.reports.iter().map(Doc::lasting));
+                regular = Some(h);
             }
         }
         drop(recorded);
@@ -777,6 +795,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 d.work(round, now_micros(), Instant::now(), true);
             }
         }
+        if let (Some(b), Some(h)) = (&s.rhythms, regular.take()) {
+            b.stored(h, Instant::now());
+            if ended && lock(&s.recorded).may_save() {
+                b.work(Instant::now(), true);
+            }
+        }
         let now = Instant::now();
         let mut changed = false;
         for (i, p) in std::mem::take(&mut batch.done) {
@@ -796,13 +820,14 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             let input = &cfg.inputs[*i];
             let name = input.path.display().to_string();
             // What is read before this place will not be read again, so it has to
-            // be in the files of the catalogue, the devices and the series.
+            // be in the files of whatever learns from it.
             let learned = |c: &Mutex<Catalogue>| lock(c).saved_up_to(*t);
             if now - *t >= old
                 && saved.get(&name) != Some(p)
                 && s.catalogue.as_ref().is_none_or(learned)
                 && s.devices.as_ref().is_none_or(|d| d.saved_up_to(*t))
                 && s.series.as_ref().is_none_or(|b| b.saved_up_to(*t))
+                && s.rhythms.as_ref().is_none_or(|b| b.saved_up_to(*t))
             {
                 saved.insert(name, *p);
                 changed = true;

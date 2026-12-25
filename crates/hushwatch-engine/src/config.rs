@@ -113,6 +113,9 @@ pub struct Config {
     /// Behaviour over time; see [`tw_signal::Settings`].
     #[serde(default)]
     pub series: tw_signal::Settings,
+    /// Regular contacts with somebody outside; see [`crate::rhythms`].
+    #[serde(default)]
+    pub rhythms: crate::rhythms::Settings,
 }
 
 fn replay() -> u64 {
@@ -137,6 +140,7 @@ impl Config {
             .map_err(|e| format!("[templates] {e}"))?;
         c.devices.check().map_err(|e| format!("[devices] {e}"))?;
         c.series.check().map_err(|e| format!("[series] {e}"))?;
+        c.rhythms.check().map_err(|e| format!("[rhythms] {e}"))?;
         for i in &c.inputs {
             if Format::from_name(&i.format).is_none() {
                 return Err(format!("unknown input format {:?}", i.format));
