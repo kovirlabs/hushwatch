@@ -74,6 +74,8 @@ crates/
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2)
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    fast score per host, in memory; takes no action, not wired in
+  tw-marks/     lists of known bad marks (abuse.ch, the owner's own), kept on the disk; which of them an
+                event hits; fetches nothing, not wired in
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
@@ -264,6 +266,15 @@ Reflex (fast score per host; nothing calls it yet):
 
 ```
 cargo test -p tw-reflex                               # forged evidence, wrong clocks, behaviour
+```
+
+Threat lists (fetched where hushwatch runs, never put into this repo; nothing calls it yet):
+
+```
+cargo test -p tw-marks                                # formats, strength, a week against 1,000,000 entries, kill -9
+ROUNDS=400 cargo test -p tw-marks --test store killed # more kills
+cargo run --release -p tw-marks --example cost -- MACHINE     # time of an event, memory
+cargo run -p tw-marks                                 # look at a list, take one, change the own list
 ```
 
 D6 (contacts at regular times):
