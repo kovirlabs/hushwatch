@@ -216,7 +216,8 @@ outside than before, day after day, even if it is little on each day:
 | `slow_upload_udp` | the same over UDP, where one forged packet each way is enough to fake it: weaker evidence |
 
 It needs two weeks to learn and looks once a day, at whole days (UTC). So a report
-comes about a week after something began, and once as long as it goes on. A new
+comes about a week after something began, and once as long as it goes on, unless it
+grows to more than four times what was reported. A new
 backup in the cloud, a new camera or a new program that sends reports of its own look
 the same: ask what the device began to do on the day in the text. `absence` (above)
 lists who is judged and who sends more now. The settings are under `[slow]`. How
