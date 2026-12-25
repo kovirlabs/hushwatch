@@ -1,0 +1,412 @@
+//! Lists on the disk: what takes the place of the last good one, what does not, and
+//! what is left when the program is killed.
+
+mod common;
+use common::*;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+use tw_marks::{Format, Matcher, Refusal, Settings, Store, Verdict, Wanted};
+
+fn set() -> Settings {
+    settings(&[("ips", Format::Addresses), ("fox", Format::ThreatfoxCsv)])
+}
+
+/// `n` addresses, beginning with number `from`.
+fn ips(from: u32, n: u32) -> String {
+    let one = |i: u32| format!("198.18.{}.{}\n", i / 256, i % 256);
+    let all: String = (from..from + n).map(one).collect();
+    format!("# made up\n{all}")
+}
+
+fn marks(m: &Matcher, name: &str) -> Option<usize> {
+    let s = m.status(NOW);
+    s.lists
+        .iter()
+        .find(|l| l.name == name)
+        .map(|l| l.report.marks)
+}
+
+fn offer(s: &Store, content: &str, day: i64) -> Verdict {
+    s.offer("ips", content.as_bytes(), NOW + day * DAY, false)
+        .unwrap()
+        .verdict
+}
+
+#[test]
+fn a_faulty_list_does_not_replace_a_good_one() {
+    use Refusal::*;
+    let l = store(set());
+    let s = &l.store;
+    assert_eq!(offer(s, &ips(0, 1000), 0), Verdict::Taken);
+    let broken = format!("{}{}", ips(0, 900), "x\n".repeat(101));
+    let cases = [
+        ("", Format),
+        ("<html>\n<body>Too many requests</body>\n", Format),
+        ("# nothing today\n", Empty),
+        (&ips(0, 1), MuchSmaller),
+        (&ips(0, 499), MuchSmaller),
+        (&ips(0, 3001), MuchLarger),
+        (&broken, Unreadable),
+    ];
+    for (i, (content, why)) in cases.iter().enumerate() {
+        assert_eq!(offer(s, content, 1), Verdict::Refused(*why), "{i}");
+        let n = s.note("ips");
+        assert_eq!(
+            (n.refused, n.why, n.refused_at),
+            (i as u64 + 1, Some(*why), Some(NOW + DAY))
+        );
+        let m = s.load();
+        assert_eq!(marks(&m, "ips"), Some(1000));
+        assert_eq!(m.status(NOW).refused["ips"], n);
+    }
+    // Nobody confirmed the old one in the meantime.
+    assert_eq!(s.load().status(NOW).lists[0].as_of, NOW);
+    for content in [ips(500, 500), ips(0, 1500)] {
+        assert_eq!(offer(s, &content, 2), Verdict::Taken);
+        assert_eq!(s.note("ips").refused, 0);
+    }
+    assert!(s.load().status(NOW).refused.is_empty());
+}
+
+#[test]
+fn the_owner_can_take_it_anyway() {
+    let l = store(set());
+    offer(&l.store, &ips(0, 1000), 0);
+    let anyway = |c: &str| {
+        l.store
+            .offer("ips", c.as_bytes(), NOW, true)
+            .unwrap()
+            .verdict
+    };
+    assert_eq!(anyway("<html>"), Verdict::Refused(Refusal::Format));
+    assert_eq!(anyway("<html>\n"), Verdict::Refused(Refusal::Format));
+    assert_eq!(anyway(""), Verdict::Refused(Refusal::Format));
+    assert_eq!(marks(&l.store.load(), "ips"), Some(1000));
+    assert_eq!(anyway(&ips(0, 2)), Verdict::Taken);
+    assert_eq!(anyway("# nothing\n"), Verdict::Taken);
+    assert_eq!(marks(&l.store.load(), "ips"), Some(0));
+}
+
+#[test]
+fn small_lists_may_change_and_a_new_one_may_be_empty() {
+    let l = store(set());
+    assert_eq!(offer(&l.store, "# nothing yet\n", 0), Verdict::Taken);
+    assert_eq!(offer(&l.store, &ips(0, 5000), 0), Verdict::Taken);
+    let l = store(set());
+    assert_eq!(offer(&l.store, &ips(0, 2), 0), Verdict::Taken);
+    assert_eq!(offer(&l.store, &ips(0, 100), 0), Verdict::Taken);
+    assert_eq!(offer(&l.store, &ips(0, 1), 0), Verdict::Taken);
+    assert_eq!(
+        offer(&l.store, &ips(0, 101), 0),
+        Verdict::Refused(Refusal::MuchLarger)
+    );
+    // Even the smallest does not vanish without a word.
+    assert_eq!(
+        offer(&l.store, "# nothing\n", 0),
+        Verdict::Refused(Refusal::Empty)
+    );
+}
+
+#[test]
+fn the_limits_of_a_list() {
+    let mut s = set();
+    s.max_marks = 100;
+    s.max_bytes = 10_000;
+    let l = store(s);
+    assert_eq!(
+        offer(&l.store, &ips(0, 101), 0),
+        Verdict::Refused(Refusal::TooManyMarks)
+    );
+    let endless = std::io::repeat(b'1');
+    let o = l.store.offer("ips", endless, NOW, true).unwrap();
+    assert_eq!(o.verdict, Verdict::Refused(Refusal::TooLarge));
+    assert!(l.store.offer("other", "".as_bytes(), NOW, false).is_err());
+    assert!(l.store.offer("local", "".as_bytes(), NOW, false).is_err());
+}
+
+#[test]
+fn the_same_list_again_is_confirmed() {
+    let l = store(set());
+    let mut m = l.store.load();
+    assert_eq!(m.status(NOW).missing.len(), 2);
+    assert_eq!(l.store.refresh(&mut m), [""; 0]);
+    offer(&l.store, &ips(0, 200), 0);
+    assert_eq!(l.store.refresh(&mut m), ["ips"]);
+    assert_eq!(l.store.refresh(&mut m), [""; 0]);
+    assert_eq!(offer(&l.store, &ips(0, 200), 5), Verdict::Unchanged);
+    assert_eq!(l.store.refresh(&mut m), ["ips"]);
+    assert_eq!(
+        m.status(NOW)
+            .lists
+            .iter()
+            .find(|l| l.name == "ips")
+            .unwrap()
+            .as_of,
+        NOW + 5 * DAY
+    );
+}
+
+#[test]
+fn a_damaged_file_is_said_and_not_used() {
+    let l = store(set());
+    offer(&l.store, &ips(0, 200), 0);
+    let p = l.dir.path().join("ips.list");
+    let good = std::fs::read(&p).unwrap();
+    let mut running = l.store.load();
+    let mut wrong = vec![vec![], b"{}\n".to_vec()];
+    wrong.extend((1..40).map(|i| good[..good.len() * i / 40].to_vec()));
+    for i in [10, 200, good.len() - 2] {
+        let mut b = good.clone();
+        b[i] ^= 1;
+        wrong.push(b);
+    }
+    for w in &wrong {
+        std::fs::write(&p, w).unwrap();
+        let m = l.store.load();
+        assert_eq!(marks(&m, "ips"), None);
+        assert!(m.status(NOW).missing.contains_key("ips"));
+    }
+    // Who runs keeps what he has, and says it.
+    std::fs::write(&p, &wrong[5]).unwrap();
+    l.store.refresh(&mut running);
+    assert_eq!(marks(&running, "ips"), Some(200));
+    assert!(running.status(NOW).missing.contains_key("ips"));
+    assert_eq!(offer(&l.store, &ips(0, 7), 0), Verdict::Taken);
+    l.store.refresh(&mut running);
+    assert_eq!(marks(&running, "ips"), Some(7));
+    assert!(!running.status(NOW).missing.contains_key("ips"));
+}
+
+#[test]
+fn entries_of_the_owner() {
+    let mut s = Settings {
+        max_local: 3,
+        never_names: vec!["shop.example".into()],
+        ..Settings::default()
+    };
+    s.internal = vec!["2a00:1:2::/48".parse().unwrap()];
+    let l = store(s);
+    let add = |mark, under, until| {
+        let w = Wanted {
+            mark,
+            under,
+            by: "me",
+            why: "why",
+            until,
+        };
+        l.store.add(w, NOW)
+    };
+    for (mark, under, says) in [
+        ("*.bad.example", false, "wildcards"),
+        ("192.168.1.1", false, "private address"),
+        ("2a00:1:2::1", false, "private address"),
+        ("8.8.8.8:53", false, "reserved address"),
+        ("www.google.com", false, "popular name"),
+        ("http://www.google.com/x", false, "popular name"),
+        ("http://127.0.0.1/x", false, "private address"),
+        ("www.shop.example", false, "popular name"),
+        ("amazonaws.com", true, "popular name"),
+        ("co.example", true, ""),
+        ("example", true, "not a mark"),
+        ("https://bad.example/x", false, "TLS"),
+        ("cert:00", false, "not a mark"),
+        ("bad.example/x", false, "not a mark"),
+        ("45.0.0.0/8", false, "not a mark"),
+        (
+            "ja4:t13d1516h2_8daaf6152771_02713d6af862",
+            true,
+            "only a name",
+        ),
+    ] {
+        match add(mark, under, None) {
+            Err(e) => assert!(!says.is_empty() && e.contains(says), "{mark}: {e}"),
+            Ok(_) => assert_eq!(says, "", "{mark}"),
+        }
+    }
+    let nobody = Wanted {
+        mark: "bad.example",
+        why: "why",
+        ..Wanted::default()
+    };
+    assert!(l.store.add(nobody, NOW).is_err());
+    assert!(add("bad.example", false, Some(T)).is_err());
+    assert!(add("bad.example", false, Some(T + 1)).unwrap().1.is_none());
+    // The same mark again changes the entry.
+    let (new, old) = add("BAD[.]example.", true, None).unwrap();
+    assert_eq!((new.under, old.unwrap().until), (true, Some(T + 1)));
+    add("c.example", false, None).unwrap();
+    assert!(add("d.example", false, None).unwrap_err().contains("full"));
+    let names: Vec<_> = l
+        .store
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|e| e.mark)
+        .collect();
+    assert_eq!(names, ["co.example", "bad.example", "c.example"]);
+    assert_eq!(l.store.remove("hxxp://bad.example").unwrap(), None);
+    assert_eq!(l.store.remove("Bad[.]example").unwrap().unwrap().by, "me");
+    assert_eq!(l.store.remove("bad.example").unwrap(), None);
+    assert_eq!(marks(&l.store.load(), "local"), Some(2));
+}
+
+/// Written by hand, or allowed under other settings.
+#[test]
+fn a_local_file_with_mistakes() {
+    let l = store(Settings::default());
+    let p = l.dir.path().join("local.json");
+    let e =
+        |mark: &str| format!(r#"{{"mark":"{mark}","by":"me","at":{T},"why":"x","until":null}}"#);
+    std::fs::write(
+        &p,
+        format!("[{},{},{}]", e("bad.example"), e("10.0.0.1"), e("*")),
+    )
+    .unwrap();
+    let m = l.store.load();
+    let r = &m.status(NOW).lists[0].report;
+    assert_eq!(
+        (r.entries, r.used, r.not_used["no_longer_allowed"]),
+        (3, 1, 2)
+    );
+    // They can be taken off, too.
+    assert!(l.store.remove("*").unwrap().is_some());
+    // What somebody wrote into it is cleaned before it is shown.
+    let odd = e("bad.example")
+        .replace("\"x\"", r#""x\u001b[2J""#)
+        .replace("me", r"me\u0007");
+    std::fs::write(&p, format!("[{odd}]")).unwrap();
+    let h = l
+        .store
+        .load()
+        .look(&ssl("bad.example", true), NOW)
+        .remove(0);
+    let shown = h.what + h.by.as_deref().unwrap();
+    assert!(
+        shown.contains('x') && !shown.contains(char::is_control),
+        "{shown:?}"
+    );
+    // Numbers as far out as they go.
+    for (at, until) in [(i64::MIN, i64::MIN), (i64::MAX, i64::MAX), (0, i64::MIN)] {
+        let e =
+            format!(r#"[{{"mark":"bad.example","by":"me","at":{at},"why":"x","until":{until}}}]"#);
+        std::fs::write(&p, e).unwrap();
+        assert_eq!(l.store.load().status(NOW).lists[0].report.entries, 1);
+        let e = format!(r#"[{{"mark":"45.0.0.1","by":"me","at":{at},"why":"x","until":null}}]"#);
+        std::fs::write(&p, e).unwrap();
+        assert_eq!(l.store.load().status(NOW).lists[0].report.entries, 1);
+    }
+    // What cannot be read is never written over.
+    std::fs::write(&p, "[{").unwrap();
+    let w = Wanted {
+        mark: "bad.example",
+        by: "me",
+        why: "x",
+        ..Wanted::default()
+    };
+    assert!(l.store.add(w, NOW).is_err() && l.store.remove("bad.example").is_err());
+    assert_eq!(std::fs::read(&p).unwrap(), b"[{");
+    assert!(l.store.load().status(NOW).missing.contains_key("local"));
+}
+
+#[test]
+fn bad_settings() {
+    let one = |f: fn(&mut Settings)| {
+        let mut s = set();
+        f(&mut s);
+        s.check().is_err()
+    };
+    assert!(set().check().is_ok() && Settings::default().check().is_ok());
+    assert!(one(|s| s.lists[0].name = "../x".into()));
+    assert!(one(|s| s.lists[0].name = "local".into()));
+    assert!(one(|s| s.lists[0].name = "fox".into()));
+    assert!(one(|s| s.address_days = 0));
+    assert!(one(|s| s.local_address_days = 0));
+    assert!(one(|s| s.max_line = 1 << 20));
+    assert!(one(|s| s.most_share = f64::NAN));
+    assert!(one(|s| s.least_share = 2.0));
+    let t = "never_names = ['a.example']\n[[lists]]\nname = 'fox'\nformat = 'threatfox-csv'\n[feed]\nja3 = 'off'\n";
+    assert!(toml::from_str::<Settings>(t).unwrap().check().is_ok());
+    for t in [
+        "x = 1",
+        "[feed]\nja5 = 'off'",
+        "[feed]\nja3 = 'act'",
+        "[[lists]]\nname = 'a'\nformat = 'b'",
+    ] {
+        assert!(toml::from_str::<Settings>(t).is_err(), "{t}");
+    }
+}
+
+/// The real program, killed while it puts one list in place of another, over and over.
+/// Whoever reads finds one of the two, whole, and a reader at the same time does, too.
+#[test]
+fn killed_while_replacing() {
+    let l = store(set());
+    let dir = l.dir.path();
+    let toml = "never_networks = []\n[[lists]]\nname = 'ips'\nformat = 'addresses'\n";
+    std::fs::write(dir.join("set.toml"), toml).unwrap();
+    std::fs::write(dir.join("a"), ips(0, 30_000)).unwrap();
+    std::fs::write(dir.join("b"), ips(30_000, 25_000)).unwrap();
+    offer(&l.store, &ips(0, 30_000), 0);
+    let run = |file: &str| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_tw-marks"));
+        c.args(["set.toml", ".", "take", "ips", file])
+            .current_dir(dir);
+        c.stdout(Stdio::null()).spawn().unwrap()
+    };
+    // How long one takes, to end it at every moment.
+    let t = std::time::Instant::now();
+    assert!(run("b").wait().unwrap().success());
+    let whole = t.elapsed();
+    let rounds = std::env::var("ROUNDS")
+        .ok()
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(40);
+    let (mut half, mut seen) = (0, [0; 2]);
+    let mut m = l.store.load();
+    for i in 0..rounds {
+        let mut c = run(if i % 2 == 0 { "a" } else { "b" });
+        std::thread::sleep(whole * (i * 7 % rounds) / rounds);
+        l.store.refresh(&mut m);
+        assert!(marks(&m, "ips").is_some() && !m.status(NOW).missing.contains_key("ips"));
+        c.kill().unwrap();
+        c.wait().unwrap();
+        half += u32::from(dir.join("ips.list.new").exists());
+        let mut now = l.store.load();
+        let n = marks(&now, "ips").expect("a whole list");
+        assert!([30_000, 25_000].contains(&n), "{n}");
+        let first = now.look(&conn("198.18.0.0", 22, "tcp", DONE), NOW).len();
+        let last = now
+            .look(&conn("198.18.214.215", 22, "tcp", DONE), NOW)
+            .len();
+        assert_eq!((first, last), if n == 30_000 { (1, 0) } else { (0, 1) });
+        seen[usize::from(n == 25_000)] += 1;
+    }
+    eprintln!("{rounds} times, {half} of them while writing; found {seen:?}");
+    std::thread::sleep(Duration::from_millis(10));
+    assert!(run("a").wait().unwrap().success() && run("b").wait().unwrap().success());
+    assert_eq!(marks(&l.store.load(), "ips"), Some(25_000));
+}
+
+/// Two at once: none of the entries is lost.
+#[test]
+fn added_from_several_sides() {
+    let l = store(set());
+    std::thread::scope(|t| {
+        for a in 0..4 {
+            let s = &l.store;
+            t.spawn(move || {
+                for b in 0..5 {
+                    let mark = format!("n{a}-{b}.example");
+                    let w = Wanted {
+                        mark: &mark,
+                        by: "me",
+                        why: "x",
+                        ..Wanted::default()
+                    };
+                    s.add(w, NOW).unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(l.store.entries().unwrap().len(), 20);
+}
