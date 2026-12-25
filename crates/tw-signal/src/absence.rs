@@ -11,10 +11,12 @@
 //! for lookups and connections, if anybody's were seen in it. What is wrong with a
 //! source is one report about the source.
 //!
-//! **Evidence.** That somebody was there is only taken from what a lone packet
-//! cannot fake: connections in which both sides sent data, alerts of an agent, and
-//! lookups that a server answered. The last is the weakest: anybody can ask in
-//! the name of another.
+//! **Evidence.** That somebody was there is only taken from what needs
+//! more than a lone packet: connections in which both sides sent data, alerts of an
+//! agent, and lookups that a server answered. None of it is beyond forging. Anybody
+//! can ask a server in the name of another, and whoever can send both sides of a
+//! connection past the sensor can make a silent machine look active, or an address
+//! look used.
 
 use crate::fade::fade;
 use crate::habit::{
@@ -161,8 +163,8 @@ pub(crate) enum What {
     Input,
     /// More is sent to the outside than before: see [`crate::slow`].
     Upload,
-    /// The same over UDP, where a packet can fake the answer. By itself, so that
-    /// nothing forged stands in the way of what is proved.
+    /// The same over UDP, where a lone packet can fake the answer. By itself, so that
+    /// this does not stand in the way of what takes more to fake.
     UploadLoosely,
 }
 

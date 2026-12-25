@@ -461,7 +461,7 @@ impl Store {
         self.turned_away(k, d, s, false)
     }
 
-    /// The same for one that did something that is proved. It has a better place
+    /// The same for one that did something for which a lone packet is not enough. It has a better place
     /// than any forged one that was not there on more days.
     pub(crate) fn turned_away(&self, k: &Key, d: i64, s: &Slot, proved: bool) -> bool {
         let lost = s.day.lost.get(&k.kind());
