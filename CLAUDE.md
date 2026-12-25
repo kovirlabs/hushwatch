@@ -263,6 +263,13 @@ Restarts of the engine:
 cargo test -p hushwatch-engine --test restart         # the real program: missed days, kill -9, weaker reports
 ```
 
+Decoy devices (`deploy/decoys/`; never planted by an agent):
+
+```
+cd deploy/decoys && python3 -m unittest discover -s tests   # logic, without Docker
+deploy/decoys/tests/smoke.sh                                # the decoys, on a private Docker network of its own
+```
+
 S1 (series over time):
 
 ```
