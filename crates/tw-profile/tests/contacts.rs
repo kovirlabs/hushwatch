@@ -1,0 +1,289 @@
+//! Who asked whom, and what may be forged.
+
+mod common;
+use common::*;
+use tw_ingest::{Format, read_line};
+use tw_profile::Strength::{Full, Weaker};
+use tw_profile::{Contact, Counts, Place, Plan, Side, Site};
+
+/// Forbids everything, so that whatever is looked at gives a notice.
+fn strict() -> Plan {
+    let when = |side: &str, with: &str, proto: &str| {
+        format!("side = {side:?}, with = {with:?}, proto = {proto:?}")
+    };
+    let mut rules = vec![];
+    for side in ["began", "asked"] {
+        for with in ["inside", "outside"] {
+            for proto in ["tcp", "udp"] {
+                rules.push(rule(
+                    &format!("cam-{side}-{with}-{proto}"),
+                    "never",
+                    &when(side, with, proto),
+                    &[],
+                ));
+            }
+        }
+    }
+    load(vec![file("cam", &rules)], None)
+        .unwrap()
+        .plan(&device("", &["cam"]))
+}
+
+fn one(plan: &Plan, e: &tw_event::Event, side: Side) -> Option<(String, tw_profile::Strength)> {
+    let mut all = says(plan, e, side);
+    assert!(all.len() < 2, "{all:?}");
+    all.pop()
+}
+
+#[test]
+fn only_a_whole_connection_that_it_began_is_full() {
+    let p = strict();
+    for (h, want) in [
+        (WHOLE, Some(Full)),
+        ("ShAdDa", Some(Full)),
+        // Both sides are needed: whoever writes the device's address on his packets
+        // gets no further than this.
+        ("S", Some(Weaker)),
+        ("Sr", Some(Weaker)),
+        ("Sh", Some(Weaker)),
+        ("ShR", Some(Weaker)),
+        ("ShA", Some(Weaker)),
+        ("ShAD", Some(Weaker)),
+        ("SAD", Some(Weaker)),
+        // Nobody saw who began.
+        ("", None),
+        ("DadA", None),
+        ("hSADd", None),
+        ("^ShADad", None),
+        ("ShADad^", None),
+    ] {
+        let e = zeek(DEVICE, INSIDE, "tcp", 22, h);
+        assert_eq!(one(&p, &e, Side::Began).map(|n| n.1), want, "{h}");
+        // The one that was asked never gets a full one, and none if it did not answer.
+        let asked = want.filter(|_| h.contains('h')).map(|_| Weaker);
+        let e = zeek(OUTSIDE, DEVICE, "tcp", 22, h);
+        assert_eq!(one(&p, &e, Side::Asked).map(|n| n.1), asked, "{h}");
+    }
+    for (a, b, want) in [
+        ("1b", "1b", Some(Full)),
+        ("1f", "1a", Some(Full)),
+        ("02", "00", Some(Weaker)),
+        ("02", "14", Some(Weaker)),
+        ("13", "13", Some(Weaker)),
+        ("1b", "12", Some(Weaker)),
+        ("18", "18", None),
+        ("12", "18", None),
+        ("00", "00", None),
+    ] {
+        let e = suricata(DEVICE, INSIDE, "TCP", 22, a, b);
+        assert_eq!(one(&p, &e, Side::Began).map(|n| n.1), want, "{a} {b}");
+    }
+}
+
+#[test]
+fn udp_is_never_full() {
+    let p = strict();
+    for (h, want) in [
+        ("D", Some(Weaker)),
+        ("Dd", Some(Weaker)),
+        ("d", None),
+        ("^Dd", None),
+        ("", None),
+    ] {
+        let e = zeek(DEVICE, INSIDE, "udp", 500, h);
+        assert_eq!(one(&p, &e, Side::Began).map(|n| n.1), want, "{h}");
+    }
+    let e = suricata(DEVICE, INSIDE, "UDP", 500, "", "");
+    assert_eq!(one(&p, &e, Side::Began).map(|n| n.1), Some(Weaker));
+    // An answer that came late: from the port of a service to a high one.
+    let line = |sp: u16, dp: u16| {
+        let l = format!(
+            r#"{{"ts":1.0,"id.orig_h":"{DEVICE}","id.orig_p":{sp},"id.resp_h":"{INSIDE}","id.resp_p":{dp},"proto":"udp","history":"D"}}"#
+        );
+        one(&p, &read_line(Format::ZeekConn, &l).unwrap(), Side::Began)
+    };
+    assert_eq!(line(53, 40_000), None);
+    assert!(line(123, 123).is_some());
+}
+
+#[test]
+fn addresses_that_are_the_same() {
+    let p = strict();
+    let mut n = Counts::default();
+    let e = zeek("::ffff:192.0.2.10", "::FFFF:C000:0214", "tcp", 22, WHOLE);
+    let c = Contact::read(&e, &site(), &mut n).unwrap();
+    assert_eq!(c.peer(Side::Began).to_string(), INSIDE);
+    assert_eq!(
+        one(&p, &e, Side::Began).unwrap(),
+        ("cam-began-inside-tcp".into(), Full)
+    );
+    // In the owner's file, too.
+    let own = rule(
+        "own-x",
+        "never",
+        &format!(
+            "{}, addresses = [\"::ffff:192.0.2.20\", \"::ffff:198.51.100.0/120\"]",
+            began("anywhere", "22")
+        ),
+        &["for = { device = \"d\" }", "source = { from = \"owner\" }"],
+    );
+    let cam = file("cam", &[rule("cam-x", "never", &began("inside", "1"), &[])]);
+    let plan = load(vec![cam], Some(&owner(&own)))
+        .unwrap()
+        .plan(&device("D", &[]));
+    assert_eq!(broken(&plan, INSIDE, 22), ["own-x"]);
+    assert_eq!(broken(&plan, OUTSIDE, 22), ["own-x"]);
+    assert!(broken(&plan, "203.0.113.1", 22).is_empty());
+}
+
+#[test]
+fn inside_outside_and_what_is_neither() {
+    let place = |own: &str, to: &str, site: &Site| {
+        let e = zeek(own, to, "tcp", 22, WHOLE);
+        Contact::read(&e, site, &mut Counts::default())
+            .unwrap()
+            .place(Side::Began)
+    };
+    let s = Site::default();
+    let v4 = "10.0.0.5";
+    let v6 = "2001:db8:1:2::5";
+    for (own, to, want) in [
+        (v4, "192.168.7.7", Place::Inside),
+        ("::ffff:10.0.0.5", "::ffff:10.0.0.9", Place::Inside),
+        (v4, "198.51.100.7", Place::Outside),
+        (v4, "100.64.1.1", Place::Unsure),
+        (v4, "224.0.0.251", Place::Nobody),
+        (v4, "255.255.255.255", Place::Nobody),
+        (v4, "0.0.0.0", Place::Nobody),
+        (v4, "127.0.0.1", Place::Nobody),
+        (v4, v4, Place::Nobody),
+        // Addresses of the provider, which nobody writes into the settings.
+        (v6, "2001:db8:1:2::9", Place::Inside),
+        (v6, "2001:db8:1:3::9", Place::Unsure),
+        (v6, "2001:db8:2::9", Place::Outside),
+        (v6, "fe80::9", Place::Inside),
+        (v6, "fd00::9", Place::Inside),
+        (v6, "ff02::fb", Place::Nobody),
+    ] {
+        assert_eq!(place(own, to, &s), want, "{to}");
+    }
+    // Without that network in the settings, it is not outside for all that.
+    let none = Site { internal: vec![] };
+    assert_eq!(place(v4, "10.0.0.9", &none), Place::Unsure);
+    assert_eq!(place(v6, "fd00::9", &none), Place::Unsure);
+}
+
+#[test]
+fn everything_is_counted_once() {
+    let p = strict();
+    let allowing = load(
+        vec![
+            file(
+                "cam",
+                &[rule("cam-no", "never", &began("inside", "22"), &[])],
+            ),
+            file(
+                "nas",
+                &[rule("nas-may", "may", &began("inside", "22"), &[])],
+            ),
+        ],
+        Some(&owner(&rule(
+            "own-may",
+            "may",
+            &began("inside", "22"),
+            &["for = { device = \"d\" }", "source = { from = \"owner\" }"],
+        ))),
+    )
+    .unwrap();
+    let mut n = Counts::default();
+    let mut look = |p: &Plan, to: &str, h: &str, own: bool, side| {
+        let e = match side {
+            Side::Began => zeek(DEVICE, to, "tcp", 22, h),
+            Side::Asked => zeek(to, DEVICE, "tcp", 22, h),
+        };
+        let c = Contact::read(&e, &site(), &mut n).unwrap();
+        p.look(&c, side, own, &mut n).len()
+    };
+    let b = Side::Began;
+    assert_eq!(look(&p, INSIDE, WHOLE, true, b), 1);
+    assert_eq!(
+        look(&p, INSIDE, WHOLE, false, b),
+        0,
+        "the address may be another's"
+    );
+    assert_eq!(look(&p, INSIDE, "Dd", true, b), 0);
+    assert_eq!(look(&p, "224.0.0.1", "S", true, b), 0);
+    assert_eq!(look(&p, OUTSIDE, "S", true, Side::Asked), 0);
+    assert_eq!(look(&p, "10.0.0.1", WHOLE, true, b), 0);
+    assert_eq!(
+        look(
+            &allowing.plan(&device("", &["cam", "nas"])),
+            INSIDE,
+            WHOLE,
+            true,
+            b
+        ),
+        0
+    );
+    assert_eq!(
+        look(
+            &allowing.plan(&device("d", &["cam"])),
+            INSIDE,
+            WHOLE,
+            true,
+            b
+        ),
+        0
+    );
+    p.look_at_finding("host_sweep", Place::Inside, true, &mut n);
+    p.look_at_finding("host_sweep", Place::Inside, false, &mut n);
+    let icmp = r#"{"ts":1.0,"id.orig_h":"192.0.2.10","id.orig_p":8,"id.resp_h":"192.0.2.20","id.resp_p":0,"proto":"icmp"}"#;
+    assert!(Contact::read(&read_line(Format::ZeekConn, icmp).unwrap(), &site(), &mut n).is_none());
+    let want = Counts {
+        contacts: 8,
+        other_events: 1,
+        looked_at: 10,
+        address_not_its_own: 2,
+        direction_unknown: 1,
+        no_single_machine: 1,
+        not_answered: 1,
+        fits: 2,
+        allowed_by_other_kind: 1,
+        allowed_by_owner: 1,
+        noticed: 1,
+        place_unsure: 1,
+        notices_full: 1,
+        notices_weaker: 0,
+    };
+    assert_eq!(n, want);
+}
+
+/// A rule with names is held against records with names, and no other rule is.
+#[test]
+fn names() {
+    let when = |n: &str| format!("{}, names = [{n:?}]", began("outside", "443"));
+    let f = file(
+        "cam",
+        &[
+            rule("cam-no-tracker", "never", &when("*.Tracker.example"), &[]),
+            rule("cam-no-web", "never", &began("outside", "443"), &[]),
+        ],
+    );
+    let p = load(vec![f], None).unwrap().plan(&device("", &["cam"]));
+    let ssl = |name: &str, done: bool| {
+        let l = format!(
+            r#"{{"ts":1.0,"id.orig_h":"{DEVICE}","id.orig_p":1,"id.resp_h":"{OUTSIDE}","id.resp_p":443,"server_name":"{name}","established":{done}}}"#
+        );
+        says(&p, &read_line(Format::ZeekSsl, &l).unwrap(), Side::Began)
+    };
+    assert_eq!(
+        ssl("A.TRACKER.Example.", true),
+        [("cam-no-tracker".into(), Full)]
+    );
+    assert_eq!(
+        ssl("a.tracker.example", false),
+        [("cam-no-tracker".into(), Weaker)]
+    );
+    assert!(ssl("tracker.example", true).is_empty() && ssl("nottracker.example", true).is_empty());
+    assert_eq!(broken(&p, OUTSIDE, 443), ["cam-no-web"]);
+}

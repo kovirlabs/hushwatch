@@ -1,0 +1,85 @@
+# Rules for one kind of device. How to write one: crates/tw-profile/README.md
+schema = 1
+layer = "kind"
+kind = "tv"
+also = ["television", "streaming-stick", "streaming-box"]
+title = "Television or streaming stick"
+version = 1
+
+[[rule]]
+name = "tv-no-telnet"
+says = "never"
+reason = "Films do not come over Telnet. Programs that spread among devices look for others that way."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 23 },
+  { gives = "full", side = "began", with = "inside", port = 2323 },
+  { gives = "full", side = "began", with = "outside", port = 23 },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 80 },
+  { gives = "nothing", side = "asked", with = "inside", port = 23 },
+]
+
+[[rule]]
+name = "tv-no-mail"
+says = "never"
+reason = "Nobody writes mail on it, and a mail program would hand it to its provider on another port. Mail sent straight to servers outside is likely spam."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "outside", proto = "tcp", ports = [25] }
+samples = [
+  { gives = "full", side = "began", with = "outside", port = 25 },
+  { gives = "weaker", side = "began", with = "outside", port = 25, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "outside", port = 25, answer = "none" },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+  { gives = "nothing", side = "began", with = "inside", port = 25 },
+]
+
+[[rule]]
+name = "tv-no-login-from-outside"
+says = "never"
+reason = "Logins and the port for developers (ADB) are for tests at the desk. Nobody has to reach them from outside."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp", ports = [22, 23, 2323, 5555] }
+samples = [
+  { gives = "weaker", side = "asked", with = "outside", port = 22 },
+  { gives = "weaker", side = "asked", with = "outside", port = 23 },
+  { gives = "weaker", side = "asked", with = "outside", port = 2323 },
+  { gives = "weaker", side = "asked", with = "outside", port = 5555 },
+  { gives = "weaker", side = "asked", with = "outside", port = 22, answer = "accepted" },
+  { gives = "nothing", side = "asked", with = "outside", port = 22, answer = "none" },
+  { gives = "nothing", side = "asked", with = "inside", port = 22 },
+  { gives = "nothing", side = "began", with = "outside", port = 22 },
+  { gives = "nothing", side = "asked", with = "outside", port = 8009 },
+]
+
+[[rule]]
+name = "tv-may-play-from-a-share"
+says = "may"
+reason = "It plays films and music from the file share of another machine."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [22, 139, 445, 2049] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 22 },
+  { gives = "allowed", side = "began", with = "inside", port = 139 },
+  { gives = "allowed", side = "began", with = "inside", port = 445 },
+  { gives = "allowed", side = "began", with = "inside", port = 2049 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "tv-may-show-a-computer"
+says = "may"
+reason = "Some show the screen of a computer in the house over RDP."
+status = "provisional"
+source = { from = "maker", link = "https://www.samsung.com/uk/support/tv-audio-video/how-to-use-the-remote-access-on-your-samsung-smart-tv/", date = "2026-12-25" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [3389] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 3389 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]

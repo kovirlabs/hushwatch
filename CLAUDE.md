@@ -74,6 +74,7 @@ crates/
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2)
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    fast score per host, in memory; takes no action, not wired in
+  tw-profile/   what a kind of device should do and never does, as rules in files; not wired in
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
@@ -264,6 +265,14 @@ Reflex (fast score per host; nothing calls it yet):
 
 ```
 cargo test -p tw-reflex                               # forged evidence, wrong clocks, behaviour
+```
+
+Device profiles (nothing calls them yet; format in `crates/tw-profile/README.md`):
+
+```
+cargo run -p tw-profile -- check crates/tw-profile/profiles   # the checker; also `own FILE` and `list`
+cargo test -p tw-profile                              # layers, refusals, forged connections, generated weeks
+cargo run --release -p tw-profile --example cost -- MACHINE   # time for an event with 1,000 devices
 ```
 
 D6 (contacts at regular times):

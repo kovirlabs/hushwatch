@@ -1,0 +1,96 @@
+# Rules for one kind of device. How to write one: crates/tw-profile/README.md
+schema = 1
+layer = "kind"
+kind = "printer"
+also = ["multifunction-printer", "scanner"]
+title = "Printer"
+version = 1
+
+[[rule]]
+name = "printer-no-remote-desktop"
+says = "never"
+reason = "A printer prints and scans. It never works at the screen of another machine and does not administer one."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [3389, 5900, 5985, 5986] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 3389 },
+  { gives = "full", side = "began", with = "inside", port = 5900 },
+  { gives = "full", side = "began", with = "inside", port = 5985 },
+  { gives = "full", side = "began", with = "inside", port = 5986 },
+  { gives = "weaker", side = "began", with = "inside", port = 3389, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 3389, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 445 },
+  { gives = "nothing", side = "began", with = "outside", port = 3389 },
+  { gives = "nothing", side = "asked", with = "inside", port = 3389 },
+]
+
+[[rule]]
+name = "printer-no-telnet"
+says = "never"
+reason = "Nothing that is printed or scanned leaves over Telnet."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 23 },
+  { gives = "full", side = "began", with = "inside", port = 2323 },
+  { gives = "full", side = "began", with = "outside", port = 23 },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 80 },
+  { gives = "nothing", side = "asked", with = "inside", port = 23 },
+]
+
+[[rule]]
+name = "printer-not-from-outside"
+says = "never"
+reason = "Whoever prints is inside, or uses a service that the printer calls itself. Open to everybody, it prints what strangers send and shows them what is stored on it."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp" }
+samples = [
+  { gives = "weaker", side = "asked", with = "outside", port = 80 },
+  { gives = "weaker", side = "asked", with = "outside", port = 443 },
+  { gives = "weaker", side = "asked", with = "outside", port = 443, answer = "accepted" },
+  { gives = "nothing", side = "asked", with = "outside", port = 443, answer = "none" },
+  { gives = "nothing", side = "asked", with = "inside", port = 443 },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+]
+
+[[rule]]
+name = "printer-may-scan-to-a-share"
+says = "may"
+reason = "It writes scans to a shared folder."
+status = "provisional"
+source = { from = "maker", link = "https://support.brother.com/g/s/id/smb/stn/stn-a-scan.html?c=ae&lang=en", date = "2026-12-25" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [139, 445] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 139 },
+  { gives = "allowed", side = "began", with = "inside", port = 445 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "printer-may-scan-to-a-server"
+says = "may"
+reason = "It sends scans to a server over SFTP, which uses the port of SSH."
+status = "provisional"
+source = { from = "maker", link = "https://support.brother.com/g/s/id/htmldoc/ads/cv_ads4300n/uke/html/GUID-7D494A47-D5F2-4E4C-90EA-0FC0AEAFDC34_1.html", date = "2026-12-25" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [22] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 22 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "printer-may-send-mail"
+says = "may"
+reason = "It sends scans, and news about paper and toner, as mail."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [25] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 25 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]

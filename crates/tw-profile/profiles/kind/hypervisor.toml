@@ -1,0 +1,96 @@
+# Rules for one kind of device. How to write one: crates/tw-profile/README.md
+schema = 1
+layer = "kind"
+kind = "hypervisor"
+also = ["virtual-machine-host"]
+title = "Hypervisor"
+version = 1
+
+[[rule]]
+name = "hypervisor-no-telnet-to-outside"
+says = "never"
+reason = "It runs other machines. These have addresses of their own; the host itself has nobody outside to talk to over Telnet."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "outside", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "full", side = "began", with = "outside", port = 23 },
+  { gives = "full", side = "began", with = "outside", port = 2323 },
+  { gives = "weaker", side = "began", with = "outside", port = 23, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "outside", port = 23, answer = "none" },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+  { gives = "nothing", side = "began", with = "inside", port = 23 },
+]
+
+[[rule]]
+name = "hypervisor-no-management-from-outside"
+says = "never"
+reason = "Whoever gets into its management has all machines on it. It is reached from inside or through a VPN."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp", ports = [902, 3128, "5900-5999", 5985, 5986, 8006] }
+samples = [
+  { gives = "weaker", side = "asked", with = "outside", port = 902 },
+  { gives = "weaker", side = "asked", with = "outside", port = 3128 },
+  { gives = "weaker", side = "asked", with = "outside", port = 5900 },
+  { gives = "weaker", side = "asked", with = "outside", port = 5985 },
+  { gives = "weaker", side = "asked", with = "outside", port = 5986 },
+  { gives = "weaker", side = "asked", with = "outside", port = 8006 },
+  { gives = "weaker", side = "asked", with = "outside", port = 902, answer = "accepted" },
+  { gives = "nothing", side = "asked", with = "outside", port = 902, answer = "none" },
+  { gives = "nothing", side = "asked", with = "inside", port = 902 },
+  { gives = "nothing", side = "began", with = "outside", port = 902 },
+  { gives = "nothing", side = "asked", with = "outside", port = 443 },
+]
+
+[[rule]]
+name = "hypervisor-may-reach-other-hosts"
+says = "may"
+reason = "Hosts of one group work on each other over SSH."
+status = "provisional"
+source = { from = "maker", link = "https://pve.proxmox.com/pve-docs/chapter-pve-firewall.html", date = "2026-12-25" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [22] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 22 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "hypervisor-may-manage-hosts"
+says = "may"
+reason = "Hosts with Windows manage each other over WinRM."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [5985, 5986] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 5985 },
+  { gives = "allowed", side = "began", with = "inside", port = 5986 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "hypervisor-may-use-storage"
+says = "may"
+reason = "Its machines and backups can lie on a share (SMB, NFS) or on iSCSI."
+status = "provisional"
+source = { from = "maker", link = "https://pve.proxmox.com/pve-docs/chapter-pvesm.html", date = "2026-12-25" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [139, 445, 2049, 3260] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 139 },
+  { gives = "allowed", side = "began", with = "inside", port = 445 },
+  { gives = "allowed", side = "began", with = "inside", port = 2049 },
+  { gives = "allowed", side = "began", with = "inside", port = 3260 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "hypervisor-may-send-mail"
+says = "may"
+reason = "It sends its news as mail."
+status = "provisional"
+source = { from = "maker", link = "https://pve.proxmox.com/pve-docs/chapter-pve-firewall.html", date = "2026-12-25" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [25] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 25 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]

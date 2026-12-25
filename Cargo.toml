@@ -18,6 +18,7 @@ members = [
     "crates/tw-respond",
     "crates/tw-reflex",
     "crates/tw-rhythm",
+    "crates/tw-profile",
 ]
 
 [workspace.package]
