@@ -1,0 +1,243 @@
+//! The real program, killed again and again while an agent has fallen silent: that
+//! is in the index once. And a source whose lines are of no use is told.
+
+use hushwatch_engine::index::now_micros;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const MINUTE: i64 = 60_000_000;
+const DAY: i64 = 1440 * MINUTE;
+
+/// Every version of each detection that was written, by its id.
+type Stored = Arc<Mutex<BTreeMap<String, Vec<Value>>>>;
+
+fn index() -> (String, Stored) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let stored = Stored::default();
+    let kept = stored.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let mut c = c.unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let (mut line, mut len) = (String::new(), 0);
+            // The engine can be killed at any moment.
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let mut body = vec![0; len];
+            if r.read_exact(&mut body).is_err() {
+                continue;
+            }
+            let lines = body.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+            let lines: Vec<Value> = lines
+                .filter_map(|l| serde_json::from_slice(l).ok())
+                .collect();
+            let mut n = 0;
+            for p in lines.chunks(2).filter(|p| p[0]["index"].is_object()) {
+                n += 1;
+                let id = p[0]["index"]["_id"].as_str().unwrap_or_default();
+                let mut s = kept.lock().unwrap();
+                s.entry(id.into()).or_default().push(p[1].clone());
+            }
+            let items = vec![json!({"index": {"status": 201}}); n];
+            let a = json!({"errors": false, "items": items, "docs": []}).to_string();
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{a}",
+                a.len()
+            );
+        }
+    });
+    (url, stored)
+}
+
+fn config(dir: &Path, url: &str, more: &str) -> PathBuf {
+    std::fs::write(dir.join("pw"), "x").unwrap();
+    let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    std::fs::write(dir.join("ca"), pem).unwrap();
+    let p = |n: &str| dir.join(n).display().to_string();
+    let mut toml = format!(
+        "state = '{}'\nreplay_secs = 1\n[index]\nurl = '{url}'\nuser = 'u'\npassword_file = '{}'\nca_file = '{}'\n",
+        p("state"),
+        p("pw"),
+        p("ca"),
+    );
+    for (file, format, source) in [
+        ("conn", "zeek-conn", "zeek"),
+        ("stats", "zeek-stats", "zeek"),
+        ("alerts", "wazuh-alerts", "wazuh"),
+    ] {
+        toml += &format!(
+            "[[input]]\npath = '{}'\nformat = '{format}'\nsource = '{source}'\n",
+            p(file)
+        );
+    }
+    toml += "[rules]\ninternal = ['10.0.0.0/8']\n[series]\nenabled = true\n";
+    toml += more;
+    std::fs::write(dir.join("c.toml"), toml).unwrap();
+    dir.join("c.toml")
+}
+
+fn conn(t: i64) -> Value {
+    json!({"ts": t as f64 / 1e6, "uid": "C", "id.orig_h": "10.0.0.1", "id.orig_p": 5000,
+        "id.resp_h": "192.0.2.1", "id.resp_p": 443, "proto": "tcp", "duration": 1.5,
+        "history": "ShADad", "orig_ip_bytes": 100, "resp_ip_bytes": 200})
+}
+
+fn alert(t: i64, agent: &str, ip: &str) -> Value {
+    let when = jiff::Timestamp::from_microsecond(t).unwrap();
+    json!({"timestamp": when.strftime("%Y-%m-%dT%H:%M:%S%.3f+0000").to_string(),
+        "agent": {"name": agent, "ip": ip},
+        "rule": {"id": "1", "level": 3, "description": "x", "groups": ["x"]}, "data": {}})
+}
+
+fn start(config: &Path) -> Child {
+    Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
+        .arg("run")
+        .arg(config)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+fn of(stored: &Stored, rule: &str) -> Vec<(String, Vec<Value>)> {
+    let s = stored.lock().unwrap();
+    let all = s.iter().filter(|(_, v)| v[0]["rule"] == rule);
+    all.map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// Waits for a report. The disk of a shared machine can stand still.
+fn wait(stored: &Stored, rule: &str) {
+    let end = Instant::now() + Duration::from_secs(300);
+    while of(stored, rule).is_empty() {
+        assert!(Instant::now() < end, "no {rule}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn an_engine_that_is_killed_tells_a_silence_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (url, stored) = index();
+    let config = config(d.path(), &url, "");
+    let now = now_micros();
+    let (mut conns, mut stats, mut alerts) = (String::new(), String::new(), String::new());
+    let mut t = now - 17 * DAY;
+    // The agent of the first one stopped five hours ago.
+    while t < now {
+        let _ = writeln!(conns, "{}", conn(t));
+        let v = json!({"ts": t as f64 / 1e6, "peer": "zeek", "pkts_proc": 900, "pkts_dropped": 0});
+        let _ = writeln!(stats, "{v}");
+        if t < now - 300 * MINUTE {
+            let _ = writeln!(alerts, "{}", alert(t, "pc1", "10.0.0.1"));
+        }
+        let _ = writeln!(alerts, "{}", alert(t + 1000, "manager", "127.0.0.1"));
+        t += 4 * MINUTE;
+    }
+    std::fs::write(d.path().join("conn"), conns).unwrap();
+    std::fs::write(d.path().join("stats"), stats).unwrap();
+    std::fs::write(d.path().join("alerts"), alerts).unwrap();
+    // While it reads, before it may look, and when it has just told.
+    for ms in [150, 600, 1500, 3000, 5200, 5600, 6000, 6500, 7500] {
+        let mut e = start(&config);
+        std::thread::sleep(Duration::from_millis(ms));
+        e.kill().unwrap();
+        e.wait().unwrap();
+    }
+    let mut e = start(&config);
+    wait(&stored, "agent_silent");
+    // Right after it got there, and then at other moments again.
+    e.kill().unwrap();
+    e.wait().unwrap();
+    for ms in [5300, 5700, 6400, 9000] {
+        let mut e = start(&config);
+        std::thread::sleep(Duration::from_millis(ms));
+        e.kill().unwrap();
+        e.wait().unwrap();
+    }
+    let told = of(&stored, "agent_silent");
+    assert_eq!(told.len(), 1, "{told:#?}");
+    let (_, versions) = &told[0];
+    println!(
+        "written {} times: {}",
+        versions.len(),
+        versions[0]["summary"]
+    );
+    assert!(versions.iter().all(|v| *v == versions[0]), "{versions:#?}");
+    assert_eq!(versions[0]["entity"], "host:pc1");
+    assert_eq!(versions[0]["mode"], "log-only");
+    let all = stored.lock().unwrap();
+    let rules: Vec<&Value> = all
+        .values()
+        .map(|v| &v[0]["rule"])
+        .filter(|r| !r.is_null())
+        .collect();
+    assert_eq!(rules, ["agent_silent"]);
+    drop(all);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
+        .arg("absence")
+        .arg(&config)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("agent_silent agent manager: judged"),
+        "{text}"
+    );
+    assert!(text.contains("missing: Agent pc1"), "{text}");
+}
+
+#[test]
+fn lines_that_are_of_no_use_are_told() {
+    let d = tempfile::tempdir().unwrap();
+    let (url, stored) = index();
+    let config = config(d.path(), &url, "[absence]\nuseless_minutes = 1\n");
+    let write = |file: &str, v: String| {
+        let mut f = std::fs::File::options();
+        let mut f = f
+            .append(true)
+            .create(true)
+            .open(d.path().join(file))
+            .unwrap();
+        f.write_all(v.as_bytes()).unwrap();
+    };
+    let mut e = start(&config);
+    let end = Instant::now() + Duration::from_secs(360);
+    while of(&stored, "input_unusable").len() < 2 {
+        assert!(Instant::now() < end, "{:?}", of(&stored, "input_unusable"));
+        // One writes something else than before, and the clock of the other is
+        // wrong.
+        write("alerts", "{\"something\": \"else\"}\n".repeat(3));
+        write(
+            "conn",
+            format!("{}\n", conn(now_micros() + 60 * MINUTE)).repeat(3),
+        );
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    e.kill().unwrap();
+    e.wait().unwrap();
+    let mut all: Vec<(String, String)> = (of(&stored, "input_unusable").iter())
+        .map(|(_, v)| (v[0]["entity"].to_string(), v[0]["summary"].to_string()))
+        .collect();
+    all.sort();
+    assert!(
+        all[0].0.contains("source:wazuh") && all[0].1.contains("understood"),
+        "{all:?}"
+    );
+    assert!(
+        all[1].0.contains("source:zeek") && all[1].1.contains("clock"),
+        "{all:?}"
+    );
+}

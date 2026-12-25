@@ -1,0 +1,88 @@
+{
+  "what": "cost of looking for silences, over 90 days of generated events",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example absence -- MACHINE",
+  "load_average_at_start": "21.71 17.07 17.10 24/2272 3939682",
+  "results": [
+    {
+      "what": "a home: 30 devices, 5 agents",
+      "devices": 30,
+      "others_each_asks": 10,
+      "agents": 5,
+      "events": 2437020,
+      "ms_first_look": 70.62792800000001,
+      "ms_first_look_of_a_day": 69.93882599999999,
+      "ms_each_minute_median": 3.630722,
+      "ms_each_minute_most": 4.114063000000001,
+      "resident_kib_with_series": 26876,
+      "resident_kib_after": 27292,
+      "resident_kib_most": 27292,
+      "file_bytes": 0,
+      "reports": 0,
+      "watched": {
+        "agent_silent": {
+          "judged": 5,
+          "learning": 0,
+          "not_always_there": 0
+        },
+        "events_missing": {
+          "judged": 2,
+          "learning": 0,
+          "not_always_there": 0
+        },
+        "lookups_silent": {
+          "judged": 30,
+          "learning": 0,
+          "not_always_there": 0
+        },
+        "sensor_deaf": {
+          "judged": 1,
+          "learning": 0,
+          "not_always_there": 0
+        }
+      },
+      "jobs": 150
+    },
+    {
+      "what": "every place taken",
+      "devices": 500,
+      "others_each_asks": 8,
+      "agents": 100,
+      "events": 33901920,
+      "ms_first_look": 976.701585,
+      "ms_first_look_of_a_day": 1007.304298,
+      "ms_each_minute_median": 56.90325,
+      "ms_each_minute_most": 140.53861600000002,
+      "resident_kib_with_series": 338368,
+      "resident_kib_after": 338368,
+      "resident_kib_most": 338368,
+      "file_bytes": 0,
+      "reports": 0,
+      "watched": {
+        "agent_silent": {
+          "judged": 100,
+          "learning": 0,
+          "not_always_there": 0
+        },
+        "events_missing": {
+          "judged": 2,
+          "learning": 0,
+          "not_always_there": 0
+        },
+        "lookups_silent": {
+          "judged": 500,
+          "learning": 0,
+          "not_always_there": 0
+        },
+        "sensor_deaf": {
+          "judged": 1,
+          "learning": 0,
+          "not_always_there": 0
+        }
+      },
+      "jobs": 2000
+    }
+  ]
+}

@@ -1,13 +1,19 @@
 //! One day: what is kept of it, and who has a place in it.
 
 use crate::follow::{Follow, note_vlan};
-use crate::key::{Feature, Key, Kind};
+use crate::key::{DAY_SLOTS, Feature, Key, Kind, SLOT_MINUTES, SLOT_WORDS};
 use crate::{DAY, HOUR, MINUTE, Settings, facts::Fact};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
 
 /// Minutes of a day, as bits.
 const WORDS: usize = 1440 / 64 + 1;
+
+/// How days are written now. Those of version 0 have no slots and no exchanges.
+/// Read by this version they become 1: with room for exchanges, but for that day
+/// it is not known in which slots something was seen.
+const FORMAT: u8 = 2;
 
 /// How well known somebody is on a day: on how many days before it was there,
 /// and whether something shows that it exists. Whoever has less makes way.
@@ -34,6 +40,14 @@ pub(crate) struct Record {
     /// The latest times, in milliseconds since midnight. In order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) times: Vec<u32>,
+    /// The slots in which something was seen: for each of [`Kind::marks`] a set
+    /// of [`SLOT_WORDS`] words, or nothing at all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) slots: Vec<u64>,
+    /// Of an agent: the address its machine had last, and when, in milliseconds
+    /// since midnight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) addr: Option<(u32, IpAddr)>,
 }
 
 impl Record {
@@ -46,11 +60,27 @@ impl Record {
         rows.map(|r| (r[0] as i64, &r[1..]))
     }
 
+    /// Whether something was seen in a slot of the day.
+    pub(crate) fn seen_in(&self, mark: usize, slot: usize) -> bool {
+        let w = self.slots.get(mark * SLOT_WORDS + slot / 64);
+        w.is_some_and(|w| w >> (slot % 64) & 1 == 1)
+    }
+
     /// Adds what happened `at` microseconds after midnight.
     fn add(&mut self, f: &Fact, at: i64, minutes: Option<&[Feature]>, times: usize) {
         self.strong |= f.strong;
         note_vlan(self, f.vlan);
         let kind = f.key.kind();
+        for m in f.marks {
+            self.slots.resize(kind.marks() * SLOT_WORDS, 0);
+            let slot = (at / (SLOT_MINUTES * MINUTE)) as usize;
+            if let Some(w) = self.slots.get_mut(m * SLOT_WORDS + slot / 64) {
+                *w |= 1 << (slot % 64);
+            }
+        }
+        if let Some(a) = f.addr {
+            self.addr = self.addr.max(Some(((at / 1000) as u32, a)));
+        }
         let all = kind.features();
         let (hour, width) = ((at / HOUR) as u64, 1 + all.len());
         // Most events belong to the last hour there is.
@@ -75,7 +105,9 @@ impl Record {
                 continue;
             }
             *v = v.saturating_add(*n);
-            if *n > 0 && minutes.is_some_and(|m| m.contains(feature)) {
+            if *n > 0
+                && minutes.is_some_and(|m| m.contains(feature) || *feature == Feature::Packets)
+            {
                 let slot = (i as i64 * 1440 + at / MINUTE) as u16;
                 let n = u32::try_from(*n).unwrap_or(u32::MAX);
                 match self.minutes.binary_search_by_key(&slot, |m| m.0) {
@@ -84,7 +116,7 @@ impl Record {
                 }
             }
         }
-        if kind.is_pair() {
+        if kind.is_pair() && !f.at_end {
             let ms = (at / 1000) as u32;
             let p = self.times.partition_point(|t| *t <= ms);
             self.times.insert(p, ms);
@@ -114,6 +146,9 @@ pub(crate) struct Lost {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Day {
+    /// See [`FORMAT`].
+    #[serde(default)]
+    format: u8,
     /// Days since 1970.
     pub(crate) day: i64,
     /// The latest time in it at which an event began or ended.
@@ -157,6 +192,7 @@ mod as_list {
 impl Day {
     pub(crate) fn new(day: i64, follow: Follow) -> Day {
         Day {
+            format: FORMAT,
             day,
             follow,
             last: i64::MIN,
@@ -168,6 +204,16 @@ impl Day {
     /// stumbles over it.
     pub(crate) fn sound(&mut self) -> bool {
         self.recount();
+        if self.format == 0 {
+            self.widen();
+            self.format = 1;
+        }
+        let slots = |k: &Key, r: &Record| {
+            let rest = DAY_SLOTS as usize % 64;
+            r.slots.is_empty()
+                || r.slots.len() == k.kind().marks() * SLOT_WORDS
+                    && (r.slots.chunks(SLOT_WORDS)).all(|s| s[SLOT_WORDS - 1] >> rest == 0)
+        };
         let hours = |k: &Key, r: &Record| {
             let width = 1 + k.kind().features().len();
             let h: Vec<u64> = r.hours.iter().step_by(width).copied().collect();
@@ -177,14 +223,33 @@ impl Day {
         };
         let begin = self.day.checked_mul(DAY);
         begin.is_some_and(|b| self.last == i64::MIN || (b..b + DAY).contains(&self.last))
+            && self.format <= FORMAT
             && self.heard.values().all(|w| w.len() == WORDS)
             && self.records.iter().all(|(k, r)| {
                 hours(k, r)
+                    && slots(k, r)
                     && r.vlans.is_sorted_by(|a, b| a < b)
                     && r.minutes.is_sorted_by(|a, b| a.0 < b.0)
                     && r.times.is_sorted()
                     && r.times.iter().all(|t| i64::from(*t) < DAY / 1000)
             })
+    }
+
+    /// Whether it was noted in which slots something was seen.
+    pub(crate) fn has_slots(&self) -> bool {
+        self.format == FORMAT
+    }
+
+    /// A device had one number less in each hour. If the row does not fit, it is
+    /// left as it is, and found out.
+    fn widen(&mut self) {
+        let new = Kind::Host.features().len() + 1;
+        for (k, r) in &mut self.records {
+            if k.kind() == Kind::Host && r.hours.len().is_multiple_of(new - 1) {
+                let rows = r.hours.chunks_exact(new - 1);
+                r.hours = rows.flat_map(|h| h.iter().copied().chain([0])).collect();
+            }
+        }
     }
 
     pub(crate) fn recount(&mut self) {
@@ -228,7 +293,8 @@ impl Day {
         let kind = f.key.kind();
         if !self.records.contains_key(&f.key) && !self.admit(f, set, before) {
             let l = self.lost.entry(kind).or_default();
-            l.events += 1;
+            // The end of a connection is not another event.
+            l.events += u64::from(!f.at_end);
             return;
         }
         let Some(r) = self.records.get_mut(&f.key) else {
