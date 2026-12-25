@@ -38,11 +38,23 @@ if let Some(c) = Contact::read(&event, &Site::default(), &mut counts) {
 | Somebody else began, and the device did not answer | none |
 | A finding of another detector (`host_sweep`) | weaker |
 | It is not known who began | none |
-| One UDP packet from a port below 1024 to a higher one, and nothing back | none: it may be an answer that came late. Counted for itself, because a device can also hide behind such a port |
+| What looks just like an answer that came late (below) | none |
 | The address was not surely the device's | none |
 | The other side is multicast, broadcast or the device itself | none |
 
 Each of these is counted (`Counts`).
+
+**Late answers.** A device that answers over UDP seems to have begun if the sensor missed the
+question. Only this is taken for one: exactly one packet, nothing back, sent from a port in
+`late_answers` (53, 67, 123 and 547) to the port of a client. If the count of packets is missing, or
+the rules say that nobody asks the device at that port, it is judged like anything else.
+They are counted by port.
+
+A device chooses the port it sends from, so one packet to each of many machines passes here.
+What is left is the rule `host_sweep` of `tw-rules`. It does count such packets, but with its usual
+settings only for **40 machines inside within 60 seconds** at one port, or 160 at any. **Fewer, slower
+ones, and all to machines outside, are seen in the count only.** An empty `late_answers` closes that,
+for some false notices.
 
 Inside is what the settings say. For IPv6, addresses in the same /64 as the device are
 inside, too. In the same /48, and for private addresses that are not in the settings,
@@ -168,7 +180,7 @@ for = { kind = "camera" }
 ## Settings
 
 `leave_out = ["maker"]` leaves out all rules of a source, and counts them. That includes
-`may` rules, so there may be more notices. The rest are limits for files: 256 KiB, 200 rules
+`may` rules, so there may be more notices. `late_answers` is explained above. The rest are limits for files: 256 KiB, 200 rules
 in one, 2,000 files, 20,000 rules, 8 levels.
 
 ## The shipped rules
@@ -186,7 +198,7 @@ in one, 2,000 files, 20,000 rules, 8 levels.
 
 - **All rules were tried on generated traffic only.** How many notices a real network gives is not known.
 - **An attacker who does what the device may do is not noticed**, nor is anything on another port than
-  the usual, or in UDP that gets no answer and is sent from a port below 1024. No notice says nothing about whether a device is sound.
+  the usual, or in single packets that look like late answers. No notice says nothing about whether a device is sound.
 - Whoever can send both sides of a connection past the sensor can make a full notice about
   any device, and nothing here can tell.
 - A wrong label gives wrong notices. A device that passes on the traffic of others (a router, a

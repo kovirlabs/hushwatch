@@ -4,6 +4,7 @@ use crate::contact::{Contact, Place, Proof, Side};
 use crate::rule::{Origin, Rule, When};
 use crate::text::plain;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// One kind of a device, as the owner labelled it.
@@ -47,7 +48,7 @@ pub struct Notice<'a> {
 }
 
 /// What happened to everything that was looked at.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Counts {
     /// Events read as a connection or a name, and events that are neither.
     pub contacts: u64,
@@ -57,9 +58,9 @@ pub struct Counts {
     pub looked_at: u64,
     pub address_not_its_own: u64,
     pub direction_unknown: u64,
-    /// One UDP packet from the port of a service to a high port, and nothing back. It
-    /// may be an answer that came late, or a device that hides behind such a port.
-    pub maybe_a_late_answer: u64,
+    /// One UDP packet from a port in [`crate::Settings::late_answers`], and nothing back,
+    /// by that port. It may be an answer that came late, or a device that hides so.
+    pub maybe_a_late_answer: BTreeMap<u16, u64>,
     pub no_single_machine: u64,
     /// Somebody asked the device, and it did not answer. That is not its doing.
     pub not_answered: u64,
@@ -83,6 +84,7 @@ struct Own {
 pub struct Plan {
     roles: Vec<Own>,
     owner: Vec<Arc<Rule>>,
+    late_answers: Arc<[u16]>,
     /// Kinds in the label for which there is no profile. Show it to the owner: no
     /// rules are not the same as nothing noticed.
     pub unknown_kinds: Vec<String>,
@@ -103,6 +105,7 @@ impl Plan {
         roles: Vec<(String, Vec<Arc<Rule>>)>,
         owner: Vec<Arc<Rule>>,
         unknown_kinds: Vec<String>,
+        late_answers: Arc<[u16]>,
     ) -> Plan {
         let roles = roles
             .into_iter()
@@ -111,6 +114,7 @@ impl Plan {
         Plan {
             roles,
             owner,
+            late_answers,
             unknown_kinds,
         }
     }
@@ -233,8 +237,8 @@ impl Plan {
             &mut counts.address_not_its_own
         } else if !c.direction {
             &mut counts.direction_unknown
-        } else if c.maybe_late {
-            &mut counts.maybe_a_late_answer
+        } else if let Some(port) = self.maybe_late(c, side) {
+            counts.maybe_a_late_answer.entry(port).or_default()
         } else if place == Place::Nobody {
             &mut counts.no_single_machine
         } else if not_its_doing(c, side) {
@@ -248,6 +252,14 @@ impl Plan {
         };
         *not += 1;
         vec![]
+    }
+
+    /// The port, if this may be an answer of the device that came late. It is none if the
+    /// rules say that nobody asks the device there.
+    fn maybe_late(&self, c: &Contact, side: Side) -> Option<u16> {
+        let port = c.late_from.filter(|p| self.late_answers.contains(p))?;
+        let asked = || self.judge_contact(&c.as_answer(port), Side::Asked);
+        (side == Side::Began && asked().notices.is_empty()).then_some(port)
     }
 
     /// Holds a finding of another detector against the rules, by the name of its
