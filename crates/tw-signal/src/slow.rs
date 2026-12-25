@@ -153,12 +153,15 @@ fn by_day(s: &Store, k: &Key, f: Feature) -> BTreeMap<i64, Hours> {
     out
 }
 
-/// The whole days of a device on which it was there, for certain.
+/// The days of a device on which it was there, for certain, and that are over. Not the
+/// first of them: when on that day it came is only known from evidence that a lone
+/// packet can fake.
 fn present(s: &Store, k: &Key, f: Feature, today: i64) -> BTreeMap<i64, Hours> {
     let there = by_day(s, k, Feature::Exchanges);
-    let there = |d: &i64| there.get(d).is_some_and(|h| h.sum().n > 0.0);
+    let there = there.iter().filter(|(_, h)| h.sum().n > 0.0);
+    let there: BTreeSet<i64> = there.map(|x| *x.0).skip(1).collect();
     let mut days = by_day(s, k, f);
-    days.retain(|d, _| *d < today && there(d));
+    days.retain(|d, _| *d < today && there.contains(d));
     days
 }
 
