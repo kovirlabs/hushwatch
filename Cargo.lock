@@ -1993,6 +1993,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tw-respond"
+version = "0.1.0"
+dependencies = [
+ "fs4 1.1.1",
+ "ipnet",
+ "jiff",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha1",
+ "tempfile",
+ "toml",
+ "tw-event",
+ "tw-ingest",
+ "tw-rules",
+ "ureq",
+]
+
+[[package]]
 name = "tw-rules"
 version = "0.1.0"
 dependencies = [

@@ -56,3 +56,23 @@ pub fn open_plain(p: &Path) -> std::io::Result<File> {
     }
     File::open(p)
 }
+
+/// Says one line on a socket of this machine and returns the line that comes
+/// back.
+#[cfg(unix)]
+pub fn say(socket: &Path, line: &str, patience: std::time::Duration) -> std::io::Result<String> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let mut c = std::os::unix::net::UnixStream::connect(socket)?;
+    c.set_write_timeout(Some(patience))?;
+    c.set_read_timeout(Some(patience))?;
+    c.write_all(line.as_bytes())?;
+    c.write_all(b"\n")?;
+    let mut back = String::new();
+    BufReader::new(c.take(4096)).read_line(&mut back)?;
+    Ok(back)
+}
+
+#[cfg(not(unix))]
+pub fn say(_: &Path, _: &str, _: std::time::Duration) -> std::io::Result<String> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
