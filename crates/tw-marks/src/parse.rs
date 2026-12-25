@@ -285,13 +285,12 @@ impl Reader<'_> {
             return Err(Not::Read("too_long"));
         }
         let (first, last) = (seconds(r.first)?, seconds(r.last)?);
-        let confidence = match r.confidence.and_then(known) {
-            Some(c) => {
-                let c = c.parse::<u8>().ok().filter(|c| *c <= 100);
-                Some(c.ok_or(Not::Read("confidence"))?)
+        if let Some(c) = r.confidence.and_then(known) {
+            let c = c.parse::<u8>().ok().filter(|c| *c <= 100);
+            if c.ok_or(Not::Read("confidence"))? < self.set.min_confidence {
+                return Err(Not::Used("low_confidence"));
             }
-            None => None,
-        };
+        }
         let bad_at = if self.format.current() || r.online {
             self.as_of
         } else {
@@ -306,8 +305,6 @@ impl Reader<'_> {
             until: until(days),
             since: first.unwrap_or(0),
             what: 0,
-            confidence,
-            sure: confidence.is_none_or(|c| c >= self.set.min_confidence),
             compromised: r.compromised,
             under: false,
         };

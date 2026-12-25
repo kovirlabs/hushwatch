@@ -58,7 +58,7 @@ fn threatfox_csv() {
 fn columns_are_found_by_their_names() {
     // An older heading, without `is_compromised`, and another order.
     let s = "# \"ioc_type\",\"new_column\",\"ioc_value\",\"first_seen_utc\",\"confidence_level\"\n\
-             \"domain\", \"x\", \"bad.example\", \"2026-12-24 12:00:00\", \"50\"\n";
+             \"domain\", \"x\", \"bad.example\", \"2026-12-24 12:00:00\", \"80\"\n";
     assert_eq!(report(Format::ThreatfoxCsv, s).used, 1);
     // Without the kind a list could only be guessed at, and without any heading, too.
     for s in [
@@ -78,7 +78,7 @@ fn columns_are_found_by_their_names() {
 fn threatfox_json() {
     let s = r#"{"query_status": "ok", "data": [
         {"id": "41", "ioc": "bad.example", "ioc_type": "domain", "malware_printable": "Made Up",
-         "confidence_level": 50, "first_seen": "2026-12-08 13:36:27 UTC", "last_seen": null, "tags": ["a"]},
+         "confidence_level": 80, "first_seen": "2026-12-08 13:36:27 UTC", "last_seen": null, "tags": ["a"]},
         {"id": "42", "ioc": "192.0.2.1:8443", "ioc_type": "ip:port", "confidence_level": "100", "first_seen": "2026-12-08 13:36:27 UTC"},
         {"id": "43", "ioc": "bad\u0000.example", "ioc_type": "domain"},
         {"id": "44", "ioc": 5}, 7,

@@ -9,6 +9,7 @@ use crate::seen::{End, Exchange, Seen, Way};
 use crate::set::{Facts, NEVER, Set, Space, address};
 use crate::store::Note;
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -30,6 +31,9 @@ pub enum Side {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Hit {
     pub list: String,
+    /// All lists that have this mark, in the order of the settings. Their number says
+    /// nothing about the worth.
+    pub lists: Vec<String>,
     pub origin: Origin,
     pub kind: Kind,
     /// What was found, safe to show. It is the text of a stranger.
@@ -47,7 +51,6 @@ pub struct Hit {
     pub worth: Worth,
     /// Why it is no vote, by reason.
     pub weaker: Vec<&'static str>,
-    pub confidence: Option<u8>,
     /// Seconds since 1970: first seen by the list, and when it stops to count.
     pub since: Option<u32>,
     pub until: Option<u32>,
@@ -213,9 +216,6 @@ impl Look<'_> {
             Way::Beyond => weaker.push("both_outside"),
             Way::Unknown => weaker.push("direction_unknown"),
         }
-        if !f.sure {
-            weaker.push("low_confidence");
-        }
         if f.compromised {
             weaker.push("compromised_site");
         }
@@ -244,6 +244,7 @@ impl Look<'_> {
         };
         self.out.push(Hit {
             list: self.list.name.clone(),
+            lists: vec![],
             origin,
             kind,
             mark: clean(&shown, SHOWN),
@@ -254,7 +255,6 @@ impl Look<'_> {
             host: self.host,
             worth,
             weaker,
-            confidence: f.confidence,
             since: (f.since != 0).then_some(f.since),
             until: (f.until != NEVER).then_some(f.until),
             by: entry.map(|e| clean(&e.by, SHOWN)),
@@ -347,7 +347,8 @@ impl Matcher {
         &self.never
     }
 
-    /// Everything in an event that is on a list. `now` is this machine's clock, in
+    /// Everything in an event that is on a list, one hit for each list, votes first.
+    /// `now` is this machine's clock, in
     /// microseconds since 1970, and decides which entries still count.
     ///
     /// A connection makes several events (Zeek's `conn` and `ssl`, Suricata's
@@ -407,6 +408,13 @@ impl Matcher {
                 l.up(How::new(Space::Ja4, Kind::Ja4), j.as_bytes(), || j.clone());
             }
         }
+        for i in 0..out.len() {
+            let same =
+                |h: &&Hit| (h.kind, h.side, &h.mark) == (out[i].kind, out[i].side, &out[i].mark);
+            out[i].lists = out.iter().filter(same).map(|h| h.list.clone()).collect();
+        }
+        // By level, and else in the order of the settings.
+        out.sort_by_key(|h| Reverse(h.worth));
         self.counts.hit += u64::from(!out.is_empty());
         out
     }

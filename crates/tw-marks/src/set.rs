@@ -57,10 +57,6 @@ pub struct Facts {
     pub since: u32,
     /// Index of the name of the malware, or of the local entry.
     pub what: u32,
-    /// In percent, if the list gives one.
-    pub confidence: Option<u8>,
-    /// Sure enough for a vote.
-    pub sure: bool,
     /// The site belongs to somebody who was attacked himself.
     pub compromised: bool,
     /// Names under this one count, too.
@@ -165,13 +161,14 @@ impl Set {
         self.entries.get(i).map(|e| &e.facts)
     }
 
-    /// `false` if it was there already. Of the two the stronger one stays with its
-    /// own end, so that none is ever made stronger or longer by another.
+    /// `false` if it was there already. Then one of the two
+    /// stays with its own end: one that can be a vote, and else the one that ends later.
+    /// Nothing is added up.
     pub fn add(&mut self, space: Space, key: &[u8], facts: Facts) -> bool {
         let i = self.place(space, key);
         if let Some(e) = self.entries.get_mut(self.table[i] as usize) {
-            let worth = |f: &Facts| (f.sure && !f.compromised, f.until);
-            if worth(&facts) > worth(&e.facts) {
+            let first = |f: &Facts| (!f.compromised, f.until);
+            if first(&facts) > first(&e.facts) {
                 e.facts = facts;
             }
             return false;
@@ -228,14 +225,12 @@ impl Set {
 mod tests {
     use super::*;
 
-    fn facts(until: u32, sure: bool) -> Facts {
+    fn facts(until: u32, compromised: bool) -> Facts {
         Facts {
             until,
             since: 0,
             what: 0,
-            confidence: None,
-            sure,
-            compromised: false,
+            compromised,
             under: false,
         }
     }
@@ -244,7 +239,7 @@ mod tests {
     fn finds_all_and_nothing_else() {
         let mut s = Set::default();
         for i in 0..10_000u32 {
-            assert!(s.add(Space::Domain, &i.to_be_bytes(), facts(i, true)));
+            assert!(s.add(Space::Domain, &i.to_be_bytes(), facts(i, false)));
         }
         for i in 0..20_000u32 {
             let f = s.find(Space::Domain, &i.to_be_bytes()).map(|f| f.until);
@@ -255,9 +250,9 @@ mod tests {
     }
 
     #[test]
-    fn of_two_the_stronger_stays_as_it_is() {
+    fn of_two_one_stays_as_it_is() {
         for turn in [false, true] {
-            let mut two = [facts(10, true), facts(90, false)];
+            let mut two = [facts(10, false), facts(90, true)];
             if turn {
                 two.reverse();
             }
@@ -265,7 +260,7 @@ mod tests {
             assert!(s.add(Space::File, b"x", two[0]));
             assert!(!s.add(Space::File, b"x", two[1]));
             let f = s.find(Space::File, b"x").unwrap();
-            assert_eq!((f.until, f.sure, s.len()), (10, true, 1));
+            assert_eq!((f.until, f.compromised, s.len()), (10, false, 1));
         }
     }
 }

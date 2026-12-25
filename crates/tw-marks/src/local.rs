@@ -158,8 +158,6 @@ pub(crate) fn load(
             until: until.map_or(NEVER, |u| u32::try_from(u).unwrap_or(NEVER - 1)),
             since: u32::try_from(e.at).unwrap_or(0),
             what: i as u32,
-            confidence: None,
-            sure: true,
             compromised: false,
             under: e.under,
         };

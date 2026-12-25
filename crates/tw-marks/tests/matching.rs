@@ -6,7 +6,7 @@ use serde_json::json;
 use tw_event::Event;
 use tw_ingest::Format as Line;
 use tw_marks::{
-    Exchange, Format, Kind, Matcher, Origin, Settings, Side, Wanted, Way, Worth, worth,
+    Exchange, Format, Hit, Kind, Matcher, Origin, Settings, Side, Wanted, Way, Worth, worth,
 };
 
 fn fox_set() -> Settings {
@@ -176,12 +176,12 @@ fn links() {
     let (_l, mut m) = listed();
     for host in ["links.example", "Links.Example:8080"] {
         let h = all(&mut m, &http(host, 8080, "/a?b=c", Some(200)));
-        assert_eq!(h, ["url_host Watch", "url Vote"], "{host}");
+        assert_eq!(h, ["url Vote", "url_host Watch"], "{host}");
     }
     let h = all(&mut m, &http("links.example", 8080, "/a?b=c", None));
     assert_eq!(h, ["url_host Watch", "url Watch"]);
     let h = all(&mut m, &http("192.0.2.3", 80, "/i", Some(200)));
-    assert_eq!(h, ["url_host Watch", "url Vote"]);
+    assert_eq!(h, ["url Vote", "url_host Watch"]);
     let h = all(
         &mut m,
         &http(
@@ -310,7 +310,7 @@ fn certificates_fingerprints_and_files() {
 }
 
 #[test]
-fn an_unsure_entry_or_an_attacked_site_is_no_vote() {
+fn an_attacked_site_is_no_vote_and_an_unsure_entry_is_not_taken_in() {
     let s = format!(
         "{THREATFOX}{}{}{}",
         fox("unsure.example", "domain", 74),
@@ -318,15 +318,67 @@ fn an_unsure_entry_or_an_attacked_site_is_no_vote() {
         fox("attacked.example", "domain", 100).replace("False", "True")
     );
     let (_l, mut m) = with(fox_set(), &s);
-    for (n, want) in [
-        ("sure", None),
-        ("unsure", Some("low_confidence")),
-        ("attacked", Some("compromised_site")),
-    ] {
-        let h = m.look(&ssl(&format!("{n}.example"), true), NOW);
-        assert_eq!(h[0].weaker.first().copied(), want, "{n}");
-        assert_eq!(h[0].worth == Worth::Vote, want.is_none());
-    }
+    assert_eq!(m.status(NOW).lists[0].report.not_used["low_confidence"], 1);
+    assert_eq!(all(&mut m, &ssl("unsure.example", true)), [""; 0]);
+    // 75 and 100 are the same.
+    assert_eq!(all(&mut m, &ssl("sure.example", true)), ["domain Vote"]);
+    let h = m.look(&ssl("attacked.example", true), NOW);
+    assert_eq!(
+        (short(&h), &*h[0].weaker),
+        (vec!["domain Watch".into()], &["compromised_site"][..])
+    );
+}
+
+/// Lists stay apart: each has its hit with its own worth, whatever the others say.
+#[test]
+fn a_mark_on_several_lists() {
+    let l = store(settings(&[
+        ("a", Format::ThreatfoxCsv),
+        ("b", Format::ThreatfoxCsv),
+        ("c", Format::ThreatfoxCsv),
+    ]));
+    let give = |n, s: String, t| l.store.offer(n, s.as_bytes(), t, false).unwrap();
+    let entry = threatfox(&[("192.0.2.2:443", "ip:port"), ("bad.example", "domain")]);
+    give("a", entry.replace("False", "True"), NOW);
+    give("b", entry.clone(), NOW);
+    // As good as over.
+    give("c", entry.replace("2026-12-24", "2026-11-26"), NOW);
+    let w = Wanted {
+        mark: "192.0.2.2:443",
+        by: "me",
+        why: "x",
+        ..Wanted::default()
+    };
+    l.store.add(w, NOW).unwrap();
+    let mut m = l.store.load();
+    let show = |h: Vec<Hit>| {
+        h.iter()
+            .map(|h| format!("{} {:?} {}", h.list, h.worth, h.lists.join("+")))
+            .collect::<Vec<_>>()
+    };
+    let h = show(m.look(&conn("192.0.2.2", 443, "tcp", DONE), NOW));
+    // Three lists make no vote, and one vote does not lift the others. Votes come first.
+    assert_eq!(
+        h,
+        [
+            "local Vote a+b+c+local",
+            "a Watch a+b+c+local",
+            "b Watch a+b+c+local",
+            "c Watch a+b+c+local"
+        ]
+    );
+    let h = show(m.look(&ssl("bad.example", true), NOW));
+    assert_eq!(h, ["b Vote a+b+c", "c Vote a+b+c", "a Watch a+b+c"]);
+    // Over on one of them, it is still on the others.
+    let h = show(m.look(&conn("192.0.2.2", 443, "tcp", DONE), NOW + 5 * DAY));
+    assert_eq!(
+        h,
+        [
+            "local Vote a+b+local",
+            "a Watch a+b+local",
+            "b Watch a+b+local"
+        ]
+    );
 }
 
 #[test]

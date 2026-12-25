@@ -76,8 +76,8 @@ pub struct Settings {
     pub shared_networks: Vec<IpNet>,
     /// Ports where one address serves many names.
     pub web_ports: BTreeSet<u16>,
-    /// An entry with less confidence, in percent, than this is no vote. Lists that
-    /// give none are taken to be sure.
+    /// An entry that its list gives less confidence, in percent, is not taken in.
+    /// Beyond that the value is not used.
     pub min_confidence: u8,
 
     /// Days that an entry counts after it was last seen to be bad. 0 is for ever,
