@@ -24,10 +24,11 @@ pub struct Contact {
     pub to: IpAddr,
     pub vlan: Option<u16>,
     pub what: What,
-    /// The other side has answered. Nobody can bring that about alone who only
-    /// writes the device's address on his packets.
+    /// The sensor saw an answer. Somebody who only writes the device's address on
+    /// his packets gets none, but one machine can send both sides.
     pub answered: bool,
-    /// The device has taken up the answer: a whole TCP handshake.
+    /// The sensor saw a whole TCP handshake. No proof that the device took part, for
+    /// the same reason.
     pub proved: bool,
     /// When it began, in microseconds.
     pub at: i64,

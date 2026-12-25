@@ -294,6 +294,116 @@ fn a_flood_leaves_room_for_the_others() {
     }
 }
 
+/// Known limit. One machine whose packets pass the sensor can send both sides of a
+/// connection, in the name of anybody.
+#[test]
+fn limit_both_sides_forged_make_an_address_common() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Sim::new(d.path(), at_once());
+    // Nine connections are enough.
+    let mut all = vec![];
+    for day in 0..3 {
+        for n in 0..3 {
+            let t = START + day * DAY + n * 977 * SECOND;
+            all.extend(whole(t, &format!("10.0.1.{n}"), ADDRESS, BROWSER));
+        }
+    }
+    let from = START + 3 * DAY;
+    let at = beacon(300.0, 0.1, false).times(&mut Rng::new(1), from, 60);
+    all.extend(at.iter().flat_map(|t| whole(*t, VICTIM, ADDRESS, IMPLANT)));
+    s.run(&sorted(all));
+    assert_eq!(s.reports("regular_contact", "").len(), 0);
+    let common = |s: &Sim| {
+        let all = s.book.found();
+        all.iter().filter(|f| f.1.state == State::Common).count()
+    };
+    // It is still in the list. A new address for each beat is not hidden by it.
+    assert_eq!(common(&s), 1);
+    let at = beacon(300.0, 0.1, false).times(&mut Rng::new(2), from + DAY, 60);
+    let beats = at.iter().enumerate();
+    let all = beats.flat_map(|(n, t)| whole(*t, "fd00::3", &rotating(n), IMPLANT));
+    s.run(&sorted(all.collect()));
+    assert_eq!(s.reports("regular_contact", "fd00::3").len(), 1);
+}
+
+/// Known limit, as above: how often a beacon is still reported when somebody forges
+/// so many answered connections of the victim for each beat.
+#[test]
+fn limit_both_sides_forged_spoil_a_rhythm() {
+    for (forged, least, most) in [(0.0, 20, 20), (0.5, 18, 20), (4.0, 0, 2)] {
+        let (mut by_address, mut by_print) = (0, 0);
+        for seed in 0..20 {
+            let mut r = Rng::new(seed);
+            let at = beacon(300.0, 0.1, false).times(&mut r, START, 100);
+            let mut noise = vec![];
+            let mut t = START;
+            while forged > 0.0 && t < at[99] {
+                t += wait(&mut r, 300.0 / forged);
+                noise.push(t);
+            }
+            let run = |all: Vec<(i64, Event)>| {
+                let d = tempfile::tempdir().unwrap();
+                let mut s = Sim::new(d.path(), at_once());
+                s.run(&sorted(all));
+                usize::from(!s.reports("regular_contact", "").is_empty())
+            };
+            let all = [
+                plain(&at, VICTIM, ADDRESS, "ShADad"),
+                plain(&noise, VICTIM, ADDRESS, "ShADad"),
+            ];
+            by_address += run(all.concat());
+            let both = at.iter().chain(&noise).enumerate();
+            let all = both.flat_map(|(n, t)| whole(*t, AT_HOME, &rotating(n), IMPLANT));
+            by_print += run(all.collect());
+        }
+        println!("{forged} forged for each beat: {by_address} and {by_print} of 20 reported");
+        for n in [by_address, by_print] {
+            assert!((least..=most).contains(&n), "{forged}: {n}");
+        }
+    }
+}
+
+/// Known limit, as above: seven beats while the usual is learned make it usual, and
+/// many addresses take the room of the victim. Only the second is told.
+#[test]
+fn limit_both_sides_forged_make_it_usual_or_take_the_room() {
+    let real = |from| {
+        let at = beacon(300.0, 0.1, false).times(&mut Rng::new(1), from, 60);
+        plain(&at, VICTIM, ADDRESS, "ShADad")
+    };
+    let days = |n: i64| {
+        let t: Vec<i64> = (0..n).map(|d| START + d * DAY).collect();
+        plain(&t, "10.0.0.9", "192.0.2.9", "S")
+    };
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Sim::new(d.path(), three_days());
+    let at = beacon(300.0, 0.0, false).times(&mut Rng::new(1), START, 7);
+    let forged = plain(&at, VICTIM, ADDRESS, "ShADad");
+    s.run(&sorted([days(5), forged, real(START + 4 * DAY)].concat()));
+    assert_eq!(s.reports("regular_contact", "").len(), 0);
+    assert!(s.book.found().iter().any(|f| f.1.state == State::Usual));
+
+    let d = tempfile::tempdir().unwrap();
+    let set = Settings {
+        groups: 400,
+        ..at_once()
+    };
+    let mut s = Sim::new(d.path(), set);
+    // A quarter of the room for what is answered.
+    let many = (0..75).map(|i| {
+        let t = START + i * SECOND;
+        (
+            t,
+            conn(t, AT_HOME, &outside(8, i as u64), "tcp", 443, "ShADad"),
+        )
+    });
+    s.run(&many.collect::<Vec<_>>());
+    let at = beacon(300.0, 0.1, false).times(&mut Rng::new(1), START + HOUR, 60);
+    s.run(&plain(&at, AT_HOME, &outside(7, 7), "ShADad"));
+    assert_eq!(s.reports("regular_contact", "").len(), 0);
+    assert_eq!(s.reports("regular_contacts_full", "").len(), 1);
+}
+
 #[test]
 fn a_server_that_is_down_does_not_hide_the_beat() {
     let d = tempfile::tempdir().unwrap();
@@ -363,6 +473,70 @@ fn ends_and_starts_at_any_moment_change_nothing() {
         s.store(0);
         assert_eq!(ids(&s), ids(&live), "seed {seed}");
     }
+}
+
+/// After a start the inputs may be read in another order. So a report has to be in
+/// the file before anybody is told, or it would be found at another time.
+#[test]
+fn two_inputs_read_in_another_order_after_a_kill() {
+    for seed in 0..20 {
+        let at = beacon(300.0, 0.2, false).times(&mut Rng::new(seed), START, 40);
+        let all = plain(&at, VICTIM, ADDRESS, "ShADad");
+        // Every other beat is told by the other tool.
+        let read = |s: &Sim, from: (u64, u64), until: usize, mixed: bool| {
+            let mut order: Vec<usize> = (0..until).collect();
+            if !mixed {
+                order.sort_by_key(|i| i % 2);
+            }
+            for i in order {
+                let n = i as u64 / 2 + 1;
+                let (name, last) = [("x", from.0), ("y", from.1)][i % 2];
+                if n > last {
+                    s.book.see((name, n), &all[i].1, at[39], Instant::now());
+                }
+                let told = s.book.reports().reports;
+                if told.iter().any(|d| d.rule == "regular_contact") {
+                    return;
+                }
+            }
+            panic!("seed {seed}: nothing found");
+        };
+        let d = tempfile::tempdir().unwrap();
+        let mut s = Sim::new(d.path(), at_once());
+        read(&s, (0, 0), 40, true);
+        // The index has it, and the engine is killed before it knows.
+        let first = s.book.reports().reports;
+        s = Sim::new(d.path(), at_once());
+        let from = (s.book.last_line("x"), s.book.last_line("y"));
+        if s.book.reports().single() == 0 {
+            read(&s, from, 40, false);
+        }
+        s.store(0);
+        assert_eq!(s.reports("regular_contact", "").len(), 1, "seed {seed}");
+        let again = s.reports("regular_contact", "")[0];
+        let first: Vec<_> = (first.iter())
+            .filter(|d| d.rule == "regular_contact")
+            .collect();
+        assert_eq!(
+            (again.ts_micros, &again.summary),
+            (first[0].ts_micros, &first[0].summary)
+        );
+    }
+}
+
+#[test]
+fn nothing_is_told_that_is_not_in_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = Sim::new(d.path(), at_once());
+    std::fs::create_dir(d.path().join("rhythms.new")).unwrap();
+    let at = beacon(60.0, 0.0, false).times(&mut Rng::new(1), START, 20);
+    s.run(&plain(&at, VICTIM, ADDRESS, "ShADad"));
+    assert!(s.log.is_empty(), "{:?}", s.log);
+    std::fs::remove_dir(d.path().join("rhythms.new")).unwrap();
+    s.store(at[19]);
+    assert_eq!(s.reports("regular_contact", VICTIM).len(), 1);
+    // And not again.
+    assert_eq!(s.store(at[19]), 0);
 }
 
 #[test]

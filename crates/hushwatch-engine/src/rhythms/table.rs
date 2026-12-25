@@ -33,8 +33,9 @@ const ALL_EVENTS: usize = 8 << 20;
 const SHOWN: usize = 20;
 
 /// Whose contacts are looked at together. What nobody answered is apart from
-/// what was: anybody on the network can make up the first, and so could spoil a
-/// rhythm in the other.
+/// what was: a single packet is enough to make up the first, and so could spoil a
+/// rhythm in the other. Whoever forges both sides of a connection can still do
+/// that.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Key {
     pub from: IpAddr,
@@ -114,7 +115,7 @@ pub(super) struct Group {
     events: Vec<String>,
 }
 
-/// An address outside that devices were really connected to.
+/// An address outside that devices were connected to, as far as the sensor can tell.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Place {
     /// Who, on how many days, and the last of these.
@@ -270,7 +271,7 @@ impl Table {
         self.days <= set.learn_days
     }
 
-    /// Whether enough devices were really connected to this address, on enough
+    /// Whether enough devices were connected to this address, on enough
     /// days each.
     fn common(&self, a: IpAddr, set: &Settings) -> bool {
         self.index.get(&a).is_some_and(|p| {
@@ -279,7 +280,7 @@ impl Table {
         })
     }
 
-    /// Notes who was really connected to where. If there is no room, an address
+    /// Notes who was connected to where. If there is no room, an address
     /// counts as rare.
     fn note(&mut self, c: &Contact, set: &Settings) {
         let day = day_of(c.at);

@@ -12,9 +12,12 @@
 //! there while the usual was learned, once. Everything else is in the list.
 //!
 //! **Forged packets.** What nobody answered is kept apart from what was, with room
-//! of its own, and cannot make the other one usual, known or less regular. An
-//! address only counts as used by many after whole TCP connections of several
-//! devices on several days.
+//! of its own. So somebody who only sends in the name of a device, and gets no
+//! answer, cannot make an answered rhythm usual, known or less regular. An address
+//! only counts as used by many after whole TCP connections of several devices on
+//! several days. **None of this holds against somebody who sends both sides of a
+//! connection.** The sensor only listens and cannot tell; tests named `limit_...`
+//! show what he can hide.
 //!
 //! Nothing here acts, and nothing asks it before acting.
 
@@ -165,6 +168,13 @@ pub struct Book {
     set: Settings,
     site: Site,
     inner: Mutex<Inner>,
+}
+
+impl Handed {
+    /// Rhythms in it, reported alone or together.
+    pub fn single(&self) -> usize {
+        self.single.len()
+    }
 }
 
 /// Reports that were handed out, to be called told once they are stored.
@@ -343,10 +353,26 @@ impl Book {
         Ok(())
     }
 
-    /// What is to be told and was not yet.
+    /// What is to be told and was not yet. It is in the file before it is handed
+    /// out: after a start the inputs may be read in another order, and the same
+    /// would be found at another time. If the disk refuses it, nothing is handed
+    /// out until it does not.
     pub fn reports(&self) -> Handed {
         let mut i = self.lock();
-        let (t, set) = (&mut i.table, &self.set);
+        let h = self.untold(&i.table);
+        if h.reports.is_empty() || i.unsaved.is_none() {
+            return h;
+        }
+        let b = self.pack(&mut i);
+        drop(i);
+        match self.save(b) {
+            true => h,
+            false => Handed::default(),
+        }
+    }
+
+    fn untold(&self, t: &Table) -> Handed {
+        let set = &self.set;
         let mut h = Handed::default();
         let today = day_of(t.latest);
         let mut sent = t.sent.clone();
@@ -357,19 +383,23 @@ impl Book {
             };
         }
         let mut more = false;
-        for g in t.groups.values() {
-            for f in g.found.iter().filter(|f| !f.told) {
-                h.single.push((g.key.clone(), f.at));
-                if sent.alone < set.reports_per_day {
-                    sent.alone += 1;
-                    h.reports.push(report(&g.key, f, set));
-                } else {
-                    sent.joined += 1;
-                    more = true;
-                    if sent.values.len() < NAMED {
-                        sent.values
-                            .push(format!("{}: {}", g.key.from, what(&g.key, f)));
-                    }
+        let of = |g| {
+            let g: &table::Group = g;
+            g.found.iter().filter(|f| !f.told).map(|f| (&g.key, f))
+        };
+        let mut new: Vec<(&Key, &Found)> = t.groups.values().flat_map(of).collect();
+        // The first ones get the reports of their own, also after a start.
+        new.sort_by_key(|(_, f)| f.at);
+        for (k, f) in new {
+            h.single.push((k.clone(), f.at));
+            if sent.alone < set.reports_per_day {
+                sent.alone += 1;
+                h.reports.push(report(k, f, set));
+            } else {
+                sent.joined += 1;
+                more = true;
+                if sent.values.len() < NAMED {
+                    sent.values.push(format!("{}: {}", k.from, what(k, f)));
                 }
             }
         }
@@ -464,33 +494,41 @@ impl Book {
 
     /// Saves if it is due; `all` is for the end.
     pub fn work(&self, now: Instant, all: bool) {
-        let bytes = {
-            let mut i = self.lock();
-            let due = |t: Instant| all || i.hurry || now.saturating_duration_since(t) >= SAVE;
-            if !i.unsaved.is_some_and(due) {
-                return;
-            }
-            i.table.pack();
-            let s = Stored {
-                guests: self.site.guests.clone(),
-                table: std::mem::take(&mut i.table),
-            };
-            let b = serde_json::to_vec(&s);
-            i.table = s.table;
-            i.table.unpack();
-            i.writing = i.unsaved.take();
-            i.hurry = false;
-            b
+        let mut i = self.lock();
+        let due = |t: Instant| all || i.hurry || now.saturating_duration_since(t) >= SAVE;
+        if i.unsaved.is_some_and(due) {
+            let b = self.pack(&mut i);
+            drop(i);
+            self.save(b);
+        }
+    }
+
+    /// The file as it should be now. To be given to [`Book::save`].
+    fn pack(&self, i: &mut Inner) -> serde_json::Result<Vec<u8>> {
+        i.table.pack();
+        let s = Stored {
+            guests: self.site.guests.clone(),
+            table: std::mem::take(&mut i.table),
         };
-        // Without the lock: the disk may be slow.
+        let b = serde_json::to_vec(&s);
+        i.table = s.table;
+        i.table.unpack();
+        i.writing = i.unsaved.take();
+        i.hurry = false;
+        b
+    }
+
+    /// Without the lock: the disk may be slow.
+    fn save(&self, bytes: serde_json::Result<Vec<u8>>) -> bool {
         let r = bytes.map_err(io::Error::from).and_then(|b| self.write(&b));
         let mut i = self.lock();
         let since = i.writing.take();
-        if let Err(e) = r {
+        if let Err(e) = &r {
             eprintln!("hushwatch-engine: cannot save what is regular: {e}");
             i.save_errors += 1;
             i.unsaved = since;
         }
+        r.is_ok()
     }
 
     /// Writes the file in one step.
