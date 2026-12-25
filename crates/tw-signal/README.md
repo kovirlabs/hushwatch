@@ -18,7 +18,7 @@ learns what is usual once, **locks it**, and compares the last 14 days with it o
 **Nothing in hushwatch calls it yet.**
 
 ```rust
-use tw_signal::{Habits, Memory};
+use tw_signal::{Feature, Habits, Memory};
 
 let memory = Memory::open(&state, Habits::default(), &book)?;  // after the book
 // Every second or so. Judges one day that is over; true: there are more, call again.
@@ -27,7 +27,11 @@ let new = memory.reports();     // written to the file first
 index.store(&new.reports)?;
 memory.stored(&new);            // only when the index has them
 memory.save();
-memory.accept(&key, "ann", "new backup", now_micros)?;
+// What was reported under this rule, and nothing else. Returns how far off it is.
+memory.accept(&key, "habit_changed", "ann", "new backup", now_micros)?;
+// Anything else has to be named. This shows first how far off each feature is.
+let off = memory.present(&key);
+memory.accept_also(&key, &[Feature::Queries], "ann", "new resolver", now_micros)?;
 memory.status();                // numbers only
 ```
 
@@ -45,8 +49,10 @@ number on it is told. The report says how many, at which times of day, and what 
 The same settings hold for every device.
 
 All reports have low confidence. The two kinds have names, notes and references of their
-own: what may be forged changes nothing about what is proved. While something proved
-is known about a device, the unproved is not told as well.
+own: what may be forged changes nothing about what is proved. One thing is left out: when more
+completed connections were told, the connections begun in the same hours, or an hour earlier, are the
+same ones. They are counted in the status (`explained`). If 60 hours or more are left that this does
+not explain, they are told.
 
 ### When a reference moves
 
@@ -56,10 +62,34 @@ is known about a device, the unproved is not told as well.
   week: if in each fortnight since then few hours (`fit`) were outside of the *first* one.
   Nothing can be usual by the finer one that is outside by the first. So slow changes do not
   add up in it.
-- Apart from that only `accept` moves it. It asks who and why, and writes both down with the
-  time. It learns from the next day on, and the old reference stays until the new one
-  is there.
-- It goes when no series of the device is left, after 90 days without a sign of it.
+  An hour of the week of which too few are known keeps the band of the first one.
+- Apart from that only `accept` and `accept_also` move it. They ask who and why, and write both down
+  with the time, the features and how far off each was. They learn from the next day on, and the old
+  reference stays until the new one is there.
+- `accept` takes only what was reported under one rule. So whoever provokes a harmless report
+  that may be forged gets nothing proved accepted with it. The report about completed connections says
+  that those begun are accepted with it, unless they were told by themselves.
+- It goes after 90 days without a sign of the device, if others were seen on these days.
+
+### Who has a place
+
+- A device with completed connections on three days (`established_days`). Lone packets in the name of an
+  address do not count.
+- An account with events on three days. A name that was tried once has none. **Nothing counts as a
+  sign-in**: the series tell failed sign-ins from other events, but not which of these is a success.
+  A rule that sums up failures (`authentication_failures`) is another event, too.
+- **Whoever has a place is never pushed out**, neither a device nor an account. Somebody new who finds none
+  is not learned. That is told once a day while it lasts, as `habits_full`, with the number of devices and
+  accounts and without names.
+- **A name that is not tried again leaves after 90 days at best and 180 at the latest.** An account loses its
+  place when it was seen on fewer than three days of the last 88 and all of these are known from end to
+  end. If anything is missing it stays: the series were deleted, or more names were tried than there is room
+  for in the series. After 180 days without any sign it goes whatever is known. A name that is tried again
+  keeps its place, like a real account.
+- **Nobody goes because the sensor was away.** Only days on which another account, or another device, was seen
+  count as silence, and there have to be 90 of them. In a home with a single device it therefore never goes.
+- The status counts devices (`without_room`) and accounts (`accounts_without_room`) that found no room,
+  and those seen too seldom (`too_seldom`). It cannot say which of the names are real.
 
 ### What it does not say
 
@@ -68,7 +98,8 @@ is known about a device, the unproved is not told as well.
 - Hours with less than usual are only counted, unless `less` is set: it mostly means a holiday.
 - Three or more devices on one day are one report that names them.
 - What was told is told again if later there are as many hours more as the limit, or after a
-  break of 30 days.
+  break of 30 days. This holds for each feature and direction by itself. So one change can
+  lead to several reports, on the days on which each feature reaches the limit.
 - It gives no device a number for how good or bad it is.
 
 ### Settings
@@ -86,6 +117,7 @@ Meant for `[habits]`. It needs the series.
 | `less` | false | tell hours with less than usual, too |
 | `least_events`, `least_failures`, `least_mb` | 5, 1, 0.1 | hours with fewer make no difference |
 | `places` | 1000 | devices, and as many accounts |
+| `established_days` | 3 | days with a sign before one is taken; an account with fewer in 90 days loses it |
 | `settle_minutes` | 60 | how long after midnight a day is judged |
 
 Lower numbers find changes earlier and report ordinary life more often. Both are measured in
@@ -97,5 +129,13 @@ Lower numbers find changes earlier and report ordinary life more often. Both are
 - **What was there in the first two weeks is usual**, also if it was an attacker.
 - **It knows addresses, not devices.** If an address goes to another device, that is a change, and
   somebody has to accept it. An address in use for a few days only is not learned.
-- **Whoever forges both sides of a connection** can add to what counts as proved.
+- **Whoever forges both sides of a connection** can add to what counts as proved. Somebody who
+  completes connections under many addresses on three days takes places of devices.
+- **Whoever tries enough invented names on enough days can fill the free places of accounts.** Accounts that
+  appear later are then not learned until places are free. This also holds for the first two weeks: names
+  that are tried on three days before a real account is learned take places too. Accounts that were learned
+  are safe, and `habits_full` tells it. The same holds for devices and completed connections under many
+  addresses.
+  Counting successful sign-ins would help, but only in part: the machine that reports a sign-in writes that
+  event itself, so whoever controls one can report successes, as well as failures, of any name.
 - **Slow growth is found late**: once there is almost twice as much. See the status file.
