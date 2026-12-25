@@ -100,7 +100,7 @@ pub struct Settings {
     /// Devices for which there is room, and as many accounts.
     pub places: usize,
     /// Days with a completed connection before a device takes one of them, or with an
-    /// event for an account that never signed in: its name may be made up.
+    /// event for an account: whoever is there only once may be made up.
     pub established_days: u32,
     /// How long after midnight a day is judged: tools write a connection down some
     /// minutes after its end.
@@ -296,8 +296,6 @@ struct Habit {
     /// The latest day with a sign of it, and how many such days are kept.
     seen: i64,
     signs: u32,
-    /// An account that signed in. Anybody can fail to, under any name.
-    login: bool,
     locked: Vec<Locked>,
     /// How far off it was on the last day that was judged.
     now: Vec<Hours>,
@@ -367,10 +365,8 @@ struct Numbers {
     not_enough: usize,
     /// Too few days with a sign of it.
     seldom: usize,
-    /// Devices, and accounts that signed in.
-    without_room: usize,
-    /// Accounts that never did.
-    names_without_room: usize,
+    /// Devices and accounts.
+    without_room: [usize; 2],
     /// Changes that are part of another one that was told.
     explained: usize,
     changed: [usize; 2],
@@ -426,8 +422,6 @@ struct Life {
     /// The last day on which it did something, and how many such days there are.
     seen: i64,
     signs: u32,
-    /// An account with an event that was no failed sign-in.
-    login: bool,
 }
 
 impl Life {
@@ -443,26 +437,22 @@ impl Life {
         let mut signs = all.iter().filter(|d| k.kind() != Kind::Host || d.any());
         let first = signs.next()?.date;
         let last = signs.next_back().map_or(first, |d| d.date);
-        let sum = |v: &[Day]| -> u64 {
-            let all = v.iter().flat_map(|d| &d.hours);
-            all.filter_map(|h| h.1).sum()
-        };
-        let (mut seen, mut login) = (all.iter().filter(|d| d.any()).collect::<Vec<_>>(), false);
-        let mut events;
+        // The series tell failed sign-ins from other events, but not which of these is a
+        // success: rules that sum up failures are others, too. So only days count.
+        let mut events = vec![];
         if k.kind() == Kind::Account {
             events = clock.days(&src.hours(k, Feature::Events)?)?;
             events.retain(|d| d.date < day);
-            login = sum(&events) > sum(all);
-            seen = events.iter().filter(|d| d.any()).collect();
         }
-        let (seen, signs) = (seen.last()?.date, seen.len() as u32);
+        let did = if events.is_empty() { all } else { &events };
+        let did: Vec<i64> = did.iter().filter(|d| d.any()).map(|d| d.date).collect();
+        let (seen, signs) = (*did.last()?, did.len() as u32);
         Some(Life {
             days,
             first,
             last,
             seen,
             signs,
-            login,
         })
     }
 
@@ -540,7 +530,6 @@ impl Habit {
             zone,
             seen: life.seen,
             signs: life.signs,
-            login: life.login,
             locked: locked?,
             now: vec![],
         })
@@ -891,18 +880,17 @@ impl State {
         true
     }
 
-    /// Makes room for an account, if one is there that is less established: it never
-    /// signed in, and was seen on fewer days or the new one did sign in. No device gives
-    /// way, nor an account that signed in: nobody can push out what is locked for them.
+    /// Makes room for an account, if one is there that was seen on fewer days. No device
+    /// gives way: nobody can push out what is locked for it.
     fn make_room(&mut self, new: &Habit) -> bool {
         if new.key.kind() != Kind::Account {
             return false;
         }
         let all = self.habits.iter().enumerate();
         let least = all
-            .filter(|(_, h)| h.key.kind() == Kind::Account && !h.login)
+            .filter(|(_, h)| h.key.kind() == Kind::Account)
             .min_by_key(|(_, h)| (h.signs, -h.locked.first().map_or(0, |l| l.first.from)));
-        let Some((i, h)) = least.filter(|(_, h)| new.login || h.signs < new.signs) else {
+        let Some((i, h)) = least.filter(|(_, h)| h.signs < new.signs) else {
             return false;
         };
         let gone = h.key.clone();
@@ -1074,18 +1062,14 @@ impl Memory {
                         continue;
                     };
                     // Whoever tries a name once, or an address, takes no room.
-                    if !life.login && life.signs < self.set.established_days {
+                    if life.signs < self.set.established_days {
                         n.seldom += 1;
                         continue;
                     }
                     // Nor do names of accounts take that of devices.
                     let same = s.habits.iter().filter(|x| x.key.kind() == k.kind());
                     if same.count() >= self.set.places && !s.make_room(&h) {
-                        if k.kind() == Kind::Host || life.login {
-                            n.without_room += 1;
-                        } else {
-                            n.names_without_room += 1;
-                        }
+                        n.without_room[usize::from(k.kind() != Kind::Host)] += 1;
                         continue;
                     }
                     let (Ok(i) | Err(i)) = s.habit(&k);
@@ -1095,7 +1079,7 @@ impl Memory {
             };
             let h = &mut s.habits[at];
             h.seen = h.seen.max(life.seen);
-            (h.signs, h.login) = (life.signs, h.login || life.login);
+            h.signs = life.signs;
             // What was told of these is part of them now, and of nothing else.
             let new = h.relearn(&life, &self.set);
             s.notes.retain(|x| x.key != k || !new.contains(&x.feature));
@@ -1324,8 +1308,8 @@ impl Memory {
                 "learning": n.learning,
                 "too_little_known": n.not_enough,
                 "too_seldom": n.seldom,
-                "without_room": n.without_room,
-                "names_without_room": n.names_without_room,
+                "without_room": n.without_room[0],
+                "accounts_without_room": n.without_room[1],
                 "changed": n.changed[0],
                 "changed_unproved": n.changed[1],
                 "less": n.less,

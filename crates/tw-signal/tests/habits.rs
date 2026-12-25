@@ -911,12 +911,18 @@ fn when_there_is_no_room_it_is_counted() {
     };
     let dir = tempfile::tempdir().unwrap();
     let m = memory(dir.path(), &set, "UTC");
-    play(&m, &mut home(23, 40, ORDINARY), 1..41);
+    let mut h = home(23, 40, ORDINARY);
+    let four = |i: usize| Some(u64::from(i < 4 * 24));
+    h.accounts
+        .insert(Key::Account("bob".into()), (0..40 * 24).map(four).collect());
+    play(&m, &mut h, 1..41);
     let s = m.status();
     assert_eq!(
         (&s["locked"], &s["last_day"]["without_room"]),
-        (&json!(4), &json!(2))
+        (&json!(5), &json!(2)),
+        "four devices, and the account is not pushed out by the others"
     );
+    assert_eq!(s["gave_way"], 0);
     // Whoever tries many names takes no room from devices.
     let dir = tempfile::tempdir().unwrap();
     let m = memory(dir.path(), &set, "UTC");
@@ -934,7 +940,7 @@ fn when_there_is_no_room_it_is_counted() {
     play(&m, &mut h, 1..41);
     let s = m.status();
     assert_eq!(
-        (&s["locked"], &s["last_day"]["names_without_room"]),
+        (&s["locked"], &s["last_day"]["accounts_without_room"]),
         (&json!(8), &json!(5))
     );
     let all = file(dir.path())["habits"].to_string();
@@ -1219,48 +1225,29 @@ fn whoever_is_least_established_gives_way() {
         let name = |h: &Value| h["key"]["account"].as_str().unwrap().to_string();
         all.as_array().unwrap().iter().map(name).collect()
     };
-    // Four who sign in come after them.
+    // Four who are there each day come after them, and later five names on 10 days.
     for i in 0..4 {
         let key = name(&format!("z{i}"));
         h.accounts.insert(key.clone(), one(vec![25 + i]));
         h.logins.insert(key, one((25..140).collect()));
     }
+    for i in 0..5 {
+        h.accounts
+            .insert(name(&format!("n{i}")), one((60..70).collect()));
+    }
     play(&m, &mut h, 1..25);
     assert_eq!(who(), ["a2", "a3", "a4"], "those seen on most days");
     let s = m.status();
-    assert_eq!(s["last_day"]["names_without_room"], 2);
+    assert_eq!(s["last_day"]["accounts_without_room"], 2);
     assert_eq!(s["last_day"]["without_room"], 0);
     play(&m, &mut h, 25..60);
-    assert_eq!(who(), ["z0", "z1", "z2"], "nobody who signed in gives way");
+    assert_eq!(who(), ["z0", "z1", "z2"], "those there on most days");
     let s = m.status();
-    assert_eq!(s["last_day"]["without_room"], 1, "a real one has no room");
-    assert_eq!(s["last_day"]["names_without_room"], 5);
+    assert_eq!(s["last_day"]["accounts_without_room"], 6);
     assert_eq!(s["gave_way"], 5);
-}
-
-#[test]
-fn whoever_signed_in_has_a_place_at_once() {
-    let one = |days: [usize; 1]| -> Vec<Option<u64>> {
-        let is = |i: usize| i % 24 == 9 && days.contains(&(i / 24));
-        (0..30 * 24).map(|i| Some(u64::from(is(i)))).collect()
-    };
-    let mut h = Home::default();
-    let (ours, other) = (Key::Account("zoe".into()), Key::Account("eve".into()));
-    h.accounts.insert(ours.clone(), one([0]));
-    h.accounts.insert(other, one([0]));
-    h.logins.insert(ours, one([0]));
-    let dir = tempfile::tempdir().unwrap();
-    let m = memory(dir.path(), &Habits::default(), "UTC");
-    play(&m, &mut h, 1..31);
-    let s = m.status();
-    assert_eq!(
-        (&s["locked"], &s["last_day"]["too_seldom"]),
-        (&json!(1), &json!(1))
-    );
-    assert_eq!(
-        file(dir.path())["habits"][0]["key"],
-        json!({"account": "zoe"})
-    );
+    play(&m, &mut h, 60..85);
+    assert_eq!(who(), ["z0", "z1", "z2"], "and nobody pushes them out");
+    assert_eq!(m.status()["gave_way"], 5);
 }
 
 #[test]
@@ -1448,12 +1435,12 @@ fn site(guests: &[&str]) -> Site {
     Site {
         guests: tw_device::Guests::new(&d, &internal),
         internal,
+        failed_sign_in_groups: vec!["authentication_failed".into()],
         witnesses: vec![Witness {
             name: "zeek".into(),
             tools: vec![Source::Zeek],
             silent_secs: 2 * 3600,
         }],
-        ..Site::default()
     }
 }
 
@@ -1586,6 +1573,60 @@ fn days_are_made_up_for_one_by_one() {
     assert!((32..=36).contains(&on), "{on}");
     // Nothing more until another day is over, or the minute is.
     assert!(!m.look(&book, None, wall, now));
+}
+
+/// `authentication_failures` is the group of rules that sum several failures: an event, but
+/// not one in the list of failures. It is no sign-in, and neither is any other group.
+#[test]
+fn an_alert_that_is_no_listed_failure_is_no_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let mut site = site(&[]);
+    site.witnesses.push(Witness {
+        name: "wazuh".into(),
+        tools: vec![Source::Wazuh],
+        silent_secs: 2 * 3600,
+    });
+    let set = Settings {
+        enabled: true,
+        ..Settings::default()
+    };
+    let book = Book::open(dir.path(), set, site, now).unwrap();
+    let m = Memory::open(dir.path(), Habits::default(), &book).unwrap();
+    let mut line = 0;
+    let mut alert = |who: Option<&str>, group: &str, t: i64| {
+        let v = json!({"timestamp": "2026-12-01T10:00:00.000+0000", "agent": {"name": "pc"},
+            "rule": {"id": "1", "groups": [group]}, "data": {"dstuser": who}});
+        let mut e = tw_ingest::read_line(tw_ingest::Format::WazuhAlerts, &v.to_string()).unwrap();
+        (e.ts_micros, e.end_micros) = (Some(t), Some(t));
+        line += 1;
+        assert!(book.see(("alerts", line), "wazuh", &e, t, now));
+    };
+    for d in 0..30 {
+        for h in 0..24 {
+            let t = START + d * DAY + h * HOUR;
+            alert(None, "syslog", t);
+            if (d, h) == (1, 9) {
+                (0..8).for_each(|_| alert(Some("eve"), "authentication_failed", t));
+                alert(Some("eve"), "authentication_failures", t);
+                alert(Some("sum"), "authentication_failures", t);
+                alert(Some("mal"), "a_group_nobody_knows", t);
+            }
+            if (1..4).contains(&d) && h == 9 {
+                alert(Some("bob"), "authentication_success", t);
+            }
+        }
+    }
+    let wall = START + 30 * DAY + HOUR;
+    alert(None, "syslog", START + 30 * DAY);
+    alert(None, "syslog", wall);
+    while m.look(&book, None, wall, now) {}
+    assert!(m.save());
+    let all = file(dir.path())["habits"].clone();
+    let all = all.as_array().unwrap().iter();
+    let who: Vec<&str> = all.filter_map(|h| h["key"]["account"].as_str()).collect();
+    assert_eq!(who, ["bob"], "only whoever was there on three days");
+    assert_eq!(m.status()["last_day"]["too_seldom"], 3);
 }
 
 #[test]
