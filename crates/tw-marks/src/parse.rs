@@ -11,7 +11,6 @@ use crate::never::Never;
 use crate::set::{Facts, NEVER, Set, Space, address};
 use serde::de::{DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -581,9 +580,12 @@ impl<'de> Visitor<'de> for Answer<'_, '_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<bool, A::Error> {
         let (mut ok, mut data) = (false, false);
-        while let Some(k) = m.next_key::<Cow<str>>()? {
-            match &*k {
-                "query_status" => ok = m.next_value::<Value>()? == "ok",
+        while let Some(k) = m.next_key_seed(Short(self.to.set.max_line))? {
+            match k.text().unwrap_or("") {
+                "query_status" => {
+                    let s = m.next_value_seed(Short(self.to.set.max_line))?;
+                    ok = s.text() == Some("ok");
+                }
                 "data" if !data => {
                     data = true;
                     m.next_value_seed(Items {
@@ -619,9 +621,17 @@ impl<'de> Visitor<'de> for Items<'_, '_> {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut s: A) -> Result<(), A::Error> {
-        while let Some(v) = s.next_element::<Value>()? {
-            let text = |k: &str| v[k].as_str();
-            let (Some(value), Some(kind)) = (text("ioc"), text("ioc_type")) else {
+        while let Some(i) = s.next_element_seed(Item(self.to.set.max_line))? {
+            let Some(f) = i else {
+                self.to.unreadable("columns");
+                continue;
+            };
+            if f.iter().any(|f| matches!(f, Field::Long)) {
+                self.to.unreadable("too_long");
+                continue;
+            }
+            let [value, kind, first, last, what, confidence, compromised] = &f;
+            let (Field::Text(value), Field::Text(kind)) = (value, kind) else {
                 self.to.unreadable("columns");
                 continue;
             };
@@ -629,23 +639,14 @@ impl<'de> Visitor<'de> for Items<'_, '_> {
                 self.to.unreadable("control_character");
                 continue;
             }
-            let sure = match &v["confidence_level"] {
-                Value::Null => None,
-                Value::String(s) => Some(s.clone()),
-                x => Some(x.to_string()),
-            };
             let done = self.to.row(Row {
                 value,
                 kind: Some(kind),
-                first: text("first_seen"),
-                last: text("last_seen"),
-                what: text("malware_printable").unwrap_or(""),
-                confidence: sure.as_deref(),
-                compromised: match &v["is_compromised"] {
-                    Value::Bool(b) => *b,
-                    Value::Number(n) => n.as_u64() == Some(1),
-                    x => x.as_str().is_some_and(yes),
-                },
+                first: first.text(),
+                last: last.text(),
+                what: what.text().unwrap_or(""),
+                confidence: confidence.text(),
+                compromised: compromised.text().is_some_and(yes),
                 ..Row::default()
             });
             if let Err(u) = done {
@@ -654,6 +655,167 @@ impl<'de> Visitor<'de> for Items<'_, '_> {
             }
         }
         Ok(())
+    }
+}
+
+/// The fields of an entry that are needed, in the order of [`Field`]s in [`Item`].
+const FIELDS: [&str; 7] = [
+    "ioc",
+    "ioc_type",
+    "first_seen",
+    "last_seen",
+    "malware_printable",
+    "confidence_level",
+    "is_compromised",
+];
+
+/// One value of an entry. Only text, numbers and yes or no are kept, all as text.
+#[derive(Default)]
+enum Field<'de> {
+    #[default]
+    None,
+    Text(Cow<'de, str>),
+    /// Longer than it may be.
+    Long,
+    /// A list or an object, which was skipped.
+    Other,
+}
+
+impl Field<'_> {
+    fn text(&self) -> Option<&str> {
+        match self {
+            Field::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+}
+
+/// Reads a [`Field`] of at most this many bytes, and builds nothing larger.
+struct Short(usize);
+
+/// Reads an entry with fields of at most this many bytes. `None` if it is no object.
+struct Item(usize);
+
+impl<'de> DeserializeSeed<'de> for Short {
+    type Value = Field<'de>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Item {
+    type Value = Option<[Field<'de>; 7]>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+
+/// Goes past the rest of a list or an object without keeping any of it.
+fn skip_list<'de, A: SeqAccess<'de>>(mut s: A) -> Result<(), A::Error> {
+    while s.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(())
+}
+
+impl<'de> Visitor<'de> for Short {
+    type Value = Field<'de>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a value")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(Field::None)
+    }
+
+    fn visit_bool<E>(self, b: bool) -> Result<Self::Value, E> {
+        Ok(Field::Text(b.to_string().into()))
+    }
+
+    fn visit_u64<E>(self, n: u64) -> Result<Self::Value, E> {
+        Ok(Field::Text(n.to_string().into()))
+    }
+
+    fn visit_i64<E>(self, n: i64) -> Result<Self::Value, E> {
+        Ok(Field::Text(n.to_string().into()))
+    }
+
+    fn visit_f64<E>(self, n: f64) -> Result<Self::Value, E> {
+        Ok(Field::Text(n.to_string().into()))
+    }
+
+    fn visit_borrowed_str<E>(self, s: &'de str) -> Result<Self::Value, E> {
+        Ok(if s.len() > self.0 {
+            Field::Long
+        } else {
+            Field::Text(s.into())
+        })
+    }
+
+    fn visit_str<E>(self, s: &str) -> Result<Self::Value, E> {
+        Ok(if s.len() > self.0 {
+            Field::Long
+        } else {
+            Field::Text(s.to_string().into())
+        })
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, s: A) -> Result<Self::Value, A::Error> {
+        skip_list(s).map(|()| Field::Other)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
+        while m.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Ok(Field::Other)
+    }
+}
+
+impl<'de> Visitor<'de> for Item {
+    type Value = Option<[Field<'de>; 7]>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("an entry")
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, s: A) -> Result<Self::Value, A::Error> {
+        skip_list(s).map(|()| None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut m: A) -> Result<Self::Value, A::Error> {
+        let mut out: [Field; 7] = Default::default();
+        while let Some(k) = m.next_key_seed(Short(self.0))? {
+            let at = FIELDS.iter().position(|f| k.text() == Some(f));
+            match at {
+                Some(i) => out[i] = m.next_value_seed(Short(self.0))?,
+                None => drop(m.next_value::<IgnoredAny>()?),
+            }
+        }
+        Ok(Some(out))
     }
 }
 

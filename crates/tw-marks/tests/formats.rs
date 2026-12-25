@@ -303,3 +303,77 @@ fn every_format_has_a_name() {
         assert_eq!(v, f);
     }
 }
+
+/// One entry made to hurt costs only itself.
+#[test]
+fn hostile_entries_in_json() {
+    let good = |n: &str| {
+        format!(r#"{{"ioc": "{n}.example.org", "ioc_type": "domain", "first_seen": null}}"#)
+    };
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let objects = format!("{}1{}", r#"{"a":"#.repeat(100_000), "}".repeat(100_000));
+    let long = "a".repeat(9_000);
+    let many = r#""x","#.repeat(100_000);
+    let cases = [
+        (deep.clone(), "columns"),
+        (objects.clone(), "columns"),
+        ("[1, 2]".into(), "columns"),
+        ("null".into(), "columns"),
+        ("true".into(), "columns"),
+        ("-1.5e3".into(), "columns"),
+        (format!("\"{long}\""), "columns"),
+        (
+            format!(r#"{{"ioc": {deep}, "ioc_type": "domain"}}"#),
+            "columns",
+        ),
+        (
+            format!(r#"{{"ioc": "{long}", "ioc_type": "domain"}}"#),
+            "too_long",
+        ),
+        (
+            format!(
+                r#"{{"ioc": "a.example.org", "ioc_type": "domain", "malware_printable": "{long}"}}"#
+            ),
+            "too_long",
+        ),
+        // What is not needed is skipped, whatever it is.
+        (
+            format!(
+                r#"{{"other": {deep}, "tags": [{many} 1], "{long}": 1, "ioc": "c.example.org", "ioc_type": "domain"}}"#
+            ),
+            "",
+        ),
+    ];
+    for (i, (entry, why)) in cases.iter().enumerate() {
+        let s = format!(
+            r#"{{"x": {objects}, "query_status": "ok", "data": [{}, {entry}, {}]}}"#,
+            good("a"),
+            good("b")
+        );
+        let r = check(
+            &settings(&[("x", Format::ThreatfoxJson)]),
+            s.as_bytes(),
+            NOW,
+        );
+        let r = r.unwrap_or_else(|e| panic!("{i}: {e}"));
+        sums(&r);
+        assert_eq!(r.entries, 3, "{i}");
+        let bad = r.unreadable.get(why).copied().unwrap_or(0);
+        assert_eq!(
+            (r.used, bad),
+            if why.is_empty() { (3, 0) } else { (2, 1) },
+            "{i}"
+        );
+    }
+    for status in [deep.as_str(), &format!("\"{long}\""), "1", "null"] {
+        let s = format!(r#"{{"query_status": {status}, "data": []}}"#);
+        assert!(
+            check(
+                &settings(&[("x", Format::ThreatfoxJson)]),
+                s.as_bytes(),
+                NOW
+            )
+            .is_err()
+        );
+    }
+}

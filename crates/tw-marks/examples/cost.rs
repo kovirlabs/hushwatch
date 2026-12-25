@@ -30,6 +30,33 @@ fn memory() -> Option<u64> {
     Some(k * 1024)
 }
 
+/// How much more memory than before a hostile answer of about 100 MB took at its peak,
+/// in bytes. The answer itself is in memory twice then: here and in the program.
+fn hostile(entry: &str) -> Value {
+    let set = Settings {
+        lists: vec![List {
+            name: "made-up".into(),
+            format: Format::ThreatfoxJson,
+        }],
+        max_bytes: 1 << 30,
+        ..Settings::default()
+    };
+    let s = format!("{{\"query_status\": \"ok\", \"data\": [{entry}]}}");
+    let peak = || {
+        let s = std::fs::read_to_string("/proc/self/status").ok()?;
+        let l = s.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+        l.trim().strip_suffix("kB")?.trim().parse::<u64>().ok()
+    };
+    // Begins the peak again at what is in use now.
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+    let before = memory();
+    let r = tw_marks::check(&set, s.as_bytes(), NOW);
+    let more = peak()
+        .zip(before)
+        .map(|(p, b)| (p * 1024).saturating_sub(b));
+    json!({"answer_bytes": s.len(), "peak_more_bytes": more, "read": r.is_ok()})
+}
+
 /// As ThreatFox has them: 5 addresses with a port, 2 names, 2 links and a file of ten.
 fn list(n: u32) -> String {
     let mut s = String::from(
@@ -105,6 +132,13 @@ fn main() {
     let machine = args.first().map_or("MACHINE", |m| m);
     let number = |i: usize, d: u32| args.get(i).map_or(d, |n| n.parse().expect("a number"));
     let (entries, events) = (number(1, 1_000_000), number(2, 300_000));
+    let hostile_answers = json!({
+        "one_entry_with_many_small_values": hostile(&format!("{{\"tags\": [{}1]}}", "1,".repeat(50_000_000))),
+        "one_entry_with_many_fields": hostile(&format!("{{{}\"x\": 1}}", (0..7_000_000).map(|i| format!("\"k{i}\":[],")).collect::<String>())),
+        "one_field_with_a_long_value": hostile(&format!("{{\"ioc\": \"{}\"}}", "a".repeat(100_000_000))),
+        "one_field_with_a_long_value_and_an_escape": hostile(&format!("{{\"ioc\": \"\\n{}\"}}", "a".repeat(100_000_000))),
+        "one_entry_nested_deeply": hostile(&format!("{}{}", "[".repeat(50_000_000), "]".repeat(50_000_000))),
+    });
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
 
     let ordinary = visits(events);
@@ -184,6 +218,7 @@ fn main() {
             "index": l.memory,
             "of_the_program_grown_by": after.zip(before).map(|(a, b)| a.saturating_sub(b)),
         },
+        "hostile_answers": hostile_answers,
         "seconds": {"take_and_write": take, "load": read, "refresh_without_news": again},
     });
     println!("{}", serde_json::to_string_pretty(&v).expect("numbers"));
