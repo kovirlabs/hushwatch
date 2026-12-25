@@ -9,12 +9,12 @@ use crate::absence::{Findings, Judged, Learned, Settings, Silence, What, look};
 use crate::book::{Book, date, read as read_files};
 use crate::follow::Follow;
 use crate::key::Key;
-use crate::slow::{self, Found, Look, Pairs, Upload, Uploads, uploads};
+use crate::slow::{self, Found, Look, Pairs, Sent, Upload, Uploads, uploads};
 use crate::{DAY, HOUR, MINUTE, Site};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::net::IpAddr;
@@ -48,6 +48,9 @@ struct Note {
     since: i64,
     /// It was told by itself, and not with others or not at all.
     alone: bool,
+    /// Of an upload: what was told. Older notes do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent: Option<Sent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -290,6 +293,14 @@ fn rule_of(u: &Upload) -> What {
 fn found(f: &Found) -> String {
     let since = date(f.since * DAY);
     let (usual, now) = (f.usual, mb(f.now));
+    if let (Some(before), Some(sent)) = (f.before, f.sent) {
+        let to = match f.look {
+            Look::Address(to) => format!("to {to}"),
+            _ => "in all".into(),
+        };
+        let (now, before) = (mb(sent.told), mb(before));
+        return format!("by now about {now} a day {to}, where {before} were reported before");
+    }
     match f.look {
         Look::Address(to) if usual < 0.05 => {
             format!("about {now} a day to {to}, which got next to nothing before {since}")
@@ -299,8 +310,12 @@ fn found(f: &Found) -> String {
             mb(usual)
         ),
         Look::Hours => format!(
-            "something in many hours that used to be empty, since about {since} ({:.0} percent of the hours have moved up, {usual:.0} are too many)",
-            f.now
+            "something in many hours that used to be empty, since about {since} ({:.0} percent of the hours have moved up, {usual:.0} are too many{})",
+            f.now,
+            f.sent.map_or(String::new(), |s| format!(
+                "; in all up to {} on a day",
+                mb(s.told)
+            ))
         ),
         Look::Days => format!(
             "about {now} a day since {since}, where on three of four days there was no more than {}",
@@ -516,6 +531,7 @@ impl State {
                         key,
                         since,
                         alone: false,
+                        sent: None,
                     });
                 }
                 continue;
@@ -538,6 +554,7 @@ impl State {
                         key: k,
                         since: s,
                         alone: false,
+                        sent: None,
                     });
                 }
             } else {
@@ -549,6 +566,7 @@ impl State {
                         key,
                         since,
                         alone: true,
+                        sent: None,
                     });
                 }
             }
@@ -573,8 +591,8 @@ impl State {
     }
 
     /// Takes in what is sent more. As long as it goes on it is no news, and the
-    /// note of it stays young.
-    fn take_uploads(&mut self, all: &[Upload], day: i64) -> bool {
+    /// note of it stays young, unless it has grown well beyond what was told.
+    fn take_uploads(&mut self, all: &[Upload], day: i64, least_mb: f64) -> bool {
         let is = |w: What| matches!(w, What::Upload | What::UploadLoosely);
         let old = (day - NEWS_AGAIN) * DAY;
         let before = self.notes.len();
@@ -584,7 +602,7 @@ impl State {
             let mut new = vec![];
             for u in all.iter().filter(|u| rule_of(u) == what) {
                 let mut u = u.clone();
-                u.found.retain(|f| {
+                u.found.retain_mut(|f| {
                     let key = whom(u.host, f);
                     let mut notes = self.notes.iter_mut();
                     let Some(n) = notes.find(|n| n.what == what && n.key == key) else {
@@ -592,19 +610,36 @@ impl State {
                     };
                     changed |= n.since < day * DAY;
                     n.since = n.since.max(day * DAY);
-                    false
+                    let (Some(told), Some(now)) = (n.sent, f.sent) else {
+                        // A note of an older version: what is sent now counts as told.
+                        changed |= n.sent != n.sent.or(f.sent);
+                        n.sent = n.sent.or(f.sent);
+                        return false;
+                    };
+                    // How much is no matter for the hours.
+                    if f.look == Look::Hours || !told.outgrown(&now, least_mb) {
+                        return false;
+                    }
+                    f.before = Some(told.told);
+                    let usual = told.usual;
+                    n.sent = Some(Sent { usual, ..now });
+                    true
                 });
                 if !u.found.is_empty() {
                     new.push(u);
                 }
             }
             for u in &new {
-                let keys: BTreeSet<Key> = u.found.iter().map(|f| whom(u.host, f)).collect();
-                self.notes.extend(keys.into_iter().map(|key| Note {
+                let first = u.found.iter().rev().filter(|f| f.before.is_none());
+                // For the device itself the days come before the hours.
+                let keys: BTreeMap<Key, Option<Sent>> =
+                    first.map(|f| (whom(u.host, f), f.sent)).collect();
+                self.notes.extend(keys.into_iter().map(|(key, sent)| Note {
                     what,
                     key,
                     since: day * DAY,
                     alone: true,
+                    sent,
                 }));
                 changed = true;
             }
@@ -734,7 +769,7 @@ impl Watcher {
                 && i.uploads.as_ref().is_none_or(|u| u.0 != day)
             {
                 let u = uploads(&s, &self.slow, day, &i.state.known());
-                i.changed |= i.state.take_uploads(&u.found, day);
+                i.changed |= i.state.take_uploads(&u.found, day, self.slow.least_mb);
                 i.uploads = Some((day, u));
             }
         }
@@ -772,6 +807,7 @@ impl Watcher {
             key: key.clone(),
             since,
             alone: true,
+            sent: None,
         });
         i.state.push(Report {
             what: What::Input,

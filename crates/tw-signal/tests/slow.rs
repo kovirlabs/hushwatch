@@ -157,8 +157,163 @@ fn one_upload_is_one_report() {
     assert!(told[0].1.summary.contains(&address(999)));
 }
 
-/// It grows for ten weeks. As long as it goes on it is one story; when it comes back
-/// after more than a month it is another.
+/// So many bytes on each of these days, to the same address.
+fn sends(base: &[Conn], days: std::ops::Range<i64>, bytes: f64, seed: u64) -> Vec<Conn> {
+    let days = (days.start, days.end - days.start);
+    theft(base, 10, days, bytes, How::Once, true, &mut Dice::new(seed))
+}
+
+/// Whoever is told with a little cannot send a lot behind it.
+#[test]
+fn an_upload_that_outgrows_its_report_is_told_again() {
+    let base = device("server", 10, 27, 90);
+    let little = sends(&base, 40..60, 1.5e6, 1);
+    let to = address(999);
+    for (bytes, news) in [(4e6, 1), (1e9, 2)] {
+        let told = play(
+            &[&base[..], &little, &sends(&base, 60..90, bytes, 2)].concat(),
+            90,
+        );
+        let mine: Vec<_> = told.iter().filter(|x| x.1.summary.contains(&to)).collect();
+        assert_eq!(mine.len(), news, "{bytes}: {told:#?}");
+        if let Some((d, r)) = mine.get(1) {
+            assert!((65..=68).contains(d), "{d}");
+            assert!(
+                r.summary.contains("1.5 MB were reported before"),
+                "{}",
+                r.summary
+            );
+        }
+    }
+    // One odd day is no growth, even a very large one, while the look still finds it.
+    let odd = sends(&base, 49..50, 1e9, 2);
+    let steady = sends(&base, 40..90, 1.5e6, 1);
+    let told = play(&[&base[..], &steady, &odd].concat(), 90);
+    assert_eq!(told.len(), 1, "{told:#?}");
+}
+
+/// The same for a device that sends to a new address each time.
+#[test]
+fn a_device_that_outgrows_its_report_is_told_again() {
+    let base = device("plug", 10, 28, 90);
+    let send = |days, bytes| {
+        let mut r = Dice::new(3);
+        theft(&base, 10, days, bytes, How::Even, false, &mut r)
+    };
+    let little = send((40, 20), 3e6);
+    let first = play(&[&base[..], &little].concat(), 60);
+    let told = play(&[&base[..], &little, &send((60, 30), 1e9)].concat(), 90);
+    assert_eq!((first.len(), told.len()), (1, 2), "{told:#?}");
+    assert!(told[1].1.summary.contains("in all, where"), "{told:#?}");
+}
+
+/// A backup whose size differs a lot from day to day is told, and then it is known.
+#[test]
+fn a_backup_that_varies_is_told_once() {
+    let mut told = BTreeMap::new();
+    for seed in 0..seeds() * 4 {
+        let mut all = device("server", 10, 700 + seed, 120);
+        let (mut r, mut own) = (Dice::new(seed), vec![]);
+        for d in 40..120 {
+            let bytes = r.mb(200.0, 0.8);
+            own.extend(sends(&all, d..d + 1, bytes, seed * 1000 + d as u64));
+        }
+        all.extend(own);
+        let to = address(999);
+        let mine = play(&all, 120);
+        let n = mine.iter().filter(|x| x.1.summary.contains(&to)).count();
+        *told.entry(n).or_insert(0) += 1;
+    }
+    println!("reports about one backup, and how often: {told:?}");
+    assert_eq!(told.keys().copied().collect::<Vec<_>>(), [1]);
+}
+
+/// Killed around the second report; and the notes of an older version, which did not
+/// say how much was told.
+#[test]
+fn growth_is_told_once_over_a_kill_and_an_update() {
+    let base = device("server", 10, 27, 90);
+    let little = sends(&base, 40..60, 1.5e6, 1);
+    let all = [&base[..], &little, &sends(&base, 60..90, 1e9, 2)].concat();
+    let id = |r: &Detection| (r.entity.clone(), r.ts_micros, r.summary.clone());
+    let want: BTreeSet<_> = play(&all, 90).iter().map(|x| id(&x.1)).collect();
+    assert_eq!(want.len(), 2);
+    let now = Instant::now();
+    for update in [None, Some(55), Some(80)] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("absence.json");
+        let (mut got, mut all_of_them) = (BTreeSet::new(), 0);
+        for d in 0..90 {
+            let (book, _) = open(dir.path());
+            see(&book, &all, d, now);
+            book.work(now, true);
+            let t = START + (d + 1) * DAY + HOUR;
+            book.said((&format!("next{}", d + 1), 1), "zeek", (t, Some(1)), t, now);
+            // Killed before it is written, before it is stored, and after that.
+            for step in 0..3 {
+                let w = Watcher::open(dir.path(), quiet(), Slow::default(), &book).unwrap();
+                w.look(&book, None, t, now);
+                if step == 0 {
+                    continue;
+                }
+                let h = w.reports();
+                got.extend(h.reports.iter().map(id));
+                all_of_them += h.reports.len();
+                if step == 2 {
+                    w.stored(&h);
+                    assert!(w.save());
+                }
+            }
+            if update == Some(d) {
+                let b = std::fs::read(&file).unwrap();
+                let mut s: serde_json::Value = serde_json::from_slice(&b).unwrap();
+                for n in s["notes"].as_array_mut().unwrap() {
+                    assert!(n.as_object_mut().unwrap().remove("sent").is_some());
+                }
+                std::fs::write(&file, s.to_string()).unwrap();
+            }
+        }
+        // Each was handed out before and after the kill, and not after it was stored.
+        assert_eq!(all_of_them, 4, "{update:?}");
+        assert_eq!(got, want, "{update:?}");
+    }
+}
+
+/// When a device came on its first day is not known. A lone packet in its name must
+/// not make that day look whole, and so be the one that is missing to judge it.
+#[test]
+fn a_lone_packet_does_not_make_the_first_day_whole() {
+    let base = device("plug", 10, 29, 40);
+    let real: Vec<Conn> = (base.into_iter())
+        .filter(|c| c.t >= START + 5 * DAY + 12 * HOUR)
+        .collect();
+    let lone = Conn {
+        t: START + 5 * DAY,
+        src: 10,
+        dst: 999,
+        out: 0,
+        back: 0,
+        tcp: true,
+        whole: false,
+    };
+    // The first day on which enough is known.
+    let judged = |all: &[Conn]| {
+        let dir = tempfile::tempdir().unwrap();
+        let (book, w) = open(dir.path());
+        let now = Instant::now();
+        (0..40).find(|d| {
+            see(&book, all, *d, now);
+            look(&book, &w, d + 1, now);
+            w.status()["uploads"]["judged"] == 1
+        })
+    };
+    let without = judged(&real);
+    assert!(without.is_some());
+    assert_eq!(judged(&[&[lone][..], &real].concat()), without);
+}
+
+/// It grows for ten weeks to 70 times as much: that is a handful of reports. When it
+/// comes back after more than a month, that is news, too.
 #[test]
 fn what_goes_on_is_told_once_and_again_after_a_long_break() {
     let base = device("plug", 10, 26, 150);
@@ -169,7 +324,7 @@ fn what_goes_on_is_told_once_and_again_after_a_long_break() {
         all.extend(theft(&base, 10, (d, 1), bytes, How::Once, false, &mut r));
     }
     let told = play(&all, 110);
-    assert_eq!(told.len(), 1, "{told:#?}");
+    assert!((2..=4).contains(&told.len()), "{told:#?}");
     let mut all = base.clone();
     for from in [40, 100] {
         all.extend(theft(&base, 10, (from, 10), 9e6, How::Once, true, &mut r));

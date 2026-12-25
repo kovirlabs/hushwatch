@@ -13,7 +13,8 @@
 //! **Evidence.** Only connections over TCP in which both sides sent data. A lone
 //! forged packet can neither add to what is usual nor make a day look quiet. What
 //! goes over UDP is counted, too, but looked at by itself, because there a packet
-//! can fake the answer.
+//! can fake the answer. Whoever can send both sides of a connection past the sensor
+//! can fake that over TCP, too: add an upload, or make one look usual.
 //!
 //! **Unknown is not quiet.** A day of which a part is unknown counts if there was
 //! more all the same, and otherwise not at all. A day on which the device was not
@@ -23,7 +24,7 @@ use crate::DAY;
 use crate::growth::{Counted, Rise, most, own_shift, rise, shift};
 use crate::key::{Feature, Key, Kind};
 use crate::store::Store;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 
@@ -35,6 +36,8 @@ const HOURS_WINDOW: i64 = 10;
 const SOME_DAYS: usize = 5;
 /// An address that was used before has to get so many times as much.
 const GROWN: f64 = 2.0;
+/// What was told is told again when it has grown so many times.
+const AGAIN: f64 = 4.0;
 /// The hours have to differ by so much more than they did among themselves.
 const OWN: f64 = 1.5;
 const MB: f64 = 1e6;
@@ -104,6 +107,44 @@ pub(crate) struct Found {
     /// has moved up, and how many are allowed.
     pub usual: f64,
     pub now: f64,
+    /// The amounts, for the hours as well. `None` if too little is known of before.
+    pub sent: Option<Sent>,
+    /// It was reported with this amount and has grown since.
+    pub before: Option<f64>,
+}
+
+/// Megabytes a day.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Sent {
+    /// What was usual before.
+    pub usual: f64,
+    /// What a report says.
+    pub told: f64,
+    /// So much was reached on as many days as it takes to be found. One odd day
+    /// does not change it.
+    #[serde(skip)]
+    pub level: f64,
+}
+
+impl Sent {
+    /// Of `days`, those in the window.
+    fn new(usual: f64, told: f64, days: &[(i64, Counted)], enough: u32) -> Sent {
+        let mut all: Vec<f64> = days.iter().map(|x| x.1.n / MB).collect();
+        all.sort_unstable_by(|a, b| b.total_cmp(a));
+        let level = all.get(enough as usize - 1).copied().unwrap_or(0.0);
+        Sent {
+            usual: usual / MB,
+            told: level.max(told / MB),
+            level,
+        }
+    }
+
+    /// Whether `now` is much more than what was told: so many times as much above
+    /// what was usual when it was first told.
+    pub fn outgrown(&self, now: &Sent, least_mb: f64) -> bool {
+        let more = (self.told - self.usual).max(least_mb);
+        now.level > self.usual + AGAIN * more
+    }
 }
 
 /// A device that sends more.
@@ -153,7 +194,7 @@ fn by_day(s: &Store, k: &Key, f: Feature) -> BTreeMap<i64, Hours> {
     out
 }
 
-/// The days of a device on which it was there, for certain, and that are over. Not the
+/// The days of a device on which it exchanged something, and that are over. Not the
 /// first of them: when on that day it came is only known from evidence that a lone
 /// packet can fake.
 fn present(s: &Store, k: &Key, f: Feature, today: i64) -> BTreeMap<i64, Hours> {
@@ -309,14 +350,15 @@ impl Device<'_> {
     /// How far an address climbs that this device sends to, and the first day.
     /// Pairs are not kept for long, and not everybody is there each day. So half of
     /// the days have to be known, if the device itself is known for all of them.
-    fn to(&self, a: IpAddr, b: IpAddr) -> Option<(Rise, i64)> {
+    fn to(&self, a: IpAddr, b: IpAddr) -> Option<(Rise, i64, Sent)> {
         let first = *self.days.keys().next()?;
         if first > self.today - WINDOW - self.burn_in() as i64 {
             return None;
         }
         let all = self.pair(a, b);
         let (i, r) = self.climb(&all, self.burn_in().div_ceil(2), GROWN)?;
-        Some((r, all.get(i + r.since)?.0))
+        let sent = Sent::new(r.usual, r.now, &all[i..], self.set.address_days);
+        Some((r, all.get(i + r.since)?.0, sent))
     }
 
     /// Whether an address took the place of another one: services move. The other
@@ -347,13 +389,15 @@ impl Device<'_> {
     }
 
     fn address(&self, a: IpAddr, b: IpAddr) -> Option<Found> {
-        let (r, since) = self.to(a, b)?;
+        let (r, since, sent) = self.to(a, b)?;
         let enough = r.sum >= most(self.set.address_days);
         (enough && !self.took_over(a, b, r.now, since)).then(|| Found {
             look: Look::Address(b),
             since,
             usual: r.usual / MB,
             now: r.now / MB,
+            sent: Some(sent),
+            before: None,
         })
     }
 
@@ -381,7 +425,8 @@ impl Device<'_> {
     fn whole(&self, out: &mut Vec<Found>) -> bool {
         let sums = self.days.iter().map(|(d, h)| (*d, h.sum()));
         let sums: Vec<_> = sums.collect();
-        if let Some((i, r)) = self.climb(&sums, self.burn_in(), 1.0)
+        let climb = self.climb(&sums, self.burn_in(), 1.0);
+        if let Some((i, r)) = climb
             && r.sum >= most(self.set.days)
         {
             out.push(Found {
@@ -389,17 +434,27 @@ impl Device<'_> {
                 since: sums[i + r.since].0,
                 usual: r.usual / MB,
                 now: r.now / MB,
+                sent: Some(Sent::new(r.usual, r.now, &sums[i..], self.set.days)),
+                before: None,
             });
         }
         let Some((moved, limit, since)) = self.moved() else {
             return false;
         };
         if moved >= limit {
+            // When it began is not known well enough for an average.
+            let most = |v: &[(i64, Counted)]| v.iter().map(|x| x.1.n).fold(0.0, f64::max);
+            let sent = climb.map(|(i, r)| {
+                let told = most(&sums[self.split(&sums, HOURS_WINDOW)..]);
+                Sent::new(r.usual, told, &sums[i..], self.set.days)
+            });
             out.push(Found {
                 look: Look::Hours,
                 since,
                 usual: limit * 100.0,
                 now: moved * 100.0,
+                sent,
+                before: None,
             });
         }
         true
@@ -430,7 +485,7 @@ pub fn scores(s: &Store, set: &Settings, today: i64) -> BTreeMap<IpAddr, [f64; 3
             days,
         };
         let one = pairs.get(&a).into_iter().flatten().filter_map(|b| {
-            let (r, since) = v.to(a, *b)?;
+            let (r, since, _) = v.to(a, *b)?;
             (r.sum > 0.0 && !v.took_over(a, *b, r.now, since)).then_some(r.sum)
         });
         let one = one.fold(0.0, f64::max);
