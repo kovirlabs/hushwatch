@@ -1,0 +1,1299 @@
+{
+  "what": "a locked reference of habits, on generated homes",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example habits -- r440-vm tune",
+  "load_average_at_start": "11.84 14.16 17.51 19/2420 2201601",
+  "settings": "Settings { enabled: true, learn_days: 14, known_days: 8, beyond_percent: 75.0, hours: 60, fit: 0.5, less: false, least_events: 5, least_failures: 1, least_mb: 0.1, places: 1000, settle_minutes: 60 }",
+  "results": [
+    {
+      "quiet": {
+        "what": "beyond by 0 percent, 100 hours",
+        "homes": 160,
+        "weeks_of_people_differ_by": 0.15,
+        "weeks_of_machines_differ_by": 0.05,
+        "away_and_odd_days": true,
+        "home_months_judged": 405.0,
+        "reports": 267,
+        "of_them_proved": 125,
+        "homes_with_any": 109,
+        "reports_in_40_homes_a_month": 26.35,
+        "by_device": {
+          "laptop": 1,
+          "phone": 108,
+          "television": 99,
+          "camera": 16,
+          "server": 43,
+          "plug": 0
+        }
+      },
+      "growth": [
+        {
+          "device": "laptop",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 2,
+            "120": 6,
+            "180": 22
+          },
+          "found_by_any_until_day": {
+            "90": 4,
+            "120": 14,
+            "180": 29
+          },
+          "reports_for_each_in_180_days": 1.15,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.99
+        },
+        {
+          "device": "phone",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 33,
+            "120": 39,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 38,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.5,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 32,
+          "last_14_days_against_baseline_of_all_90": 1.45
+        },
+        {
+          "device": "television",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 39,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.6,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 34,
+          "last_14_days_against_baseline_of_all_90": 1.43
+        },
+        {
+          "device": "camera",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.775,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 37,
+          "last_14_days_against_baseline_of_all_90": 1.3
+        },
+        {
+          "device": "server",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.95,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 40,
+          "last_14_days_against_baseline_of_all_90": 1.29
+        },
+        {
+          "device": "plug",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.5,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.35
+        }
+      ],
+      "by_night": [
+        {
+          "device": "laptop",
+          "devices": 40,
+          "found_within_30_days": 1,
+          "days_until_half_were_found": 26,
+          "most_days": 26
+        },
+        {
+          "device": "phone",
+          "devices": 40,
+          "found_within_30_days": 17,
+          "days_until_half_were_found": 14,
+          "most_days": 22
+        },
+        {
+          "device": "television",
+          "devices": 40,
+          "found_within_30_days": 9,
+          "days_until_half_were_found": 11,
+          "most_days": 30
+        }
+      ]
+    },
+    {
+      "quiet": {
+        "what": "beyond by 0 percent, 140 hours",
+        "homes": 160,
+        "weeks_of_people_differ_by": 0.15,
+        "weeks_of_machines_differ_by": 0.05,
+        "away_and_odd_days": true,
+        "home_months_judged": 405.0,
+        "reports": 80,
+        "of_them_proved": 21,
+        "homes_with_any": 50,
+        "reports_in_40_homes_a_month": 7.89,
+        "by_device": {
+          "laptop": 0,
+          "phone": 25,
+          "television": 47,
+          "camera": 0,
+          "server": 8,
+          "plug": 0
+        }
+      },
+      "growth": [
+        {
+          "device": "laptop",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 0,
+            "180": 0
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 0,
+            "180": 0
+          },
+          "reports_for_each_in_180_days": 0.0,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.99
+        },
+        {
+          "device": "phone",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 27,
+            "120": 33,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 34,
+            "120": 39,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.25,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 14,
+          "last_14_days_against_baseline_of_all_90": 1.45
+        },
+        {
+          "device": "television",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 30,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 37,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.175,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 11,
+          "last_14_days_against_baseline_of_all_90": 1.43
+        },
+        {
+          "device": "camera",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.525,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 9,
+          "last_14_days_against_baseline_of_all_90": 1.3
+        },
+        {
+          "device": "server",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.75,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 38,
+          "last_14_days_against_baseline_of_all_90": 1.29
+        },
+        {
+          "device": "plug",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 16,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 35,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.975,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.35
+        }
+      ],
+      "by_night": [
+        {
+          "device": "laptop",
+          "devices": 40,
+          "found_within_30_days": 0,
+          "days_until_half_were_found": null,
+          "most_days": null
+        },
+        {
+          "device": "phone",
+          "devices": 40,
+          "found_within_30_days": 0,
+          "days_until_half_were_found": null,
+          "most_days": null
+        },
+        {
+          "device": "television",
+          "devices": 40,
+          "found_within_30_days": 1,
+          "days_until_half_were_found": 30,
+          "most_days": 30
+        }
+      ]
+    },
+    {
+      "quiet": {
+        "what": "beyond by 25 percent, 80 hours",
+        "homes": 160,
+        "weeks_of_people_differ_by": 0.15,
+        "weeks_of_machines_differ_by": 0.05,
+        "away_and_odd_days": true,
+        "home_months_judged": 405.0,
+        "reports": 58,
+        "of_them_proved": 26,
+        "homes_with_any": 37,
+        "reports_in_40_homes_a_month": 5.72,
+        "by_device": {
+          "laptop": 1,
+          "phone": 32,
+          "television": 25,
+          "camera": 0,
+          "server": 0,
+          "plug": 0
+        }
+      },
+      "growth": [
+        {
+          "device": "laptop",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 3,
+            "120": 14,
+            "180": 37
+          },
+          "found_by_any_until_day": {
+            "90": 7,
+            "120": 21,
+            "180": 39
+          },
+          "reports_for_each_in_180_days": 1.875,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.99
+        },
+        {
+          "device": "phone",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 29,
+            "120": 35,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 32,
+            "120": 39,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.625,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 15,
+          "last_14_days_against_baseline_of_all_90": 1.45
+        },
+        {
+          "device": "television",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 29,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 34,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.075,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 7,
+          "last_14_days_against_baseline_of_all_90": 1.43
+        },
+        {
+          "device": "camera",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 37,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.3,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.3
+        },
+        {
+          "device": "server",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 40,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.25,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.29
+        },
+        {
+          "device": "plug",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 22,
+            "120": 40,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 33,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.475,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.35
+        }
+      ],
+      "by_night": [
+        {
+          "device": "laptop",
+          "devices": 40,
+          "found_within_30_days": 4,
+          "days_until_half_were_found": 23,
+          "most_days": 24
+        },
+        {
+          "device": "phone",
+          "devices": 40,
+          "found_within_30_days": 33,
+          "days_until_half_were_found": 12,
+          "most_days": 26
+        },
+        {
+          "device": "television",
+          "devices": 40,
+          "found_within_30_days": 10,
+          "days_until_half_were_found": 14,
+          "most_days": 26
+        }
+      ]
+    },
+    {
+      "quiet": {
+        "what": "beyond by 50 percent, 60 hours",
+        "homes": 160,
+        "weeks_of_people_differ_by": 0.15,
+        "weeks_of_machines_differ_by": 0.05,
+        "away_and_odd_days": true,
+        "home_months_judged": 405.0,
+        "reports": 30,
+        "of_them_proved": 26,
+        "homes_with_any": 24,
+        "reports_in_40_homes_a_month": 2.96,
+        "by_device": {
+          "laptop": 1,
+          "phone": 18,
+          "television": 11,
+          "camera": 0,
+          "server": 0,
+          "plug": 0
+        }
+      },
+      "growth": [
+        {
+          "device": "laptop",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 6,
+            "120": 14,
+            "180": 36
+          },
+          "found_by_any_until_day": {
+            "90": 8,
+            "120": 17,
+            "180": 38
+          },
+          "reports_for_each_in_180_days": 1.8,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.99
+        },
+        {
+          "device": "phone",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 24,
+            "120": 32,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 27,
+            "120": 36,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.85,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 6,
+          "last_14_days_against_baseline_of_all_90": 1.45
+        },
+        {
+          "device": "television",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 19,
+            "120": 32,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 23,
+            "120": 35,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.95,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 1,
+          "last_14_days_against_baseline_of_all_90": 1.43
+        },
+        {
+          "device": "camera",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 14,
+            "120": 37,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 18,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.5,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.3
+        },
+        {
+          "device": "server",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 10,
+            "120": 37,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 15,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.575,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.29
+        },
+        {
+          "device": "plug",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 1,
+            "120": 38,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 3,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.175,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.35
+        }
+      ],
+      "by_night": [
+        {
+          "device": "laptop",
+          "devices": 40,
+          "found_within_30_days": 31,
+          "days_until_half_were_found": 13,
+          "most_days": 28
+        },
+        {
+          "device": "phone",
+          "devices": 40,
+          "found_within_30_days": 39,
+          "days_until_half_were_found": 9,
+          "most_days": 14
+        },
+        {
+          "device": "television",
+          "devices": 40,
+          "found_within_30_days": 38,
+          "days_until_half_were_found": 12,
+          "most_days": 27
+        }
+      ]
+    },
+    {
+      "quiet": {
+        "what": "beyond by 50 percent, 70 hours",
+        "homes": 160,
+        "weeks_of_people_differ_by": 0.15,
+        "weeks_of_machines_differ_by": 0.05,
+        "away_and_odd_days": true,
+        "home_months_judged": 405.0,
+        "reports": 9,
+        "of_them_proved": 5,
+        "homes_with_any": 7,
+        "reports_in_40_homes_a_month": 0.89,
+        "by_device": {
+          "laptop": 1,
+          "phone": 4,
+          "television": 4,
+          "camera": 0,
+          "server": 0,
+          "plug": 0
+        }
+      },
+      "growth": [
+        {
+          "device": "laptop",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 3,
+            "120": 7,
+            "180": 32
+          },
+          "found_by_any_until_day": {
+            "90": 6,
+            "120": 10,
+            "180": 35
+          },
+          "reports_for_each_in_180_days": 1.675,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.99
+        },
+        {
+          "device": "phone",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 19,
+            "120": 29,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 22,
+            "120": 33,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.55,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 4,
+          "last_14_days_against_baseline_of_all_90": 1.45
+        },
+        {
+          "device": "television",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 11,
+            "120": 28,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 13,
+            "120": 31,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.55,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.43
+        },
+        {
+          "device": "camera",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 7,
+            "120": 34,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 11,
+            "120": 39,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.1,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.3
+        },
+        {
+          "device": "server",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 8,
+            "120": 35,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 10,
+            "120": 40,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 3.4,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.29
+        },
+        {
+          "device": "plug",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 1,
+            "120": 30,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 1,
+            "120": 38,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.9,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.35
+        }
+      ],
+      "by_night": [
+        {
+          "device": "laptop",
+          "devices": 40,
+          "found_within_30_days": 15,
+          "days_until_half_were_found": 15,
+          "most_days": 30
+        },
+        {
+          "device": "phone",
+          "devices": 40,
+          "found_within_30_days": 39,
+          "days_until_half_were_found": 12,
+          "most_days": 24
+        },
+        {
+          "device": "television",
+          "devices": 40,
+          "found_within_30_days": 17,
+          "days_until_half_were_found": 15,
+          "most_days": 27
+        }
+      ]
+    },
+    {
+      "quiet": {
+        "what": "beyond by 75 percent, 50 hours",
+        "homes": 160,
+        "weeks_of_people_differ_by": 0.15,
+        "weeks_of_machines_differ_by": 0.05,
+        "away_and_odd_days": true,
+        "home_months_judged": 405.0,
+        "reports": 29,
+        "of_them_proved": 27,
+        "homes_with_any": 24,
+        "reports_in_40_homes_a_month": 2.86,
+        "by_device": {
+          "laptop": 6,
+          "phone": 15,
+          "television": 8,
+          "camera": 0,
+          "server": 0,
+          "plug": 0
+        }
+      },
+      "growth": [
+        {
+          "device": "laptop",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 6,
+            "120": 9,
+            "180": 31
+          },
+          "found_by_any_until_day": {
+            "90": 7,
+            "120": 14,
+            "180": 34
+          },
+          "reports_for_each_in_180_days": 1.55,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 1,
+          "last_14_days_against_baseline_of_all_90": 1.99
+        },
+        {
+          "device": "phone",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 23,
+            "120": 30,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 24,
+            "120": 32,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.575,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 3,
+          "last_14_days_against_baseline_of_all_90": 1.45
+        },
+        {
+          "device": "television",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 14,
+            "120": 24,
+            "180": 39
+          },
+          "found_by_any_until_day": {
+            "90": 15,
+            "120": 25,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.35,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.43
+        },
+        {
+          "device": "camera",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 14,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 25,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.575,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.3
+        },
+        {
+          "device": "server",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 7,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 25,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.6,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.29
+        },
+        {
+          "device": "plug",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 16,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 28,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.8,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.35
+        }
+      ],
+      "by_night": [
+        {
+          "device": "laptop",
+          "devices": 40,
+          "found_within_30_days": 39,
+          "days_until_half_were_found": 12,
+          "most_days": 26
+        },
+        {
+          "device": "phone",
+          "devices": 40,
+          "found_within_30_days": 38,
+          "days_until_half_were_found": 7,
+          "most_days": 12
+        },
+        {
+          "device": "television",
+          "devices": 40,
+          "found_within_30_days": 39,
+          "days_until_half_were_found": 10,
+          "most_days": 15
+        }
+      ]
+    },
+    {
+      "quiet": {
+        "what": "beyond by 75 percent, 60 hours",
+        "homes": 160,
+        "weeks_of_people_differ_by": 0.15,
+        "weeks_of_machines_differ_by": 0.05,
+        "away_and_odd_days": true,
+        "home_months_judged": 405.0,
+        "reports": 3,
+        "of_them_proved": 2,
+        "homes_with_any": 2,
+        "reports_in_40_homes_a_month": 0.3,
+        "by_device": {
+          "laptop": 0,
+          "phone": 1,
+          "television": 2,
+          "camera": 0,
+          "server": 0,
+          "plug": 0
+        }
+      },
+      "growth": [
+        {
+          "device": "laptop",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 2,
+            "120": 6,
+            "180": 20
+          },
+          "found_by_any_until_day": {
+            "90": 4,
+            "120": 7,
+            "180": 23
+          },
+          "reports_for_each_in_180_days": 1.0,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.99
+        },
+        {
+          "device": "phone",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 15,
+            "120": 23,
+            "180": 39
+          },
+          "found_by_any_until_day": {
+            "90": 17,
+            "120": 25,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.325,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.45
+        },
+        {
+          "device": "television",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 9,
+            "120": 17,
+            "180": 37
+          },
+          "found_by_any_until_day": {
+            "90": 10,
+            "120": 18,
+            "180": 37
+          },
+          "reports_for_each_in_180_days": 1.925,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.43
+        },
+        {
+          "device": "camera",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 8,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 9,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.025,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.3
+        },
+        {
+          "device": "server",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 4,
+            "180": 39
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 6,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 1.975,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.29
+        },
+        {
+          "device": "plug",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 5,
+            "180": 40
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 12,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.05,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.35
+        }
+      ],
+      "by_night": [
+        {
+          "device": "laptop",
+          "devices": 40,
+          "found_within_30_days": 28,
+          "days_until_half_were_found": 14,
+          "most_days": 28
+        },
+        {
+          "device": "phone",
+          "devices": 40,
+          "found_within_30_days": 40,
+          "days_until_half_were_found": 10,
+          "most_days": 14
+        },
+        {
+          "device": "television",
+          "devices": 40,
+          "found_within_30_days": 36,
+          "days_until_half_were_found": 14,
+          "most_days": 29
+        }
+      ]
+    },
+    {
+      "quiet": {
+        "what": "beyond by 100 percent, 45 hours",
+        "homes": 160,
+        "weeks_of_people_differ_by": 0.15,
+        "weeks_of_machines_differ_by": 0.05,
+        "away_and_odd_days": true,
+        "home_months_judged": 405.0,
+        "reports": 22,
+        "of_them_proved": 22,
+        "homes_with_any": 18,
+        "reports_in_40_homes_a_month": 2.17,
+        "by_device": {
+          "laptop": 5,
+          "phone": 15,
+          "television": 2,
+          "camera": 0,
+          "server": 0,
+          "plug": 0
+        }
+      },
+      "growth": [
+        {
+          "device": "laptop",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 6,
+            "120": 9,
+            "180": 25
+          },
+          "found_by_any_until_day": {
+            "90": 7,
+            "120": 10,
+            "180": 26
+          },
+          "reports_for_each_in_180_days": 1.15,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.99
+        },
+        {
+          "device": "phone",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 20,
+            "120": 26,
+            "180": 39
+          },
+          "found_by_any_until_day": {
+            "90": 20,
+            "120": 26,
+            "180": 40
+          },
+          "reports_for_each_in_180_days": 2.35,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 1,
+          "last_14_days_against_baseline_of_all_90": 1.45
+        },
+        {
+          "device": "television",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 10,
+            "120": 16,
+            "180": 38
+          },
+          "found_by_any_until_day": {
+            "90": 10,
+            "120": 17,
+            "180": 38
+          },
+          "reports_for_each_in_180_days": 1.825,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.43
+        },
+        {
+          "device": "camera",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 0,
+            "180": 26
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 0,
+            "180": 35
+          },
+          "reports_for_each_in_180_days": 1.075,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.3
+        },
+        {
+          "device": "server",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 1,
+            "180": 28
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 1,
+            "180": 33
+          },
+          "reports_for_each_in_180_days": 1.075,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.29
+        },
+        {
+          "device": "plug",
+          "percent_a_week": 5.0,
+          "from_day": 14,
+          "devices": 40,
+          "found_by_proved_counts_until_day": {
+            "90": 0,
+            "120": 1,
+            "180": 34
+          },
+          "found_by_any_until_day": {
+            "90": 0,
+            "120": 1,
+            "180": 37
+          },
+          "reports_for_each_in_180_days": 1.425,
+          "found_by_a_reference_learned_anew_each_day_until_day_90": 0,
+          "last_14_days_against_baseline_of_all_90": 1.35
+        }
+      ],
+      "by_night": [
+        {
+          "device": "laptop",
+          "devices": 40,
+          "found_within_30_days": 40,
+          "days_until_half_were_found": 11,
+          "most_days": 23
+        },
+        {
+          "device": "phone",
+          "devices": 40,
+          "found_within_30_days": 40,
+          "days_until_half_were_found": 7,
+          "most_days": 14
+        },
+        {
+          "device": "television",
+          "devices": 40,
+          "found_within_30_days": 40,
+          "days_until_half_were_found": 10,
+          "most_days": 14
+        }
+      ]
+    }
+  ]
+}

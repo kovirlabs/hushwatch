@@ -1,0 +1,35 @@
+{
+  "what": "a locked reference of habits, on generated homes",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example habits -- r440-vm cost",
+  "load_average_at_start": "14.75 14.67 17.26 12/2340 2211663",
+  "settings": "Settings { enabled: true, learn_days: 14, known_days: 8, beyond_percent: 75.0, hours: 60, fit: 0.5, less: false, least_events: 5, least_failures: 1, least_mb: 0.1, places: 1000, settle_minutes: 60 }",
+  "results": [
+    {
+      "what": "a home",
+      "devices": 30,
+      "locked": 30,
+      "days_judged": 89,
+      "ms_for_a_day_at_most": 68.0,
+      "ms_for_all_days": 5422.0,
+      "ms_saving": 1.0,
+      "file_kib": 203,
+      "resident_kib_with_series": 16120,
+      "resident_kib_most": 17108
+    },
+    {
+      "what": "every place taken",
+      "devices": 500,
+      "locked": 500,
+      "days_judged": 89,
+      "ms_for_a_day_at_most": 1260.0,
+      "ms_for_all_days": 96493.0,
+      "ms_saving": 16.0,
+      "file_kib": 3384,
+      "resident_kib_with_series": 187992,
+      "resident_kib_most": 197452
+    }
+  ]
+}
