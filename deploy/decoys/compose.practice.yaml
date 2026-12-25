@@ -1,0 +1,13 @@
+# The decoys on a private Docker network without a way out, with example names.
+# Used by tests/smoke.sh. The sentries check that there is no way out.
+x-practice: &practice
+  environment: { PRACTICE: "1" }
+services:
+  nas-sentry: *practice
+  dev-sentry: *practice
+  pc-sentry: *practice
+networks:
+  lan:
+    driver: bridge
+    driver_opts: !reset null
+    internal: true

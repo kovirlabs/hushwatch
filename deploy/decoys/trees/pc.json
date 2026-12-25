@@ -1,0 +1,40 @@
+{
+  "device.node_id": "pc",
+  "ip.ignorelist": [
+    "127.0.0.1"
+  ],
+  "logger": {
+    "class": "PyLogger",
+    "kwargs": {
+      "formatters": {
+        "plain": {
+          "format": "%(message)s"
+        }
+      },
+      "handlers": {
+        "file": {
+          "class": "logging.handlers.RotatingFileHandler",
+          "filename": "/raw/canary.log",
+          "maxBytes": 1000000,
+          "backupCount": 1
+        }
+      }
+    }
+  },
+  "rdp.enabled": true,
+  "rdp.port": 3389,
+  "tcpbanner.enabled": true,
+  "tcpbanner.maxnum": 2,
+  "tcpbanner_1.enabled": true,
+  "tcpbanner_1.port": 135,
+  "tcpbanner_1.initbanner": "",
+  "tcpbanner_1.datareceivedbanner": "",
+  "tcpbanner_1.alertstring.enabled": false,
+  "tcpbanner_1.keep_alive.enabled": false,
+  "tcpbanner_2.enabled": true,
+  "tcpbanner_2.port": 445,
+  "tcpbanner_2.initbanner": "",
+  "tcpbanner_2.datareceivedbanner": "",
+  "tcpbanner_2.alertstring.enabled": false,
+  "tcpbanner_2.keep_alive.enabled": false
+}

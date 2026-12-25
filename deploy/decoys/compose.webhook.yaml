@@ -1,0 +1,12 @@
+# Sends alerts to a webhook. This gives the watcher a network, not the decoys.
+# docker compose -f compose.yaml -f compose.webhook.yaml up -d
+services:
+  watcher:
+    network_mode: !reset null
+    networks: [alerts]
+    environment:
+      WEBHOOK_URL: ${WEBHOOK_URL:?set in .env}
+
+networks:
+  alerts:
+    driver: bridge

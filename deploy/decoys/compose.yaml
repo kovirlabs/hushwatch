@@ -1,0 +1,176 @@
+# Decoy devices. Each is two containers with one address:
+#   *-sentry  installs the firewall, sees first packets, checks that the decoy answers
+#   *-tree    OpenCanary, without privileges, pretending to be the device
+# The watcher turns their logs into files in events/ and has no network.
+
+name: hushwatch-decoys
+
+x-sentry: &sentry
+  build: ./sentry
+  image: hushwatch-decoys/sentry:${DECOY_TAG:-local}
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/run:size=1m"]
+  cap_drop: [ALL]
+  # For the start; sentry.py gives them up.
+  cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID]
+  security_opt: [no-new-privileges:true]
+  dns: [127.0.0.1] # a decoy asks nobody anything
+  mem_limit: 64m
+  pids_limit: 20
+  healthcheck:
+    test: [CMD, test, -f, /run/ready]
+    interval: 5s
+    timeout: 3s
+    retries: 6
+  logging: &logging
+    driver: json-file
+    options: { max-size: 1m, max-file: "2" }
+
+x-tree: &tree
+  # amd64 and arm64.
+  image: thinkst/opencanary:sha-dedc8e3@sha256:3908c4eaebf12d71db222d105f3e11d1aea5fab9ee635de94960ddb7c73551e4
+  # Waits for the firewall also when Docker starts the containers by itself, as
+  # after a reboot: `depends_on` does not hold then.
+  entrypoint: [python3, /wait.py, twistd, -n, --pidfile=, -y, /opencanary/bin/opencanary.tac]
+  command: []
+  user: "65534:65534"
+  restart: unless-stopped
+  read_only: true
+  tmpfs: ["/tmp:size=16m"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  mem_limit: 160m
+  pids_limit: 50
+  cpus: 0.5
+  # Python prints a record that it cannot write to its log, with the password in
+  # it. So nothing of what a decoy prints is kept.
+  logging: { driver: none }
+
+x-sysctls: &sysctls
+  net.ipv4.ip_unprivileged_port_start: 0
+  net.ipv4.ip_forward: 0
+
+# What sentry.py compares with the published examples.
+x-settings: &settings
+  NAMES: "${NAS_NAME:?set in .env},${DEV_NAME:?set in .env},${PC_NAME:?set in .env}"
+  MACS: "${NAS_MAC:?set in .env},${DEV_MAC:?set in .env},${PC_MAC:?set in .env}"
+  ADDRESSES: "${NAS_IP:?set in .env},${DEV_IP:?set in .env},${PC_IP:?set in .env}"
+  HONEY_USERS: "${HONEY_USERS:?set in .env}"
+
+services:
+  # --- A second NAS ---------------------------------------------------------
+  nas-sentry:
+    <<: *sentry
+    hostname: ${NAS_NAME}
+    environment: { <<: *settings, TREE: nas, PORTS: "21,5000" }
+    sysctls: *sysctls
+    volumes: [guard_nas:/guard]
+    networks:
+      lan: { ipv4_address: "${NAS_IP}", mac_address: "${NAS_MAC}" }
+
+  nas-tree:
+    <<: *tree
+    network_mode: service:nas-sentry
+    depends_on: { nas-sentry: { condition: service_healthy, restart: true } }
+    environment: { NAME: "${NAS_NAME}" }
+    volumes:
+      - ./trees/wait.py:/wait.py:ro
+      - ./trees/nas.json:/etc/opencanaryd/opencanary.conf:ro
+      - raw_nas:/raw
+
+  # --- A forgotten Linux machine --------------------------------------------
+  dev-sentry:
+    <<: *sentry
+    hostname: ${DEV_NAME}
+    environment: { <<: *settings, TREE: dev, PORTS: "22,6379,9418" }
+    sysctls: *sysctls
+    volumes: [guard_dev:/guard]
+    networks:
+      lan: { ipv4_address: "${DEV_IP}", mac_address: "${DEV_MAC}" }
+
+  dev-tree:
+    <<: *tree
+    network_mode: service:dev-sentry
+    depends_on: { dev-sentry: { condition: service_healthy, restart: true } }
+    volumes:
+      - ./trees/wait.py:/wait.py:ro
+      - ./trees/dev.json:/etc/opencanaryd/opencanary.conf:ro
+      - raw_dev:/raw
+      - keys_dev:/var/tmp # so that the SSH host key stays the same
+
+  # --- A Windows PC with Remote Desktop -------------------------------------
+  pc-sentry:
+    <<: *sentry
+    hostname: ${PC_NAME}
+    environment: { <<: *settings, TREE: pc, PORTS: "135,445,3389" }
+    sysctls:
+      <<: *sysctls
+      net.ipv4.ip_default_ttl: 128 # as Windows; Linux has 64
+    volumes: [guard_pc:/guard]
+    networks:
+      lan: { ipv4_address: "${PC_IP}", mac_address: "${PC_MAC}" }
+
+  pc-tree:
+    <<: *tree
+    network_mode: service:pc-sentry
+    depends_on: { pc-sentry: { condition: service_healthy, restart: true } }
+    volumes:
+      - ./trees/wait.py:/wait.py:ro
+      - ./trees/pc.json:/etc/opencanaryd/opencanary.conf:ro
+      - raw_pc:/raw
+
+  # --- Logs into events -----------------------------------------------------
+  watcher:
+    build: ./watcher
+    image: hushwatch-decoys/watcher:${DECOY_TAG:-local}
+    restart: unless-stopped
+    user: "${PUID:-1000}:${PGID:-1000}"
+    network_mode: none
+    read_only: true
+    tmpfs: ["/run:size=1m,mode=1777"]
+    healthcheck:
+      test: [CMD, python3, /watcher.py, --healthy]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    pids_limit: 20
+    environment:
+      TREES: nas,dev,pc
+      HONEY_USERS: ${HONEY_USERS}
+      ALLOW_SRC: ${ALLOW_SRC:-}
+      SILENT_AFTER: ${SILENT_AFTER:-90}
+    volumes:
+      - guard_nas:/guard/nas:ro
+      - guard_dev:/guard/dev:ro
+      - guard_pc:/guard/pc:ro
+      - raw_nas:/raw/nas:ro
+      - raw_dev:/raw/dev:ro
+      - raw_pc:/raw/pc:ro
+      - ${EVENTS_DIR:-./events}:/events
+    logging: *logging
+
+networks:
+  lan:
+    driver: macvlan
+    driver_opts: { parent: "${PARENT_IFACE:?set in .env}" }
+    ipam:
+      config: [{ subnet: "${SUBNET:?set in .env}", gateway: "${GATEWAY:?set in .env}" }]
+
+volumes:
+  # What OpenCanary writes can hold a password somebody typed: in memory only.
+  raw_nas: &raw
+    driver: local
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=8m,mode=1777" }
+  raw_dev: *raw
+  raw_pc: *raw
+  # What the sentries write, out of reach of the decoys.
+  guard_nas: &guard
+    driver: local
+    driver_opts: { type: tmpfs, device: tmpfs, o: "size=4m,mode=1777" }
+  guard_dev: *guard
+  guard_pc: *guard
+  keys_dev:
