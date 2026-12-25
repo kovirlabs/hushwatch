@@ -141,8 +141,42 @@ fn full() -> Value {
         "save_ms": save, "status": status})
 }
 
+/// What it would cost to call addresses common later.
+fn common(machine: &str) {
+    let all = home::home(0, 2 * LEARN);
+    let mut rows = vec![];
+    for (devices, days) in [(3, 3), (3, 5), (3, 7), (3, 14), (3, 30), (100, 30)] {
+        let dir = tempfile::tempdir().unwrap();
+        let set = Settings {
+            common_devices: devices,
+            common_days: days,
+            ..Settings::default()
+        };
+        let mut s = Sim::new(dir.path(), set);
+        s.run(&all);
+        let new = s.log.iter().filter(|(_, d)| d.rule == "regular_contact");
+        let ntp = new.clone().filter(|(_, d)| d.summary.contains("udp 123"));
+        rows.push(json!({"common_devices": devices, "common_days": days,
+            "reports": new.clone().count(), "of_these_time_servers": ntp.count(),
+            "others": new.filter(|(_, d)| !d.summary.contains("udp 123")).map(|(t, d)| format!("day {}: {}", (t - START) / DAY + 1, d.summary)).collect::<Vec<_>>()}));
+    }
+    let v = json!({"machine": machine, "os": of("uname", &["-sr"]), "arch": std::env::consts::ARCH,
+        "rustc": of("rustc", &["--version"]), "commit": of("git", &["rev-parse", "--short", "HEAD"]),
+        "command": "cargo run --release -p hushwatch-engine --example rhythms -- MACHINE common",
+        "data": "generated", "days": 2 * LEARN, "of_these_learning": LEARN, "rows": rows});
+    println!("{v:#}");
+}
+
+fn of(c: &str, a: &[&str]) -> String {
+    let out = Command::new(c).args(a).output().expect(c).stdout;
+    String::from_utf8_lossy(&out).trim().to_string()
+}
+
 fn main() {
     let machine = std::env::args().nth(1).expect("MACHINE");
+    if std::env::args().nth(2).as_deref() == Some("common") {
+        return common(&machine);
+    }
     // Before anything else has taken memory.
     let room = full();
     let dir = tempfile::tempdir().unwrap();
@@ -196,10 +230,6 @@ fn main() {
             }
         }
     }
-    let of = |c: &str, a: &[&str]| {
-        let out = Command::new(c).args(a).output().expect(c).stdout;
-        String::from_utf8_lossy(&out).trim().to_string()
-    };
     let v = json!({
         "machine": machine, "os": of("uname", &["-sr"]), "arch": std::env::consts::ARCH,
         "rustc": of("rustc", &["--version"]), "commit": of("git", &["rev-parse", "--short", "HEAD"]),
