@@ -44,7 +44,6 @@ services:
     image: hushwatch-respond-lab/firewall
     cap_add: [NET_ADMIN]
     init: true
-    restart: on-failure
     networks:
       control: {}
       outside: { ipv4_address: 203.0.113.10 }

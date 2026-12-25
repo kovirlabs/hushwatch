@@ -14,4 +14,6 @@ RUN case "$TARGETARCH" in \
  && mkdir /b && tar -xzf /b.tgz -C /b && rm /b.tgz \
  && install -m 755 "$(find /b -type f -name crowdsec-firewall-bouncer | head -n 1)" /usr/local/bin/ \
  && rm -r /b
-CMD ["crowdsec-firewall-bouncer", "-c", "/etc/bouncer.yaml"]
+# It ends when CrowdSec is away at its start. The container stays, because others
+# share its network.
+CMD ["sh", "-c", "while :; do crowdsec-firewall-bouncer -c /etc/bouncer.yaml; sleep 1; done"]

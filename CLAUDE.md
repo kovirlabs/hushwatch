@@ -203,6 +203,14 @@ cargo run -p tw-testgen -- mirror testdata/r1         # regenerate; then the too
 python3 lab/sensor-feed/run.py                        # end to end with sshd, in throwaway containers
 ```
 
+D4 (tw-respond; the lab needs Docker and two images, see the head of `run.py`):
+
+```
+cargo test -p tw-respond                              # kill -9 at every step, clocks, limits, forged senders
+ROUNDS=200 cargo test -p tw-respond --test program killed_at_random   # longer
+python3 lab/respond/run.py                            # end to end with CrowdSec and nftables, in throwaway containers
+```
+
 D9 (hushwatch-index; the lab checks need Docker and `hushwatch/index:local`):
 
 ```

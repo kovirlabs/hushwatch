@@ -41,6 +41,8 @@ pub struct Inner {
     /// End the program at this step.
     pub kill_at: Option<u32>,
     pub step: u32,
+    /// Is done right after a block was made.
+    pub then: Option<Box<dyn FnOnce() + Send>>,
     /// Let the disk fail from this moment on.
     pub disk_full: bool,
 }
@@ -108,6 +110,9 @@ impl Firewall for World {
             let until = w.clock.wall + b.secs;
             w.held.push((held, until));
             *w.made.entry(b.id.clone()).or_default() += 1;
+            if let Some(f) = w.then.take() {
+                f();
+            }
             if w.mute {
                 return Err("no answer".into());
             }

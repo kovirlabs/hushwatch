@@ -275,6 +275,11 @@ fn a_firewall_that_is_away() {
     }
     assert_eq!(h.world.blocked(), [A]);
     assert!(c.problem().is_none());
+    let until = h.world.get().held[0].1;
+    assert!(
+        until <= START + 3600,
+        "the firewall was told the whole time again"
+    );
     // For the time that was left, not the whole.
     h.pass(3600 - 140);
     c.tick();

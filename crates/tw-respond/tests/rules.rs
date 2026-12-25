@@ -161,31 +161,19 @@ fn the_list_is_looked_at_when_acting() {
     assert!(h.world.get().made.is_empty());
 }
 
-/// Listed while others are being blocked.
+/// Listed, or stopped, while another is being blocked.
 #[test]
 fn the_list_is_looked_at_before_each_block() {
-    let h = Home::new(LIVE);
-    h.ask("1.0.0.1");
-    h.ask(A);
-    let steps = {
-        let c = h.core();
-        // The last moment before the second is made.
-        let w = h.world.clone();
-        let file = path(&h, "never");
-        let t = std::thread::spawn(move || {
-            while w.get().made.is_empty() {
-                std::thread::yield_now();
-            }
-            std::fs::write(file, "8.8.4.4\n").unwrap();
-        });
-        c.tick();
-        t.join().unwrap();
-        c.tick();
-        c.tick();
-        h.world.get().step
-    };
-    assert!(steps > 0);
-    assert_eq!(h.world.blocked(), ["1.0.0.1"]);
+    for (file, text) in [("never", "8.8.4.4\n"), ("never", ""), ("STOPPED", "")] {
+        let h = Home::new(LIVE);
+        h.ask("1.0.0.1");
+        h.ask(A);
+        let p = path(&h, file);
+        h.world.get().then = Some(Box::new(move || std::fs::write(p, text).unwrap()));
+        h.core().tick();
+        assert_eq!(h.world.get().made.len(), 1, "{file} {text:?}");
+        assert!(!h.world.blocked().contains(&A.to_string()));
+    }
 }
 
 #[test]

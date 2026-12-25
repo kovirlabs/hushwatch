@@ -87,7 +87,7 @@ def about(address, what=None):
     return [x for x in log("requests") if x.get("about") == address and what in (None, x["what"])]
 
 
-def settings(mode, names=True, never="203.0.113.1  # nobody\n"):
+def settings(mode, names=True, first=FIRST, never="203.0.113.1  # nobody\n"):
     d = WORK + "/respond"
     os.makedirs(d, exist_ok=True)
     with open(d + "/respond.toml", "w") as f:
@@ -97,7 +97,7 @@ socket = "/respond/socket"
 never_touch = "/etc/hushwatch/never.txt"
 own_public = ["203.0.113.10"]
 {f'planted_names = ["{NAME}"]' if names else ''}
-first_secs = {FIRST}
+first_secs = {first}
 repeat_secs = 600
 [crowdsec]
 url = "http://crowdsec:8080"
@@ -163,7 +163,7 @@ def host_differs(a, b):
 
 def dry_run():
     before, asked = rules(), decisions()
-    check("dry-run: the attacker signs in at the canary with the planted name", person("attacker", "login", NAME))
+    check("dry-run: the attacker signs in at the canary with the planted name", sign_in("{name}"))
     t = wait(lambda: any(a["address"] == ATTACKER for a in record()))
     check("dry-run: it is written down that he would be blocked", t is not None and not record()[0]["live"], f"{t} s")
     time.sleep(5)
@@ -182,6 +182,16 @@ def forged():
     check("forged senders: the bystander gets through", person("bystander", "reach"))
 
 
+def sign_in(form="{name}@{n}.test"):
+    """The attacker uses what he has found. Another domain each time, because the
+    engine does not ask twice in a minute about the same name."""
+    sign_in.n += 1
+    return person("attacker", "login", form.format(name=NAME, NAME=NAME.upper(), n=f"d{sign_in.n}"))
+
+
+sign_in.n = 0
+
+
 def record_of(address):
     return [a for a in record() if a["address"] == address and a["live"]]
 
@@ -192,13 +202,12 @@ def blocked(who, address, secs=60):
 
 def attack():
     check("a login with another name is refused by the canary", person("curious", "login", "admin"))
-    check("a login with odd characters", person("curious", "login", "a\n{\"what\":\"blocked\"}\x1b[2J"))
-    t = wait(lambda: len(about(CURIOUS, "refused")) >= 2)
+    t = wait(lambda: any("not with" in x["why"] for x in about(CURIOUS, "refused")))
     why = about(CURIOUS, "refused")[-1]["why"] if t is not None else ""
     check("whoever only uses the canary is not blocked, and it is written down why",
           "not with a planted account name" in why and not record_of(CURIOUS) and person("curious", "reach"), why)
 
-    check("the attacker signs in with the planted name", person("attacker", "login", NAME))
+    check("the attacker signs in with the planted name", sign_in("D0\\{name}"))
     t = blocked("attacker", ATTACKER)
     began = time.time()
     check("the attacker is blocked", t is not None, f"after {t} s")
@@ -216,13 +225,13 @@ def attack():
 
 
 def never_touch():
-    person("attacker", "login", NAME.upper())
+    sign_in("{NAME}@{n}.test")
     check("again, with the name in capitals: blocked, now for longer", blocked("attacker", ATTACKER) is not None
           and record_of(ATTACKER)[-1]["secs"] == 600)
     never(f"203.0.113.1\n{ATTACKER}  # after all\n")
     t = wait(lambda: enforced() == [] and person("attacker", "reach"))
     check("on the never-touch list: the block is lifted", t is not None, f"after {t} s")
-    person("attacker", "login", "LAB\\" + NAME)
+    sign_in()
     t = wait(lambda: any("never-touch" in x.get("why", "") for x in about(ATTACKER, "refused")))
     check("and he is not blocked any more", t is not None and enforced() == [])
     never("")
@@ -244,7 +253,7 @@ def crowdsec_away():
     t = wait(lambda: respond("health", ok=False).returncode != 0)
     check("CrowdSec is away: it says so", t is not None and "TROUBLE" in respond("list"))
     compose("start", "crowdsec")
-    check("CrowdSec is back: the block is made", wait(lambda: enforced() == [a]) is not None)
+    check("CrowdSec is back: the block is made", wait(lambda: enforced() == [a], 300) is not None)
     return a
 
 
@@ -275,16 +284,30 @@ def hangs():
 def limit():
     many = [f"203.0.113.{n}" for n in range(130, 145)]
     said = [ask([a])[a]["verdict"] for a in many]
-    check("an engine that was taken over gets 10 blocks and no more", said == ["planned"] * 10 + ["refused"] * 5, said)
+    # `known` is `planned` whose answer came too late.
+    check("an engine that was taken over gets 10 blocks and no more",
+          ["planned" if v == "known" else v for v in said] == ["planned"] * 10 + ["refused"] * 5, said)
     check("it says loudly that it has halted", "HALTED itself" in respond("list") and
           "HALTED" in compose("logs", "respond").stdout)
-    compose("kill", "respond")
-    compose("start", "respond")
+    kill_and_start()
     check("a restart does not reset the count", ask(["203.0.113.146"])["203.0.113.146"]["verdict"] == "refused")
     respond("undo-all")
     respond("resume")
     check("it goes on by hand", ask(["203.0.113.147"])["203.0.113.147"]["verdict"] == "planned")
     respond("undo-all")
+
+
+def kill_and_start():
+    """Docker starts nothing that it still believes to be running."""
+    def runs():
+        return compose("ps", "-q", "--status", "running", "respond").stdout.strip() != ""
+
+    compose("kill", "respond")
+    if wait(lambda: not runs(), 60) is None:
+        raise RuntimeError("tw-respond cannot be killed")
+    compose("start", "respond")
+    if wait(runs, 60) is None:
+        raise RuntimeError("tw-respond does not start again")
 
 
 def killed(rounds=30):
@@ -297,28 +320,26 @@ def killed(rounds=30):
         p = subprocess.Popen(["docker", "compose", "-f", HERE + "/compose.yml", "exec", "-T", "taken-over",
                               "python3", "/person.py", "ask", NAME, a], env=ENV, stdout=subprocess.PIPE)
         time.sleep(random.uniform(0.1, 1.0))
-        compose("kill", "respond")
-        compose("start", "respond")
+        kill_and_start()
         said = json.loads(p.communicate(timeout=120)[0])
         if said.get(a, {}).get("verdict") not in ("planned", "known"):
             bad.append(f"{a}: {said}")
-        if wait(lambda: sum(d["value"] == a for d in decisions()) == 1, 60) is None:
+        if wait(lambda: sum(d["value"] == a for d in decisions()) == 1, 180) is None:
             bad.append(f"{a}: blocked {sum(d['value'] == a for d in decisions())} times")
         if n % 2:
             u = subprocess.Popen(["docker", "compose", "-f", HERE + "/compose.yml", "exec", "-T", "respond",
                                   "tw-respond", "undo", a], env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(random.uniform(0.1, 0.8))
-            compose("kill", "respond")
-            compose("start", "respond")
+            kill_and_start()
             u.wait(timeout=60)
             respond("undo", a, ok=False)
-            if wait(lambda: not any(d["value"] == a for d in decisions()), 60) is None:
+            if wait(lambda: not any(d["value"] == a for d in decisions()), 180) is None:
                 bad.append(f"{a}: undone, but still there")
     check(f"kill -9 in {rounds} rounds: no block is lost, doubled or left after an undo", not bad, "; ".join(bad))
     left = {d["value"] for d in decisions()}
     ids = [a["request"] for a in record()]
     check("one action for each request", len(ids) == len(set(ids)))
-    t = wait(lambda: decisions() == [] and enforced() == [] and all(a["phase"] == "ended" for a in record()), 180)
+    t = wait(lambda: decisions() == [] and enforced() == [] and all(a["phase"] == "ended" for a in record()), 600)
     check("all of them end by themselves", t is not None, f"{len(left)} were left, gone after {t} s")
 
 
@@ -387,7 +408,7 @@ prometheus: {{ enabled: false }}
 
     dry_run()
     restart("live", names=False)
-    person("attacker", "login", NAME + "@none")
+    sign_in()
     t = wait(lambda: any("no planted account names" in x.get("why", "") for x in about(ATTACKER, "refused")))
     check("live without planted names: nothing is proven, and it says so",
           t is not None and "NO PLANTED" in compose("logs", "respond").stdout and person("attacker", "reach"))
@@ -395,9 +416,12 @@ prometheus: {{ enabled: false }}
     forged()
     attack()
     never_touch()
+    # From here on the time is not what is tested, and starting CrowdSec takes long.
+    restart("live", first=900)
     undo(crowdsec_away())
     hangs()
     limit()
+    restart("live", first=300)
     killed()
     told()
     return before

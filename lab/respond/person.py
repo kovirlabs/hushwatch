@@ -72,7 +72,7 @@ def ask(name, addresses):
         now = datetime.datetime.now(datetime.timezone.utc)
         micros = int(now.timestamp()) * 1_000_000 + now.microsecond
         r = {"v": 1, "tier": 1, "id": hashlib.sha1(f"{a}{micros}".encode()).hexdigest(), "rule": "canary",
-             "about": a, "summary": "made up", "seen_micros": micros,
+             "about": a, "summary": "a\n{\"what\": \"blocked\"}\x1b[2J" + name, "seen_micros": micros,
              "evidence": [{"source": "opencanary", "event": {
                  "logtype": 4002, "src_host": a, "src_port": 50000, "dst_host": FIREWALL, "dst_port": 22,
                  "node_id": "lab", "utc_time": now.strftime("%Y-%m-%d %H:%M:%S.%f"),
