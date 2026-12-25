@@ -15,7 +15,8 @@ use tw_rules::Detection;
 use tw_signal::{Baseline, Counts, Feature, Habits, moving};
 
 const THREADS: usize = 6;
-/// The homes on which the settings were chosen begin at 0, these at another number.
+/// The homes on which the settings were chosen begin at 0, these at another number, or
+/// at the one in the third argument.
 const OTHERS: u64 = 70_000;
 
 /// Works on `n` things with a few threads, and gives the results in order.
@@ -53,6 +54,15 @@ fn quiet(what: &str, first: u64, homes: usize, ways: Ways, set: &Habits) -> Valu
         told(&mut home(first + i as u64, 90, ways), set, 90)
     });
     let with = all.iter().filter(|v| !v.is_empty()).count();
+    // Another feature of the same device, a few days later: most likely the same cause.
+    let again = |v: &Vec<(usize, Detection)>| {
+        let is = |i: usize| {
+            let same = |x: &(usize, Detection)| x.1.entity == v[i].1.entity && x.0 + 14 > v[i].0;
+            v[..i].iter().any(same)
+        };
+        (0..v.len()).filter(|i| is(*i)).count()
+    };
+    let again: usize = all.iter().map(again).sum();
     let all: Vec<Detection> = all.into_iter().flatten().map(|x| x.1).collect();
     let proved = all.iter().filter(|r| r.rule == PROVED).count();
     let months = homes as f64 * f64::from(90 - 14) / 30.0;
@@ -72,6 +82,8 @@ fn quiet(what: &str, first: u64, homes: usize, ways: Ways, set: &Habits) -> Valu
         "home_months_judged": months.round(),
         "reports": all.len(),
         "of_them_proved": proved,
+        "proved_in_40_homes_a_month": (proved as f64 * 4000.0 / months).round() / 100.0,
+        "within_14_days_of_another_of_the_same_device": again,
         "homes_with_any": with,
         "reports_in_40_homes_a_month": (all.len() as f64 * 4000.0 / months).round() / 100.0,
         "by_device": by,
@@ -309,7 +321,7 @@ fn main() {
             less: true,
             ..set.clone()
         };
-        let q = |what, homes, w, s| quiet(what, OTHERS, homes, w, s);
+        let q = |what, homes, w, s| quiet(what, first(), homes, w, s);
         let quiet = [
             q("ordinary life", n, ORDINARY, &set),
             q(
@@ -359,7 +371,7 @@ fn main() {
         "machine": machine,
         "os": says("uname", "-srm"),
         "rust": says("rustc", "--version"),
-        "command": format!("cargo run --release -p tw-signal --example habits -- {machine} {}", arg(2).unwrap_or_default()),
+        "command": format!("cargo run --release -p tw-signal --example habits -- {}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")),
         "load_average_at_start": load.trim(),
         "settings": format!("{set:?}"),
         "results": results,
@@ -372,6 +384,7 @@ fn first() -> u64 {
     if std::env::args().nth(2).as_deref() == Some("tune") {
         0
     } else {
-        OTHERS
+        let n = std::env::args().nth(3);
+        n.map_or(OTHERS, |n| n.parse().expect("the number of the first home"))
     }
 }
