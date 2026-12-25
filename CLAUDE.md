@@ -72,6 +72,7 @@ crates/
   tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1)
+  tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    fast score per host, in memory; takes no action, not wired in
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
@@ -255,6 +256,16 @@ Reflex (fast score per host; nothing calls it yet):
 
 ```
 cargo test -p tw-reflex                               # forged evidence, wrong clocks, behaviour
+```
+
+D6 (contacts at regular times):
+
+```
+cargo test -p tw-rhythm                               # both kinds of rhythm; chance and people are none
+cargo test -p hushwatch-engine --test rhythms --test rhythms_run   # gate, a generated home, forged packets, kill -9
+cargo run --release -p tw-rhythm --example power -- MACHINE        # beats needed by period, jitter and company
+cargo run --release -p hushwatch-engine --example rhythms -- MACHINE   # the same through the detector; cost when full
+hushwatch-engine rhythms CONFIG [TEXT]                # what is regular, usual or new
 ```
 
 R4 (reports about devices):
