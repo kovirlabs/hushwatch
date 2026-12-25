@@ -460,6 +460,67 @@ fn a_log_that_stops_while_the_others_go_on_is_told() {
     assert_eq!(r.told.len(), 1, "{:?}", r.rules());
 }
 
+/// Then nobody knows whether the backup ran.
+#[test]
+fn a_log_of_connections_that_stops_is_no_missed_backup() {
+    let all = life(6, 19);
+    let cut = START + 17 * DAY + 11 * HOUR;
+    let r = play(&all, 15, |x| {
+        let conn = matches!(x.what, What::Conn | What::Job);
+        (x.t < cut || !conn).then(|| x.clone())
+    });
+    assert_eq!(r.rules(), [("events_missing", "source:zeek")]);
+    let d = &r.told[0].1;
+    assert!(d.summary.contains("kind conn"), "{}", d.summary);
+}
+
+/// Nor does anybody if it stops shortly before the backup, or during it.
+#[test]
+fn a_log_that_stops_around_the_backup_is_no_missed_backup() {
+    let all = life(6, 19);
+    let day = START + 16 * DAY;
+    let job = all.iter().find(|x| x.what == What::Job && x.t > day);
+    let job = job.unwrap().t;
+    for minutes in [-20, -5, 20, 40] {
+        let cut = job + minutes * MINUTE;
+        let r = play(&all, 15, |x| {
+            let conn = matches!(x.what, What::Conn | What::Job);
+            let gone = conn && x.t >= cut || x.what == What::Job && x.t > day;
+            (!gone).then(|| x.clone())
+        });
+        assert_eq!(r.rules(), [("events_missing", "source:zeek")], "{minutes}");
+        // It is back soon, and what it missed is not known.
+        let back = job + 65 * MINUTE;
+        let r = play(&all, 15, |x| {
+            let gone = matches!(x.what, What::Conn) && (cut..back).contains(&x.t);
+            (!gone && (x.what != What::Job || x.t != job)).then(|| x.clone())
+        });
+        let mut rules = r.rules();
+        rules.retain(|x| *x != ("events_missing", "source:zeek"));
+        // Less than half an hour is as in a quiet night.
+        assert_eq!(rules.is_empty(), minutes < 40, "{minutes}: {rules:?}");
+    }
+}
+
+/// A mirror port that passes on only a little: some connections, but the lookups
+/// of one device only.
+#[test]
+fn an_overloaded_mirror_port_is_no_silence_of_devices() {
+    let all = life(4, 19);
+    let cut = START + 17 * DAY + 11 * HOUR;
+    let r = play(&all, 15, |x| {
+        let mut x = x.clone();
+        if x.t >= cut {
+            if x.what == What::Dns && x.host != SERVER {
+                return None;
+            }
+            x.packets /= 50;
+        }
+        Some(x)
+    });
+    assert_eq!(r.rules(), [("sensor_deaf", "source:zeek")]);
+}
+
 #[test]
 fn a_source_that_stops_is_no_silence_of_those_behind_it() {
     let all = life(7, 21);
@@ -832,6 +893,19 @@ fn a_machine_that_was_replaced_is_not_missed() {
             x.e = Some(new.clone());
         }
         Some(x)
+    });
+    assert_eq!(r.rules(), vec![]);
+}
+
+/// The address of a laptop that has left goes to a machine without an agent.
+#[test]
+fn an_agent_is_not_missed_at_an_address_that_another_machine_has_now() {
+    let all = life(37, 24);
+    let cut = START + 16 * DAY;
+    let r = play(&all, 15, |x| {
+        let gone =
+            x.host == LAPTOP && x.t >= cut && (x.what == What::Agent || x.t < cut + 40 * HOUR);
+        (!gone).then(|| x.clone())
     });
     assert_eq!(r.rules(), vec![]);
 }

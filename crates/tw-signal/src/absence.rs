@@ -34,6 +34,8 @@ const LOOK_BACK: i64 = 14;
 /// If a machine was gone for longer, its address may be that of another one.
 const GONE: i64 = DAY_SLOTS;
 const HOUR_SLOTS: i64 = HOUR / SLOT;
+/// A log of connections without any for this long may have stopped.
+const SHORTLY: i64 = 3;
 
 /// The settings, `[absence]` in the engine's configuration. It works with the
 /// series, and only if these are switched on.
@@ -491,6 +493,8 @@ impl View<'_> {
     }
 
     /// Whether everything a pair did in a stretch of slots would have been seen.
+    /// The log of connections has to be alive: no half hour without one of anybody,
+    /// and some shortly before the end.
     fn sure(&self, k: &Key, nets: &BTreeMap<i64, Net>, a: Slot, b: Slot) -> bool {
         let net = k.kind() == Kind::Pair;
         let c = if net { &self.net } else { &self.logs };
@@ -498,6 +502,19 @@ impl View<'_> {
         if b >= self.end || !c.known(a * m, (b + 1) * m - 1) {
             return false;
         }
+        let alive = || {
+            let mut none = 0;
+            for s in a..=b {
+                let d = day_of_slot(s);
+                let n = nets.get(&d).map(|n| &n.connections);
+                let any = n.is_some_and(|n| n[(s - first_of(d)) as usize]);
+                none = if any { 0 } else { none + 1 };
+                if none >= 2 * SHORTLY {
+                    return false;
+                }
+            }
+            none < SHORTLY
+        };
         (day_of_slot(a)..=day_of_slot(b)).all(|d| {
             let Some(s) = self.s.days.get(&d).filter(|s| s.day.has_slots()) else {
                 return false;
@@ -508,11 +525,10 @@ impl View<'_> {
             };
             let blind = |n: &Net| {
                 let i = |s: Slot| (s - first_of(d)).clamp(0, DAY_SLOTS) as usize;
-                let part = i(a)..i(b + 1);
-                n.blind[part.clone()].contains(&true) || !n.connections[part].contains(&true)
+                n.blind[i(a)..i(b + 1)].contains(&true)
             };
             there && !(net && nets.get(&d).is_none_or(blind))
-        })
+        }) && (!net || alive())
     }
 }
 
