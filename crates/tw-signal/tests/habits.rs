@@ -564,12 +564,17 @@ fn whoever_was_gone_is_still_who_it_was() {
     }
     let dir = tempfile::tempdir().unwrap();
     let m = memory(dir.path(), &Habits::default(), "UTC");
-    assert_eq!(play(&m, &mut build(150), 1..175), vec![]);
+    // Of a home with no other device it could not be said that the sensor was there.
+    let mut h = build(150);
+    h.hosts
+        .insert(host(11), device("plug", 16, 200, ORDINARY, &[]));
+    assert_eq!(play(&m, &mut h, 1..175), vec![]);
     assert_eq!(
         (&m.status()["gone"], &m.status()["locked"]),
-        (&json!(1), &json!(0))
+        (&json!(1), &json!(1))
     );
-    assert_eq!(file(dir.path())["habits"], json!([]));
+    let left = file(dir.path())["habits"][0]["key"].clone();
+    assert_eq!(left, json!({"host": "10.0.0.11"}));
 }
 
 /// Something to be told about several devices, on different days.
@@ -1202,7 +1207,7 @@ fn accepting_what_may_be_forged_changes_nothing_that_is_proved() {
 /// A failed sign-in at nine on each of these days.
 fn tried(days: impl Fn(usize) -> bool) -> Vec<Option<u64>> {
     let is = |i: usize| i % 24 == 9 && days(i / 24);
-    (0..260 * 24).map(|i| Some(u64::from(is(i)))).collect()
+    (0..480 * 24).map(|i| Some(u64::from(is(i)))).collect()
 }
 
 fn account(name: &str) -> Key {
@@ -1297,7 +1302,13 @@ fn nobody_loses_a_place_through_missing_days() {
         ("a few days after a sign", 70..73, 0, 155, 165),
         ("before the first sign that is left", 20..23, 0, 105, 118),
         ("one day", 70..71, 0, 155, 165),
-        ("the sensor was away for long", 62..160, 0, 245, 255),
+        (
+            "unknown for long, but others were seen",
+            62..160,
+            0,
+            240,
+            241,
+        ),
         ("the series were lost", 0..0, 80, 165, 175),
     ] {
         let mut h = Home::default();
@@ -1723,6 +1734,104 @@ fn an_alert_that_is_no_listed_failure_is_no_sign_in() {
     let who: Vec<&str> = all.filter_map(|h| h["key"]["account"].as_str()).collect();
     assert_eq!(who, ["bob"], "only whoever was there on three days");
     assert_eq!(m.status()["last_day"]["too_seldom"], 3);
+}
+
+/// Whether there is something locked for `who` when day `d` is judged.
+fn learned(m: &Memory, dir: &Path, who: &str) -> bool {
+    assert!(m.save());
+    file(dir)["habits"].to_string().contains(who)
+}
+
+/// A burst of names that find no room in the series makes a day unknown for others.
+#[test]
+fn bursts_of_names_keep_no_place_for_ever() {
+    let mut h = Home::default();
+    let mut eve = tried(|d| d < 5);
+    for d in (70..480).step_by(80) {
+        eve[d * 24..(d + 1) * 24].fill(None);
+    }
+    h.accounts.insert(account("eve"), eve);
+    h.accounts.insert(account("zoe"), tried(|_| true));
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    // The last sign is on day 4. After it there are 180 whole days up to day 184.
+    play(&m, &mut h, 1..185);
+    assert!(learned(&m, dir.path(), "eve"));
+    play(&m, &mut h, 185..186);
+    assert!(!learned(&m, dir.path(), "eve"));
+}
+
+#[test]
+fn an_outage_of_200_days_takes_nobody_away() {
+    let mut h = Home::default();
+    let there = |d: usize| d < 40;
+    // One of ours comes back 80 days after the sensor, one never.
+    h.accounts
+        .insert(account("bob"), tried(|d| there(d) || d >= 320));
+    h.accounts.insert(account("eve"), tried(there));
+    h.accounts
+        .insert(account("zoe"), tried(|d| there(d) || d >= 240));
+    let hour = |on: bool| {
+        Some(if on {
+            [100, 1 << 20, 100, 100, 100]
+        } else {
+            [0; 5]
+        })
+    };
+    for (i, back) in [(10, 320), (11, 480), (12, 240)] {
+        let all = (0..480 * 24).map(|x| hour(there(x / 24) || x / 24 >= back));
+        h.hosts.insert(host(i), all.collect());
+    }
+    unknown(&mut h, 40..240);
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    let is = |who: &str| learned(&m, dir.path(), who);
+    play(&m, &mut h, 1..40);
+    let before = file(dir.path())["habits"].clone();
+    play(&m, &mut h, 40..320);
+    for who in ["bob", "eve", "zoe", "10.0.0.10", "10.0.0.11", "10.0.0.12"] {
+        assert!(is(who), "{who}");
+    }
+    play(&m, &mut h, 320..345);
+    for who in ["bob", "zoe", "10.0.0.10", "10.0.0.12"] {
+        assert!(is(who), "{who}");
+    }
+    assert!(
+        !is("eve") && !is("10.0.0.11"),
+        "they had 90 days to come back"
+    );
+    let after = file(dir.path())["habits"].clone();
+    let first = |v: &Value, who: &str| {
+        let all = v.as_array().unwrap().iter();
+        let mine = all.filter(|h| h["key"].to_string().contains(who));
+        let mine: Vec<Value> = mine.map(|h| h["locked"][0]["first"].clone()).collect();
+        mine[0].clone()
+    };
+    for who in ["bob", "10.0.0.10"] {
+        assert_eq!(first(&before, who), first(&after, who), "{who}");
+    }
+}
+
+/// Quiet for a while, there once more, and then the sensor is away: the first quiet time
+/// is over and does not count any more.
+#[test]
+fn a_new_sign_ends_the_silence() {
+    let mut h = Home::default();
+    let hour = |on: bool| {
+        Some(if on {
+            [100, 1 << 20, 100, 100, 100]
+        } else {
+            [0; 5]
+        })
+    };
+    let days = |on: &dyn Fn(usize) -> bool| (0..260 * 24).map(|x| hour(on(x / 24))).collect();
+    h.hosts.insert(host(10), days(&|d| d < 40 || d == 100));
+    h.hosts.insert(host(11), days(&|_| true));
+    unknown(&mut h, 101..201);
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    play(&m, &mut h, 1..240);
+    assert!(learned(&m, dir.path(), "10.0.0.10"));
 }
 
 /// A day on the wall is not one of the days by which series are kept.

@@ -305,6 +305,9 @@ struct Habit {
     zone: String,
     /// The latest day with a sign of it.
     seen: i64,
+    /// Days since then on which there was a sign of another device, or another account.
+    /// On the others the sensor or the store may have been away.
+    silent: u32,
     locked: Vec<Locked>,
     /// How far off it was on the last day that was judged.
     now: Vec<Hours>,
@@ -536,6 +539,7 @@ impl Habit {
             key: key.clone(),
             zone,
             seen: life.seen,
+            silent: 0,
             locked: locked?,
             now: vec![],
         })
@@ -1044,6 +1048,8 @@ impl Memory {
         let mut clocks: BTreeMap<String, Clock> = BTreeMap::new();
         let mut n = Numbers::default();
         let mut found = vec![];
+        // Whether there was any device, and any account, on the day that is judged.
+        let mut heard = [false; 2];
         for k in src.keys() {
             if features(k.kind()).is_empty() {
                 continue;
@@ -1057,6 +1063,7 @@ impl Memory {
             let Some(life) = Life::of(src, &k, clock, day) else {
                 continue;
             };
+            heard[usize::from(k.kind() != Kind::Host)] |= life.seen == day - 1;
             let at = match at {
                 Ok(i) => i,
                 Err(i) => {
@@ -1082,7 +1089,9 @@ impl Memory {
                 }
             };
             let h = &mut s.habits[at];
-            h.seen = h.seen.max(life.seen);
+            if life.seen > h.seen {
+                (h.seen, h.silent) = (life.seen, 0);
+            }
             // What was told of these is part of them now, and of nothing else.
             let new = h.relearn(&life, &self.set);
             s.notes.retain(|x| x.key != k || !new.contains(&x.feature));
@@ -1113,18 +1122,25 @@ impl Memory {
                 }
             }
         }
+        for h in &mut s.habits {
+            let heard = heard[usize::from(h.key.kind() != Kind::Host)];
+            h.silent += u32::from(heard && h.seen < day - 1);
+        }
         // A device without a sign for as long as series are kept: nothing is left to
         // compare. An account that is seen too seldom, or a name that is tried now and then
-        // would keep its place for ever.
-        let mut gone = |h: &Habit| match h.key.kind() {
-            Kind::Account => {
-                let zone = TimeZone::get(&h.zone).unwrap_or(TimeZone::UTC);
-                let clock = clocks
-                    .entry(h.zone.clone())
-                    .or_insert_with(|| Clock::new(from, to, &zone));
-                self.too_seldom(src, &h.key, clock, day)
+        // would keep its place for ever; and one that was not seen for twice as long, or
+        // whoever makes days unknown would keep it. Nobody goes for days on which the
+        // sensor or the store was away.
+        let mut gone = |h: &Habit| {
+            let had_time = i64::from(h.silent) >= self.kept;
+            if h.key.kind() != Kind::Account {
+                return had_time && h.seen < day - self.kept;
             }
-            _ => h.seen < day - self.kept,
+            let zone = TimeZone::get(&h.zone).unwrap_or(TimeZone::UTC);
+            let clock = clocks
+                .entry(h.zone.clone())
+                .or_insert_with(|| Clock::new(from, to, &zone));
+            had_time && h.seen < day - 2 * self.kept || self.too_seldom(src, &h.key, clock, day)
         };
         let gone: Vec<Key> = s
             .habits
