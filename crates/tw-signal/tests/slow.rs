@@ -157,6 +157,27 @@ fn one_upload_is_one_report() {
     assert!(told[0].1.summary.contains(&address(999)));
 }
 
+/// It grows for ten weeks. As long as it goes on it is one story; when it comes back
+/// after more than a month it is another.
+#[test]
+fn what_goes_on_is_told_once_and_again_after_a_long_break() {
+    let base = device("plug", 10, 26, 150);
+    let mut all = base.clone();
+    let mut r = Dice::new(9);
+    for d in 40..110 {
+        let bytes = 2e6 * (d - 39) as f64;
+        all.extend(theft(&base, 10, (d, 1), bytes, How::Once, false, &mut r));
+    }
+    let told = play(&all, 110);
+    assert_eq!(told.len(), 1, "{told:#?}");
+    let mut all = base.clone();
+    for from in [40, 100] {
+        all.extend(theft(&base, 10, (from, 10), 9e6, How::Once, true, &mut r));
+    }
+    let told = play(&all, 115);
+    assert_eq!(told.len(), 2, "{told:#?}");
+}
+
 /// More pairs than there is room for, all of them made up.
 #[test]
 fn a_flood_of_made_up_pairs_hides_no_upload() {
@@ -310,6 +331,54 @@ fn a_forger_can_add_reports_and_take_none_away() {
     }
     println!("{added} reports over UDP were added by the forger");
     assert!(added > 0, "the forger did something");
+}
+
+/// The sensor only listens. Whoever sends both sides of a connection past it is
+/// believed, and can hide an upload before it begins or as it begins. This shows how
+/// little that takes.
+#[test]
+fn limit_both_sides_forged_hide_an_upload() {
+    let base = device("server", 10, 41, 55);
+    let bytes = 60e6;
+    let mut all = base.clone();
+    all.extend(theft(
+        &base,
+        10,
+        (40, 10),
+        bytes,
+        How::Once,
+        true,
+        &mut Dice::new(1),
+    ));
+    let to = address(999);
+    let told = |more: &[Conn]| {
+        let all = [&all[..], more].concat();
+        play(&all, 55).iter().any(|(_, r)| r.summary.contains(&to))
+    };
+    let fake = |d: i64, dst: u32| Conn {
+        t: START + d * DAY + 5 * HOUR,
+        src: 10,
+        dst,
+        out: bytes as u64,
+        back: 500,
+        tcp: true,
+        whole: true,
+    };
+    assert!(told(&[]));
+    // To the same address, before. One a day is an upload itself, and told.
+    let every =
+        |step: i64, n: i64| -> Vec<Conn> { (1..=n).map(|i| fake(40 - i * step, 999)).collect() };
+    assert!(told(&every(1, 20)));
+    // On each third day it is not, and makes it look usual.
+    let least = (1..=12).find(|n| !told(&every(3, *n)));
+    // One a day to another address that stops when it begins: a service that moved.
+    let moved = |n: i64| (40 - n..40).map(|d| fake(d, 998)).collect::<Vec<_>>();
+    let instead = (1..=20).find(|n| !told(&moved(*n)));
+    println!("hidden by {least:?} forged connections to the address, or {instead:?} to another");
+    assert!(least.is_some() && instead.is_some());
+    // Begun at the same time or later they hide nothing.
+    let after: Vec<Conn> = (40..55).map(|d| fake(d, 998)).collect();
+    assert!(told(&after));
 }
 
 /// A sensor that is off for days is no quiet time, and coming back is no growth.

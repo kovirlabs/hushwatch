@@ -459,6 +459,12 @@ mod tests {
         assert!(
             c("10.0.0.1", "192.0.2.1", "udp", "Dd")[0].contains("weak: Connections=1 Failed=0")
         );
+        // What is uploaded over UDP is kept apart, and only counts if it was answered.
+        let udp = |h| c("10.0.0.1", "192.0.2.1", "udp", h)[0].clone();
+        assert!(udp("Dd").ends_with("Uploaded=0 UploadedLoosely=80"));
+        assert!(udp("D").ends_with("Uploaded=0 UploadedLoosely=0"));
+        let syn = c("10.0.0.1", "192.0.2.1", "tcp", "S");
+        assert!(syn[0].ends_with("Uploaded=0 UploadedLoosely=0"), "{syn:?}");
         let group = c("10.0.0.1", "224.0.0.251", "udp", "D");
         assert_eq!(group.len(), 1);
         assert!(group[0].contains("Failed=0"), "{group:?}");
