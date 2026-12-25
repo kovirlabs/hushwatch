@@ -4,7 +4,8 @@ use crate::Now;
 use crate::config::Config;
 use crate::evidence::Evidence;
 use crate::samples::Samples;
-use crate::track::{Heat, Level, Proven};
+use crate::track::{Heat, Level};
+use crate::votes::{Ballot, Votes};
 use std::sync::Arc;
 
 /// A change of level.
@@ -13,10 +14,10 @@ pub struct Transition {
     pub at: Now,
     pub from: Level,
     pub to: Level,
-    /// All charge at that time,
+    /// The charge at that time, which leads to Watch,
     pub charge: f64,
-    /// and that from completed exchanges, which alone decides about Act.
-    pub proven: f64,
+    /// and the votes that stand, which lead to Act.
+    pub votes: Votes,
 }
 
 /// Events whose time was further than `max_age` from the clock. They counted all
@@ -27,15 +28,16 @@ pub struct OddTimes {
     pub old: u64,
 }
 
-/// `proven` knows only completed exchanges and goes up to Act; `any` knows all there
-/// is and cannot go beyond Watch. The level is the higher of the two. `proven` takes
-/// nothing but [`Proof`](crate::evidence::Proof), and `tick` tells it the time only,
-/// so it does exactly what it would without samples and without forged evidence.
+/// Two things that know nothing of each other: `any` adds up all there is and ends at
+/// Watch, and `ballot` has the votes that lead to Act (see [`Votes`]). The level is
+/// the higher of the two. The ballot takes nothing but proof, and `tick` tells it the
+/// time only, so it does exactly what it would without samples and without evidence
+/// that has no vote.
 #[derive(Debug, Clone)]
 pub struct HostReflex<const N: usize> {
     cfg: Arc<Config<N>>,
     samples: Samples<N>,
-    proven: Proven,
+    ballot: Ballot,
     any: Heat,
     told: Level,
     odd_times: OddTimes,
@@ -46,7 +48,7 @@ impl<const N: usize> HostReflex<N> {
         HostReflex {
             cfg,
             samples: Samples::new(now),
-            proven: Proven::new(now),
+            ballot: Ballot::new(now),
             any: Heat::new(now),
             told: Level::Quiet,
             odd_times: OddTimes::default(),
@@ -55,12 +57,18 @@ impl<const N: usize> HostReflex<N> {
 
     /// The level now. It changes without any event, so it depends on the time.
     pub fn level(&self, now: Now) -> Level {
-        let any = if self.any.watched(&self.cfg, now) {
+        if self.votes(now).act() {
+            Level::Act
+        } else if self.any.watched(&self.cfg, now) {
             Level::Watch
         } else {
             Level::Quiet
-        };
-        any.max(self.proven.level(&self.cfg, now))
+        }
+    }
+
+    /// The votes that stand now.
+    pub fn votes(&self, now: Now) -> Votes {
+        self.ballot.standing(&self.cfg, now)
     }
 
     pub fn odd_times(&self) -> OddTimes {
@@ -77,12 +85,12 @@ impl<const N: usize> HostReflex<N> {
             self.odd_times.ahead += 1;
         }
         let age = age.clamp(0, self.cfg.max_age);
-        // Without proof not even its clock moves.
+        // Without a vote not even its clock moves.
         if let Some(proof) = e.proof() {
-            self.proven.add(&self.cfg, now, age, proof);
+            self.ballot.cast(&self.cfg, now, age, proof);
         }
-        if e.any > 0.0 {
-            self.any.add(&self.cfg, now, age, e.any);
+        if e.charge > 0.0 {
+            self.any.add(&self.cfg, now, age, e.charge);
         }
         self.tell(now)
     }
@@ -90,8 +98,8 @@ impl<const N: usize> HostReflex<N> {
     /// The samples of one interval, which lead to Watch at most. To be called for
     /// quiet ones too, or silence is not seen.
     pub fn tick(&mut self, now: Now, x: [f64; N]) -> Option<Transition> {
-        self.proven.pass(now);
-        let hold = self.proven.level(&self.cfg, now) > Level::Quiet;
+        self.ballot.pass(now);
+        let hold = self.votes(now).act();
         self.samples.tick(&self.cfg, now, x, hold, &mut self.any);
         self.tell(now)
     }
@@ -104,7 +112,7 @@ impl<const N: usize> HostReflex<N> {
             from,
             to,
             charge: self.any.value(&self.cfg, now),
-            proven: self.proven.value(&self.cfg, now),
+            votes: self.votes(now),
         })
     }
 }

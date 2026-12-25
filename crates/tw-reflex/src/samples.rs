@@ -10,7 +10,7 @@ struct Channel {
     fast: Baseline,
     slow: Baseline,
     cusum: Cusum,
-    /// What this number itself has contributed. Only this, and proof, stops it from
+    /// What this number itself has contributed. Only this, and Act, stops it from
     /// learning.
     odd: Heat,
     frozen: u32,
@@ -30,7 +30,7 @@ impl<const N: usize> Samples<N> {
         }))
     }
 
-    /// Scores, then learns. `hold`: something was proven, so nothing is to be
+    /// Scores, then learns. `hold`: the host is at Act, so nothing is to be
     /// learned as usual. All that comes out goes into `any`.
     pub(crate) fn tick(
         &mut self,

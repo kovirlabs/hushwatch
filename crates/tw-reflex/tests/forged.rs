@@ -1,5 +1,5 @@
-//! What can be forged, and what is only unusual, never leads to Act, and never helps
-//! an attacker to stay low.
+//! What can be forged, and what is only unusual, never leads to Act, and never helps an
+//! attacker to stay low.
 
 mod common;
 use common::*;
@@ -11,11 +11,11 @@ const ACT: Level = Level::Act;
 fn touches_of_three_decoys_and_a_sweep_stay_at_watch() {
     let mut h = host::<1>();
     for t in [0.0, 1.0, 2.0, 35.0, 36.0, 37.0] {
-        assert_eq!(hit(&mut h, t, Evidence::one_way(4.0)), Level::Watch);
+        assert_eq!(hit(&mut h, t, Evidence::watch(4.0)), Level::Watch);
     }
     h.tick(Now(at(40.0)), [0.0]);
     for i in 0..1000 {
-        hit(&mut h, 41.0 + f64::from(i), Evidence::one_way(4.0));
+        hit(&mut h, 41.0 + f64::from(i), Evidence::watch(4.0));
         assert_eq!(h.level(Now(at(41.0 + f64::from(i)))), Level::Watch);
     }
 }
@@ -26,10 +26,22 @@ enum Step {
     Event(i64, Evidence),
     Tick([f64; 2]),
     Open(u64, i64, f64),
-    Close(u64, i64, f64, Basis),
+    Close(u64, i64, f64),
 }
 
-const BASES: [Basis; 2] = [Basis::Exchange, Basis::OneWay];
+/// Votes that lapse soon, so that Act comes and goes many times.
+fn short() -> HostReflex<2> {
+    let mut set = Settings::new([0.1; 2]);
+    set.vote_holds = 1200.0;
+    HostReflex::new(std::sync::Arc::new(Config::new(set).unwrap()), Now(T0))
+}
+
+fn proof(r: &mut Rng) -> Evidence {
+    match r.below(12) {
+        0 => Evidence::planted_login(16.0),
+        k => Evidence::vote(CHANNELS[k as usize % 3], r.unit() * 7.0),
+    }
+}
 
 struct World {
     host: HostReflex<2>,
@@ -39,7 +51,7 @@ struct World {
 impl World {
     fn new(cap: usize) -> World {
         World {
-            host: host(),
+            host: short(),
             pending: Pending::new(Now(T0), cap, 300.0, 600 * SECOND, 1000, 4.0).unwrap(),
         }
     }
@@ -52,8 +64,8 @@ impl World {
                 let o = self.pending.open(n, key, start, score);
                 self.host.event(n, now, o.evidence)
             }
-            Step::Close(key, start, score, basis) => {
-                let s = self.pending.close(n, &key, start, score, basis);
+            Step::Close(key, start, score) => {
+                let s = self.pending.close(n, &key, start, score);
                 self.host.event(n, now, s.evidence)
             }
         };
@@ -81,8 +93,8 @@ fn forged(r: &mut Rng, now: i64) -> Step {
     let start = now / (300 * SECOND) * (300 * SECOND) + r.below(3) as i64 * 900;
     match r.below(4) {
         0 => Step::Open(key, start, charge(r)),
-        1 => Step::Close(key, start, charge(r), Basis::OneWay),
-        _ => Step::Event(r.stamp(now), Evidence::one_way(charge(r))),
+        1 => Step::Close(key, start, charge(r)),
+        _ => Step::Event(r.stamp(now), Evidence::watch(charge(r))),
     }
 }
 
@@ -143,7 +155,7 @@ fn proof_leads_to_act_exactly_as_without_samples() {
     for seed in 0..600 {
         let mut r = Rng(seed);
         let jumps = seed % 2 == 0;
-        let (mut bare, mut quiet, mut noisy) = (host::<2>(), host::<2>(), World::new(4));
+        let (mut bare, mut quiet, mut noisy) = (short(), short(), World::new(4));
         let (mut now, mut mood) = (T0, 0);
         for _ in 0..1500 {
             now += if jumps {
@@ -152,14 +164,14 @@ fn proof_leads_to_act_exactly_as_without_samples() {
                 r.below(25 * SECOND as u64) as i64
             };
             let n = Now(now);
-            match r.below(8) {
+            match r.below(240) {
                 0 => {
-                    let (at, e) = (r.stamp(now), Evidence::exchange(r.unit() * 7.0));
+                    let (at, e) = (r.stamp(now), proof(&mut r));
                     bare.event(n, at, e);
                     quiet.event(n, at, e);
                     noisy.go(now, Step::Event(at, e));
                 }
-                1..5 => {
+                1..120 => {
                     quiet.tick(n, [0.0; 2]);
                     noisy.go(now, Step::Tick(samples(&mut r, &mut mood)));
                 }
@@ -185,12 +197,12 @@ fn proof_leads_to_act_exactly_as_without_samples() {
 fn real(r: &mut Rng, now: i64) -> Step {
     let key = r.below(6);
     let start = now / (300 * SECOND) * (300 * SECOND) + r.below(3) as i64 * 900;
-    let basis = BASES[r.below(2) as usize];
-    match r.below(6) {
-        0 => Step::Open(key, start, r.unit() * 2.0),
-        1 => Step::Close(key, start, r.unit() * 4.0, basis),
-        2 => Step::Tick([20.0 + r.gauss() + r.below(20) as f64, 5.0 + r.gauss()]),
-        _ => Step::Event(r.stamp(now), Evidence::new(charge(r).min(7.0), basis)),
+    match r.below(60) {
+        0 => Step::Event(r.stamp(now), proof(r)),
+        1..10 => Step::Open(key, start, r.unit() * 2.0),
+        10..20 => Step::Close(key, start, r.unit() * 4.0),
+        20..30 => Step::Tick([20.0 + r.gauss() + r.below(20) as f64, 5.0 + r.gauss()]),
+        _ => Step::Event(r.stamp(now), Evidence::watch(charge(r).min(7.0))),
     }
 }
 
@@ -208,7 +220,7 @@ fn forged_events_never_hold_an_attack_down() {
             for _ in 0..r.below(4) {
                 now += r.below(gap * SECOND as u64 / 4 + 1) as i64;
                 // Not through the table of guesses: that has a test of its own.
-                let e = Evidence::one_way(charge(&mut r));
+                let e = Evidence::watch(charge(&mut r));
                 with.go(now, Step::Event(r.stamp(now), e));
             }
             now += r.below(gap * SECOND as u64) as i64;
@@ -277,8 +289,7 @@ fn forged_guesses_do_not_make_a_connection_count_less() {
             for k in 0..flood {
                 let _ = p.open(Now(T0), 100 + k, T0, 2.0);
             }
-            let s = p.close(Now(T0 + long), &1, T0, last, Basis::Exchange);
-            assert_eq!(s.evidence.proven(), last);
+            let s = p.close(Now(T0 + long), &1, T0, last);
             sum + s.evidence.charge()
         };
         let alone = total(None, 0);
@@ -286,13 +297,6 @@ fn forged_guesses_do_not_make_a_connection_count_less() {
         assert!(total(Some(f), 0) >= alone - 1e-4, "seed {seed}");
         assert!(total(None, 9) >= alone - 1e-9, "seed {seed}");
     }
-}
-
-#[test]
-fn a_finished_record_that_nobody_answered_is_no_proof() {
-    let mut p = Pending::new(Now(T0), 9, 300.0, SECOND, 0, 4.0).unwrap();
-    let s = p.close(Now(T0), &1, T0, 4.0, Basis::OneWay);
-    assert_eq!((s.evidence.charge(), s.evidence.proven()), (4.0, 0.0));
 }
 
 /// Learning is part of it: an hour of forged touches before an attack must not use
@@ -306,7 +310,7 @@ fn forged_touches_neither_stop_nor_start_learning() {
         for i in 0..10_000 {
             let t = f64::from(i) * 10.0;
             if forge && (8600..9800).contains(&i) {
-                hit(&mut h, t - 1.0, Evidence::one_way(20.0));
+                hit(&mut h, t - 1.0, Evidence::watch(20.0));
             }
             // Rises, but so little that it takes the slow detector.
             let more = if i > 9000 { 1.5 } else { 0.0 };

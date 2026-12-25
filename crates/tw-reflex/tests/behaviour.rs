@@ -76,12 +76,8 @@ fn calm_brings_it_down_again() {
 #[test]
 fn an_old_level_does_not_help_a_weak_event() {
     let mut h = host::<1>();
-    assert_eq!(hit(&mut h, 0.0, Evidence::one_way(4.0)), Level::Watch);
-    assert_eq!(hit(&mut h, 1000.0, Evidence::one_way(3.0)), Level::Quiet);
-    let mut h = host::<1>();
-    hit(&mut h, 0.0, Evidence::exchange(20.0));
-    assert_eq!(hit(&mut h, 31.0, Evidence::exchange(1.0)), Level::Act);
-    assert_eq!(hit(&mut h, 600.0, Evidence::exchange(4.0)), Level::Watch);
+    assert_eq!(hit(&mut h, 0.0, Evidence::watch(4.0)), Level::Watch);
+    assert_eq!(hit(&mut h, 1000.0, Evidence::watch(3.0)), Level::Quiet);
 }
 
 /// Something new that stays is learned after `max_freeze` ticks, not before. The slow
@@ -122,22 +118,20 @@ fn bad_numbers_do_not_spoil_a_baseline() {
 fn events_of_a_decoy() {
     // A touch: Watch at once, Quiet after 208 seconds.
     let mut h = host::<1>();
-    assert_eq!(hit(&mut h, 0.0, Evidence::one_way(4.0)), Level::Watch);
+    assert_eq!(hit(&mut h, 0.0, Evidence::watch(4.0)), Level::Watch);
     assert_eq!(h.level(Now(at(207.0))), Level::Watch);
     assert_eq!(h.level(Now(at(209.0))), Level::Quiet);
-    // A touch and one login attempt: Watch.
+    // A service used is a vote, and one is not enough. A failed login that a server
+    // reports the same evening is the second.
     let mut h = host::<1>();
-    hit(&mut h, 0.0, Evidence::one_way(4.0));
-    hit(&mut h, 1.0, Evidence::exchange(6.0));
-    h.tick(Now(at(40.0)), [0.0]);
-    assert_eq!(h.level(Now(at(40.0))), Level::Watch);
-    // A planted name: Act when the cooldown is over, and the next tick tells it.
+    let used = Evidence::vote(Channel::Decoy, 2.0);
+    assert_eq!(hit(&mut h, 0.0, used), Level::Quiet);
+    assert!(h.votes(Now(at(9.0))).decoy);
+    let login = Evidence::vote(Channel::Log, 6.0);
+    assert_eq!(hit(&mut h, 36_000.0, login), Level::Act);
+    // A planted name: Act at once.
     let mut h = host::<1>();
-    assert_eq!(hit(&mut h, 0.0, Evidence::exchange(16.0)), Level::Watch);
-    h.tick(Now(at(29.0)), [0.0]);
-    assert_eq!(h.level(Now(at(29.0))), Level::Watch);
-    let t = h.tick(Now(at(39.0)), [0.0]).unwrap();
-    assert_eq!((t.from, t.to), (Level::Watch, Level::Act));
+    assert_eq!(hit(&mut h, 0.0, Evidence::planted_login(16.0)), Level::Act);
 }
 
 #[test]
@@ -148,24 +142,21 @@ fn a_connection_counts_once() {
     assert_eq!((o.how, o.evidence.charge()), (How::Stored, 0.5));
     let o = p.open(now, 1, T0 + 900, 0.5);
     assert_eq!((o.how, o.evidence), (How::Duplicate, Evidence::NONE));
-    let s = p.close(now, &1, T0, 3.0, Basis::Exchange);
+    let s = p.close(now, &1, T0, 3.0);
     assert_eq!((s.guess, s.surprise), (Some(0.5), 2.5));
-    assert_eq!((s.evidence.charge(), s.evidence.proven()), (2.5, 3.0));
+    assert_eq!(s.evidence, Evidence::watch(2.5));
     // No refund for a harmless end.
     let _ = p.open(now, 1, T0, 2.0);
-    let s = p.close(now, &1, T0, 0.0, Basis::Exchange);
+    let s = p.close(now, &1, T0, 0.0);
     assert_eq!((s.surprise, s.evidence), (-2.0, Evidence::NONE));
     // No first packet seen: in full.
-    let s = p.close(now, &7, T0, 9.0, Basis::Exchange);
+    let s = p.close(now, &7, T0, 9.0);
     assert_eq!((s.guess, s.evidence.charge()), (None, 4.0));
     // Ports used again.
     let _ = p.open(now, 1, T0, 2.0);
     assert_eq!(p.open(now, 1, T0 + SECOND, 1.0).how, How::Replaced);
-    assert_eq!(p.close(now, &1, T0, 1.0, Basis::OneWay).guess, None);
-    assert_eq!(
-        p.close(now, &1, T0 + SECOND, 1.0, Basis::OneWay).guess,
-        Some(1.0)
-    );
+    assert_eq!(p.close(now, &1, T0, 1.0).guess, None);
+    assert_eq!(p.close(now, &1, T0 + SECOND, 1.0).guess, Some(1.0));
 }
 
 #[test]
@@ -176,7 +167,7 @@ fn one_packet_stays_below_watch() {
         fanout: u32::MAX,
     };
     let mut h = host::<1>();
-    let e = Evidence::one_way(Weights::default().score(worst));
+    let e = Evidence::watch(Weights::default().score(worst));
     assert_eq!(hit(&mut h, 0.0, e), Level::Quiet);
 }
 
@@ -190,11 +181,11 @@ fn settings_that_cannot_work_are_refused() {
         |s| s.tau = f64::NAN,
         |s| s.watch_off = 4.0,
         |s| s.watch_off = 0.0,
-        |s| s.act_off = 10.0,
-        |s| s.act_on = 3.0,
-        |s| s.act_on = 21.0,
+        |s| s.most = 3.0,
+        |s| s.decoy_from = 0.0,
+        |s| s.log_from = f64::NAN,
         |s| s.most = f64::INFINITY,
-        |s| s.cooldown = -1.0,
+        |s| s.vote_holds = 300.0,
         |s| s.cusum_k = 4.0,
         |s| s.fast_alpha = 1.5,
     ];
@@ -203,25 +194,4 @@ fn settings_that_cannot_work_are_refused() {
         f(&mut s);
         assert!(Config::new(s).is_err(), "{i}");
     }
-}
-
-/// The step up to Act follows from the proofs and the time, not from who looks.
-#[test]
-fn act_comes_by_itself() {
-    let mut h = host::<1>();
-    hit(&mut h, 0.0, Evidence::exchange(16.0));
-    let mut other = h.clone();
-    for (secs, level) in [
-        (29.9, Level::Watch),
-        (30.0, Level::Act),
-        (348.0, Level::Act),
-        (350.0, Level::Watch),
-    ] {
-        assert_eq!(h.level(Now(at(secs))), level, "{secs}");
-        other.tick(Now(at(secs)), [0.0]);
-        assert_eq!(other.level(Now(at(secs))), level, "{secs}");
-    }
-    // From Watch it takes the upper threshold again, and a cooldown after Act.
-    assert_eq!(hit(&mut h, 350.0, Evidence::exchange(4.0)), Level::Watch);
-    assert_eq!(hit(&mut h, 351.0, Evidence::exchange(4.0)), Level::Act);
 }

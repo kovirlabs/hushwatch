@@ -1,55 +1,54 @@
 # tw-reflex
 
-A fast score for each host. Evidence becomes charge, charge drains within
-minutes, and its height gives a level: Quiet, Watch or Act. It keeps everything
-in memory, reads no clock, does no input or output and has no dependencies.
+Says of each host whether it is Quiet, worth a Watch, or at Act. Everything that is
+noticed adds charge, which drains within minutes, and enough of it is Watch. Act
+takes a vote of two independent channels. It keeps everything in memory, reads no
+clock, does no input or output and has no dependencies.
 **It takes no action, and nothing in hushwatch calls it.**
 
 ```rust
 use std::sync::Arc;
-use tw_reflex::{Config, Evidence, HostReflex, Level, Now, Settings};
+use tw_reflex::{Channel, Config, Evidence, HostReflex, Level, Now, Settings};
 
 // One number is sampled; 0.25 is the smallest spread to reckon with.
 let config = Arc::new(Config::new(Settings::new([0.25]))?);
 let mut host = HostReflex::new(config, Now(clock));
 
-host.event(Now(clock), time_in_event, Evidence::one_way(4.0));   // a touch
-host.event(Now(clock), time_in_event, Evidence::exchange(6.0));  // a login attempt
-host.tick(Now(clock), [connections_begun]);                      // every 10 seconds, also when 0
+host.event(Now(clock), time_in_event, Evidence::watch(4.0));                 // a touch
+host.event(Now(clock), time_in_event, Evidence::vote(Channel::Decoy, 6.0));  // a login at a decoy
+host.tick(Now(clock), [connections_begun]);  // every 10 seconds, also when 0
 ```
 
-`event` and `tick` return a `Transition` when the level changes. Times are in
+`event` and `tick` return a `Transition` when the level changes, with the votes
+that stand. Times are in
 microseconds. `Pending` matches a guess made on a connection's first packet with
 its finished record, so that the connection counts once.
 
-## Evidence has a basis
+## What leads to Act
 
-Anybody on a network can send packets in another's name. So evidence cannot be
-made without saying what it rests on:
+| Made with | For | Leads to |
+| --- | --- | --- |
+| `Evidence::watch` | whatever could have been sent in another's name (SYN, UDP, ping, touch or sweep of a decoy, connection without an answer), or is only unusual | Watch |
+| `Evidence::vote(Channel::Decoy, ..)` | a service of a decoy was used, and the source received the answers | a vote |
+| `Evidence::vote(Channel::Signature, ..)` | a known attack in a completed connection. All programs that look at the same packets are this one channel | a vote |
+| `Evidence::vote(Channel::Log, ..)` | a device or server reports what happened on itself | a vote |
+| `Evidence::planted_login` | a login at a decoy with a planted account name | Act alone |
+| `tick` | samples: how much, how often | Watch |
 
-| Basis | Meaning | Examples | Leads to |
-| --- | --- | --- | --- |
-| `OneWay` | could be made without ever receiving an answer | SYN, UDP, ping, touch or sweep of a decoy, connection without an answer, silence | Watch at most |
-| `Exchange` | the source had to receive our answers | login attempt over TCP, use of a planted name in one | Act |
-
-Act depends on `Exchange` events alone. That charge has a track of its own, which
-takes nothing else. So forged events
-
-- never bring Act about, not even as a part of what is needed;
-- never hasten, delay or end it;
-- never lower the level that a host has without them;
-- neither stop a baseline from learning nor use up the time for which it is stopped.
-
-## Unusual traffic is watched
-
-What `tick` is given leads to Watch at most, however unusual it is and whatever it
-is made of. It has no way to the track that decides about Act: that takes a type
-which only `Evidence::exchange` makes. Events lead to Act at the same moment with
-any samples or none. A tick only tells that track the time.
-
-The step up to Act follows from the proofs and the time: it comes when the
-`cooldown` (30 s) after the step to Watch is over, if there is enough charge then.
-`level` has it at once, and a `Transition` tells it at the next call.
+- **Act needs votes from two different channels.** Any number of events of one channel
+  are one vote.
+- An event votes if its charge reaches a limit from the settings (`decoy_from`,
+  `signature_from`, `log_from`). Limits are never learned, and charges of several
+  events are not added up for them.
+- **A vote stands for `vote_holds`** (24 hours) after the latest event that gave it. So
+  two votes ten hours apart count.
+- **Act ends** when fewer than two channels have a vote left and no planted login
+  stands. More events only move that on. Once over, it takes a new vote.
+- Samples, and evidence without a vote, neither bring Act about nor hasten, delay or
+  end it. The part that decides takes a type that they cannot make. A tick only
+  tells it the time.
+- They do not lower the level either, and evidence without a vote neither stops a
+  baseline from learning nor uses up the time for which it is stopped.
 
 ## Time
 
@@ -57,18 +56,24 @@ The step up to Act follows from the proofs and the time: it comes when the
 - An event dated ahead of the clock counts as if it happened now.
 - A late event counts with what would be left of it, and as at most `max_age`
   (300 s) old. So a clock that is wrong makes evidence weaker, to 37 percent at
-  the least with the default settings, and does not make it vanish.
+  the least with the default settings, and does not make it vanish. A vote lapses
+  up to 5 minutes earlier.
 - `odd_times` counts events that were more than `max_age` off in either direction.
 - If the clock is put back, no time passes at that moment and it goes on from
-  there. If it leaps ahead, charge drains, and nothing is blocked afterwards.
+  there. If it leaps ahead, charge drains and votes lapse, and nothing is blocked
+  afterwards.
 
 ## Limits
 
-- **`Exchange` is only as good as who saw it.** If the other end is ours, such as
-  a decoy, the exchange took place. If it was only seen on a mirror port, somebody
-  on the same segment may have forged *both* sides of it.
-- **Somebody who takes over an address** on the local network (ARP spoofing, or
-  while its owner is off) can complete an exchange in its name.
+- **Who leaves only one kind of evidence stays at Watch**, such as somebody who tries
+  passwords for days and is seen in logs only.
+- **A vote is only as good as who saw it.** If the other end is ours, such as a decoy,
+  the exchange took place. If it was only seen on a mirror port, somebody on the
+  same segment may have forged *both* sides of it. Reports that arrive over UDP can
+  be forged, too. Which events may vote is up to the caller.
+- **A planted login can be made up** in the name of an innocent host: by a decoy that
+  was taken over, and by somebody who takes over that host's address on the local
+  network (ARP spoofing, or while its owner is off). The same goes for a vote.
 - **Somebody who steers a host's traffic, or forges it, can hide from Watch:** by
   raising it a little every day; by keeping it up until it is usual; by letting it go
   up and down, after which a burst of a minute no longer stands out; and by staying

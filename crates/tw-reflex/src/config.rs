@@ -30,11 +30,12 @@ pub struct Settings<const N: usize> {
     pub most: f64,
     pub watch_on: f64,
     pub watch_off: f64,
-    /// These two are about charge from completed exchanges only.
-    pub act_on: f64,
-    pub act_off: f64,
-    /// Seconds between two steps up on the way to Act.
-    pub cooldown: f64,
+    /// An event has a vote on Act if its charge is at least this. Never learned.
+    pub decoy_from: f64,
+    pub signature_from: f64,
+    pub log_from: f64,
+    /// Seconds for which a vote stands.
+    pub vote_holds: f64,
     /// An event counts as at most this many seconds old. So a clock that is wrong
     /// makes evidence weaker, and never makes it vanish.
     pub max_age: f64,
@@ -60,9 +61,10 @@ impl<const N: usize> Settings<N> {
             most: 20.0,
             watch_on: 4.0,
             watch_off: 2.0,
-            act_on: 10.0,
-            act_off: 5.0,
-            cooldown: 30.0,
+            decoy_from: 2.0,
+            signature_from: 2.0,
+            log_from: 2.0,
+            vote_holds: 86_400.0,
             max_age: 300.0,
             max_freeze: 360,
         }
@@ -86,7 +88,7 @@ impl std::error::Error for BadSetting {}
 pub struct Config<const N: usize> {
     pub(crate) set: Settings<N>,
     pub(crate) drain: Drain,
-    pub(crate) cooldown: i64,
+    pub(crate) vote_holds: i64,
     pub(crate) max_age: i64,
 }
 
@@ -148,21 +150,21 @@ impl<const N: usize> Config<N> {
             "watch_off must be above 0 and below watch_on",
         )?;
         need(
-            s.watch_off <= s.act_off && s.act_off < s.act_on,
-            "act_off must be at least watch_off and below act_on",
+            s.watch_on <= s.most && s.most.is_finite(),
+            "most must be at least watch_on",
         )?;
         need(
-            s.watch_on <= s.act_on && s.act_on <= s.most && s.most.is_finite(),
-            "watch_on, act_on and most must follow each other in size",
+            positive(s.decoy_from) && positive(s.signature_from) && positive(s.log_from),
+            "decoy_from, signature_from and log_from must be above 0",
         )?;
         let time = |x: f64| (0.0..=LONG).contains(&x);
         need(
-            time(s.cooldown) && time(s.max_age),
-            "cooldown and max_age must be from 0 to 10 years",
+            time(s.vote_holds) && time(s.max_age) && s.vote_holds > s.max_age,
+            "vote_holds and max_age must be from 0 to 10 years, and vote_holds the longer",
         )?;
         Ok(Config {
             drain: Drain::new(s.tau)?,
-            cooldown: (s.cooldown * SECOND as f64) as i64,
+            vote_holds: (s.vote_holds * SECOND as f64) as i64,
             max_age: (s.max_age * SECOND as f64) as i64,
             set,
         })

@@ -48,6 +48,8 @@ pub fn host<const N: usize>() -> HostReflex<N> {
     HostReflex::new(config(), Now(T0))
 }
 
+pub const CHANNELS: [Channel; 3] = [Channel::Decoy, Channel::Signature, Channel::Log];
+
 /// `T0` and so many seconds.
 pub fn at(secs: f64) -> i64 {
     T0 + (secs * SECOND as f64) as i64

@@ -1,17 +1,17 @@
-//! Reflex: evidence about a host becomes charge, charge drains within minutes,
-//! and its height says whether the host is [`Level::Quiet`], worth a
-//! [`Level::Watch`], or at [`Level::Act`]. Nothing here acts.
+//! Reflex: whether a host is [`Level::Quiet`], worth a [`Level::Watch`], or at
+//! [`Level::Act`]. Nothing here acts.
+//!
+//! **What leads to Watch.** Everything. Evidence becomes charge, charge drains within
+//! minutes, and its height decides.
 //!
 //! A pure state machine: no input or output, no clock, no dependencies. The same
 //! calls give the same answers.
 //!
-//! **What can be forged.** Whoever is on the network can send packets in
-//! another's name. So all evidence says what it rests on ([`Basis`]). What needs
-//! no answer from its source may raise a host to Watch and never to Act, however
-//! much of it there is. Neither may unusual traffic ([`HostReflex::tick`]). Act looks
-//! at completed exchanges alone, which are reported as events
-//! ([`HostReflex::event`]): nothing else can bring Act about, nor hasten, delay or
-//! end it.
+//! **What leads to Act.** A vote: two independent channels
+//! ([`Channel`]) have proven something, or somebody logged in at a decoy with a
+//! planted account name. [`Votes`] says when it begins and ends. Unusual traffic
+//! ([`HostReflex::tick`]) and whatever could be sent in another's name have no vote,
+//! however much of it there is, and can neither hasten, delay nor end Act.
 //!
 //! **What time it is** the caller says, from the machine's clock ([`Now`]). The
 //! time in an event only tells how old the event is, within limits. No event
@@ -27,13 +27,15 @@ mod host;
 mod pending;
 mod samples;
 mod track;
+mod votes;
 
 pub use config::{BadSetting, Config, Settings};
 pub use detect::{Baseline, Cusum};
-pub use evidence::{Basis, Evidence};
+pub use evidence::Evidence;
 pub use host::{HostReflex, OddTimes, Transition};
 pub use pending::{Counters, FirstPacket, How, Opened, Pending, Settled, Weights};
 pub use track::Level;
+pub use votes::{Channel, Votes};
 
 /// Microseconds in a second. All times here are in microseconds, as in `tw-event`.
 pub const SECOND: i64 = 1_000_000;

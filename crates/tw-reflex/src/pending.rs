@@ -2,7 +2,7 @@
 
 use crate::Now;
 use crate::config::{BadSetting, Drain};
-use crate::evidence::{Basis, Evidence, usable};
+use crate::evidence::{Evidence, usable};
 use crate::track::Clock;
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
@@ -172,7 +172,7 @@ impl<K: Eq + Hash + Clone> Pending<K> {
                 e.score += more;
                 return Opened {
                     how: How::Duplicate,
-                    evidence: Evidence::one_way(more),
+                    evidence: Evidence::watch(more),
                 };
             }
             Some(_) => How::Replaced,
@@ -193,14 +193,13 @@ impl<K: Eq + Hash + Clone> Pending<K> {
         self.compact();
         Opened {
             how,
-            evidence: Evidence::one_way(score),
+            evidence: Evidence::watch(score),
         }
     }
 
-    /// The finished record. `basis` is [`Basis::Exchange`] only if the host that is
-    /// charged had to receive answers: a connection that nobody answered, or that
-    /// was refused, is finished too, and can still be forged.
-    pub fn close(&mut self, now: Now, key: &K, start: i64, score: f64, basis: Basis) -> Settled {
+    /// The finished record. How odd a connection is has no vote on Act, also if it
+    /// was completed: what is known to be an attack is an event of its own.
+    pub fn close(&mut self, now: Now, key: &K, start: i64, score: f64) -> Settled {
         let t = self.clock.go(now);
         let score = usable(score).min(self.max_final);
         let tolerance = self.tolerance.unsigned_abs();
@@ -221,10 +220,7 @@ impl<K: Eq + Hash + Clone> Pending<K> {
         Settled {
             guess,
             surprise: score - guess.unwrap_or(0.0),
-            evidence: Evidence {
-                any: (score - left).max(0.0),
-                proven: Evidence::new(score, basis).proven,
-            },
+            evidence: Evidence::watch(score - left),
         }
     }
 
@@ -284,7 +280,7 @@ mod tests {
             let now = Now(i * 100);
             let _ = p.open(now, i, now.0, 1.0);
             if i % 3 == 0 {
-                p.close(now, &i, now.0, 0.0, Basis::OneWay);
+                p.close(now, &i, now.0, 0.0);
             }
             assert!(p.len() <= 1000 && p.order.len() <= 2000);
         }
