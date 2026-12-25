@@ -1,0 +1,67 @@
+{
+  "what": "the record of devices with every place taken and every device full, without the reports and with all of them waiting",
+  "machine": "PowerEdge R440 (VM with 24 processors)",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-device --example limits -- MACHINE",
+  "settings": {
+    "devices": 500,
+    "made_up": 250,
+    "destinations": 100
+  },
+  "reports_off": {
+    "filled": {
+      "lines": 252090,
+      "devices": 750,
+      "devices_that_are_full": 750,
+      "resident_kib_before": 2888,
+      "resident_kib_after": 33696,
+      "nanoseconds_for_an_event": 4621.0,
+      "milliseconds_to_write_everything": 139995,
+      "reports_waiting": 0,
+      "bytes_of_these": 0,
+      "milliseconds_to_hand_them_out": 0.027
+    },
+    "files": {
+      "number": 752,
+      "bytes": 30384962,
+      "largest": 40528
+    },
+    "read_again_by_a_new_process": {
+      "milliseconds": 201,
+      "devices": 750,
+      "resident_kib_before": 2612,
+      "resident_kib_after": 33572
+    }
+  },
+  "reports_on": {
+    "filled": {
+      "lines": 252090,
+      "devices": 750,
+      "devices_that_are_full": 750,
+      "resident_kib_before": 2920,
+      "resident_kib_after": 153628,
+      "nanoseconds_for_an_event": 6064.0,
+      "milliseconds_to_write_everything": 152099,
+      "reports_waiting": 2255,
+      "bytes_of_these": 15300168,
+      "milliseconds_to_hand_them_out": 159.093
+    },
+    "files": {
+      "number": 752,
+      "bytes": 61326100,
+      "largest": 81866
+    },
+    "read_again_by_a_new_process": {
+      "milliseconds": 514,
+      "devices": 750,
+      "resident_kib_before": 2560,
+      "resident_kib_after": 156324
+    }
+  },
+  "load_average_before_and_after": [
+    "11.07 8.05 7.46",
+    "7.57 8.03 7.70"
+  ],
+  "note": "Other builds ran on the machine at the same time, so the times are noisy. Memory and sizes are not affected."
+}

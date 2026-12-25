@@ -130,7 +130,7 @@ await page.keyboard.press('Enter');
 await ready(page, 'Talks to');
 check(await page.evaluate(() => document.activeElement.id) === 'title', 'a device opens by keyboard, and reading goes on at its name');
 const lamp = await text();
-check(lamp.includes('updates.example') && lamp.includes('<img src=x onerror=window.hit=1>.example') && await clean(page), 'hostile destinations are text');
+check(lamp.includes('updates.example') && !lamp.includes('onerror') && await clean(page), 'a destination that is no host name is not kept');
 check(lamp.includes('tcp 80') && lamp.includes('Hardware address'), 'services and facts are there');
 check(await page.locator('#view tbody').last().locator('tr').count() === 50, 'long lists are cut, with a button');
 // Changing something as reader.
@@ -150,6 +150,15 @@ check((await page.textContent('#title')) === 'Hall <b>lamp</b>' && (await text()
 const me = await page.evaluate(() => fetch('/_hushwatch/devices').then((r) => r.json()).then((v) => [v.about.user, v.about.may_change]));
 check(me[0] === 'reader' && me[1] === false, 'the browser is still signed in as reader', me.join());
 check(await page.evaluate(() => localStorage.length + sessionStorage.length + document.cookie.length) === 0, 'and keeps nothing');
+await page.fill('#name', 'half typed');
+await page.click('#single');
+await ready(page, 'marked as having a single purpose');
+check((await api('reader', `/${LAMP}`))[1].single === true && (await text()).includes(': owner marked as having a single purpose:'), 'a single purpose is noted, with who said so');
+check(await page.inputValue('#name') === 'half typed' && /more than one/.test(await page.textContent('#single')), 'a name half typed stays, and the button turns round');
+await page.click('#single');
+await ready(page, 'marked as having no single purpose');
+check((await api('reader', `/${LAMP}`))[1].single === false, 'and it can be taken back');
+await page.fill('#name', 'Hall <b>lamp</b>');
 await shot(page, 'device');
 await page.click('#ask');
 check(await page.evaluate(() => document.activeElement.id) === 'keep', 'deleting asks first, and "Keep it" is what Enter does');
@@ -220,7 +229,7 @@ await victim.close();
   const go = (m) => p.evaluate((x) => { location.hash = x; }, m);
   const orders = [];
   let state = 'waiting';
-  await p.route('**/_hushwatch/devices/*/{confirm,delete}', (r) => { orders.push(r.request().url().split('/').slice(-2).join(' ')); return r.fulfill({ status: 202, json: { order: 'x' } }); });
+  await p.route('**/_hushwatch/devices/*/{confirm,single,delete}', (r) => { orders.push(r.request().url().split('/').slice(-2).join(' ')); return r.fulfill({ status: 202, json: { order: 'x' } }); });
   await p.route('**/_hushwatch/devices/order/x', (r) => r.fulfill({ json: { state, text: '' } }));
   // Only the first answer about a device is held back, as a slow network would.
   const hold = async (m) => {
@@ -269,7 +278,7 @@ await victim.close();
   check(await soon(async () => (await p.locator('#name').count()) === 1 && (await inForm()).includes(A)), 'going back before the answer came brings the form back');
 
   // Going on while an order runs.
-  for (const [what, id] of [['confirm', '#naming button[type=submit]'], ['delete', '#delete']]) {
+  for (const [what, id] of [['confirm', '#naming button[type=submit]'], ['single', '#single'], ['delete', '#delete']]) {
     orders.length = 0; state = 'waiting';
     await go(''); await wait(700); await go(A); await device(p, A); await soon(async () => (await p.locator('#name').count()) === 1);
     if (what === 'delete') await click('#ask');

@@ -113,7 +113,7 @@ pub fn route(app: &App, c: &Call, path: &[&str]) -> Result<Reply> {
         ("GET", ["order", id]) if role == Role::Owner => Ok(outcome(app, id)),
         ("GET", ["order", _]) => Err(refused("only the owner can ask about orders")),
         ("GET", [mac]) => one(app, address(mac)?),
-        ("POST", [mac, what @ ("confirm" | "delete")]) => {
+        ("POST", [mac, what @ ("confirm" | "single" | "delete")]) => {
             if role != Role::Owner {
                 return Err(refused("only a user with the role owner can change this"));
             }
@@ -252,6 +252,11 @@ fn order(app: &App, c: &Call, mac: &str, what: &str) -> Result<Reply> {
     let b = c.json_body()?;
     let what = if what == "delete" {
         json!({"delete": {"mac": mac}})
+    } else if what == "single" {
+        let Some(yes) = b["yes"].as_bool() else {
+            return Err(Error::illegal("say {\"yes\": true} or {\"yes\": false}"));
+        };
+        json!({"single": {"mac": mac, "yes": yes}})
     } else {
         let name = match &b["name"] {
             Value::Null => None,

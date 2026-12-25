@@ -13,7 +13,7 @@ use stagelanes_pipe::{CorePlan, StageCtx, StageSpec, link, spawn_stage};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use tw_device::Book;
@@ -162,6 +162,10 @@ struct Shared {
     round: Mutex<Option<Instant>>,
     captures: Mutex<Captures>,
     names: Vec<String>,
+    /// Held while what was learned is saved: no input begins meanwhile.
+    recorded: Mutex<Recorded>,
+    /// Held while `places.json` is written. Taken before `recorded`.
+    writing: Mutex<()>,
     /// The sources, as [`Watch::status`] gives them.
     sources: Mutex<Value>,
     catalogue: Option<Mutex<Catalogue>>,
@@ -171,6 +175,14 @@ struct Shared {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(TryLockError::WouldBlock) => None,
+    }
 }
 
 /// Polls hard while there is work, then sleeps between polls.
@@ -211,7 +223,31 @@ fn write_places(state: &Path, places: &Places) -> std::io::Result<()> {
     let f = std::fs::File::create(&new)?;
     serde_json::to_writer(&f, places)?;
     f.sync_all()?;
-    std::fs::rename(new, places_file(state))
+    std::fs::rename(new, places_file(state))?;
+    // So that the name lasts too, and before that of any file with what was
+    // learned since. Not every system can do it.
+    if let Ok(d) = std::fs::File::open(state) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+/// The places as they are to be on the disk.
+#[derive(Default)]
+struct Recorded {
+    places: Places,
+    /// How many inputs have begun without a place to go on from, and how many of
+    /// these beginnings are on the disk.
+    begun: u64,
+    written: u64,
+}
+
+impl Recorded {
+    /// Whether what was learned may be saved. If it were before it is known where
+    /// reading began, the next start would count the same lines again.
+    fn may_save(&self) -> bool {
+        self.written == self.begun
+    }
 }
 
 pub struct Engine {
@@ -239,6 +275,10 @@ impl Engine {
             catalogue: catalogue.map(Mutex::new),
             devices,
             series,
+            recorded: Mutex::new(Recorded {
+                places: places.clone(),
+                ..Recorded::default()
+            }),
             ..Shared::default()
         });
 
@@ -254,7 +294,8 @@ impl Engine {
             let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
             let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
                 .max_line(i.max_line_bytes.unwrap_or(MAX_LINE))
-                .number_after(learned.max(recorded).max(counted));
+                .number_after(learned.max(recorded).max(counted))
+                .tell_start();
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
                 eprintln!(
@@ -293,6 +334,16 @@ impl Engine {
                 let mut n = 0;
                 *lock(&s.round) = Some(Instant::now());
                 for (input, (name, _, tail, news)) in inputs.iter_mut().enumerate() {
+                    // Before any of its lines goes on. If something is just being
+                    // saved, nothing would be delivered either.
+                    if let Some(p) = tail.start {
+                        let Some(mut r) = try_lock(&s.recorded) else {
+                            continue;
+                        };
+                        r.places.insert(name.clone(), p);
+                        r.begun += 1;
+                        tail.start = None;
+                    }
                     let mut new = None;
                     let r = tail.read(|text, place| {
                         if news.is_new(place) {
@@ -505,11 +556,28 @@ impl Engine {
                 }
             }));
         }
+        let (s, state) = (shared.clone(), cfg.state.clone());
+        // Of its own, so that detections do not wait for a slow disk.
+        threads.push(std::thread::spawn(move || {
+            let mut failed = false;
+            while !s.ended.load(Relaxed) {
+                if !lock(&s.recorded).may_save() {
+                    let r = s.write_places(&state);
+                    if let (Err(e), false) = (&r, failed) {
+                        eprintln!(
+                            "hushwatch-engine: cannot record where reading begins, and saves nothing that is learned until it can: {e}"
+                        );
+                    }
+                    failed = r.is_err();
+                }
+                sleep(Duration::from_millis(if failed { 1000 } else { 20 }));
+            }
+        }));
         let s = shared.clone();
         let grace = Duration::from_secs(cfg.silence_grace_secs);
         let watch = Watch::new(&cfg.inputs, grace, heard, Instant::now());
         threads.push(std::thread::spawn(move || {
-            deliver(&s, &cfg, &client, places, watch)
+            deliver(&s, &cfg, &client, watch)
         }));
         Ok(Engine { shared, threads })
     }
@@ -529,6 +597,17 @@ impl Engine {
 }
 
 impl Shared {
+    fn write_places(&self, state: &Path) -> std::io::Result<()> {
+        let _one = lock(&self.writing);
+        let r = lock(&self.recorded);
+        let (places, begun) = (r.places.clone(), r.begun);
+        // Without the lock: the disk may be slow.
+        drop(r);
+        write_places(state, &places)?;
+        lock(&self.recorded).written = begun;
+        Ok(())
+    }
+
     fn status(&self) -> Value {
         let now = jiff::Timestamp::now();
         let tally = lock(&self.tally).clone();
@@ -585,10 +664,11 @@ fn set_aside(state: &Path, d: &Doc, why: &str) {
 }
 
 /// Stores detections, then records how far the inputs are done with.
-fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut watch: Watch) {
+fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
     let mut marks: BTreeMap<usize, VecDeque<(Instant, Place)>> = BTreeMap::new();
     let mut batch = Waiting::default();
     let mut due: Option<Due> = None;
+    let mut handed: Option<tw_device::Handed> = None;
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
     let mut tries_left = 5;
@@ -616,14 +696,29 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
                 due = Some(d);
             }
         }
-        // It reports nothing, so it need not wait for the index.
-        if let Some(d) = &s.devices {
+        if ended && !lock(&s.recorded).may_save() {
+            // Nobody else does it any more. If it fails, nothing is saved.
+            let _ = s.write_places(&cfg.state);
+        }
+        let recorded = lock(&s.recorded);
+        let may_save = recorded.may_save();
+        // The record need not wait for the index: a report is in its files until
+        // the index has it.
+        if let Some(d) = s.devices.as_ref().filter(|_| may_save) {
             d.work(round, now_micros(), Instant::now(), ended);
+            if handed.is_none() {
+                let h = d.reports(Instant::now(), ended);
+                batch.found.extend(h.reports.iter().map(Doc::lasting));
+                handed = Some(h);
+            }
         }
         if let Some(b) = &s.series {
             b.clock(now_micros(), Instant::now());
-            b.work(Instant::now(), ended);
+            if may_save {
+                b.work(Instant::now(), ended);
+            }
         }
+        drop(recorded);
         let reported = !reports.is_empty();
         for d in &reports {
             eprintln!("hushwatch-engine: {}", d.summary);
@@ -670,8 +765,17 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
         if let (Some(c), Some(d)) = (&s.catalogue, due.take()) {
             // Without the lock: the disk may be slow.
             let dir = lock(c).dir();
-            let failed = d.write(&dir);
+            // What is in it was learned before now, so its start is noted.
+            let may_save = lock(&s.recorded).may_save();
+            let failed = if may_save { d.write(&dir) } else { d.put_off() };
             lock(c).written(&failed);
+        }
+        if let (Some(d), Some(h)) = (&s.devices, handed.take()) {
+            d.stored(&h, Instant::now());
+            // A report was handed out, so where reading began is on the disk.
+            if ended && lock(&s.recorded).may_save() {
+                d.work(round, now_micros(), Instant::now(), true);
+            }
         }
         let now = Instant::now();
         let mut changed = false;
@@ -682,6 +786,8 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
             }
         }
         let old = Duration::from_secs(cfg.replay_secs);
+        let mut recorded = lock(&s.recorded);
+        let saved = &mut recorded.places;
         for (i, q) in &mut marks {
             while q.len() > 1 && now - q[1].0 >= old {
                 q.pop_front();
@@ -702,8 +808,14 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut saved: Places, mut wat
                 changed = true;
             }
         }
+        let saved = if changed {
+            saved.clone()
+        } else {
+            Places::new()
+        };
+        drop(recorded);
         if changed {
-            match write_places(&cfg.state, &saved) {
+            match s.write_places(&cfg.state) {
                 Ok(()) => {
                     for i in cfg.inputs.iter().filter(|i| i.consume) {
                         if let Some(p) = saved.get(&i.path.display().to_string())

@@ -303,6 +303,7 @@ fn facts(s: &Sim) -> Vec<String> {
             for k in ["watched", "watched_first", "watched_last"] {
                 o.remove(k);
             }
+            o["news"].as_object_mut().unwrap().remove("since");
             if let Some(p) = o["passing"].as_object_mut() {
                 p.remove("watched_last");
             }

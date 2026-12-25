@@ -230,7 +230,8 @@ impl Lab {
     }
 
     fn until(&self, what: &str, done: impl Fn() -> bool) {
-        let end = Instant::now() + Duration::from_secs(60);
+        // The disk of a shared machine can stand still for minutes.
+        let end = Instant::now() + Duration::from_secs(900);
         while !done() {
             assert!(
                 Instant::now() < end,
@@ -371,12 +372,12 @@ fn killed_over_many_days_it_reports_everything_once() {
         append(p, &alert(at, "1", &words(n), json!({})));
         n
     };
-    // Until a place was recorded, every start is a first one, which reads only
-    // the current file.
+    // It must have begun with the first file: a first start reads only the
+    // current one.
     let first = lab.rotate(DAYS);
     write(DAYS, &first);
     let e = lab.start();
-    lab.recorded(&first);
+    lab.until("the start", || lab.path("state/places.json").exists());
     kill(e);
     let mut before = Some(first);
     let mut last = 0;
