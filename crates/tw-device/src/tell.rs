@@ -20,6 +20,7 @@ use crate::news::{
 };
 use crate::register::{Contact, End, Pass, Register};
 use crate::{DAY, SECOND};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
@@ -52,7 +53,8 @@ const AGAIN: Duration = Duration::from_secs(300);
 const VALUES: usize = 20;
 
 /// What a line can tell of. Each is learned for itself, for each input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
     Lease = 0,
     Contact = 1,
@@ -94,6 +96,15 @@ pub(crate) fn basis_of_names(e: &Event) -> Basis {
     } else {
         Basis::Packet
     }
+}
+
+/// When this input first showed the device in such a line, which may be this one.
+fn shown(d: &mut Device, p: &Pass) -> i64 {
+    if !d.news.first.contains_key(p.input) {
+        d.news.first.insert(p.input.into(), [None; 3]);
+    }
+    let first = d.news.first.get_mut(p.input);
+    first.map_or(p.t, |f| *f[p.kind as usize].get_or_insert(p.t))
 }
 
 fn plural(n: u64, one: &str, more: &str) -> String {
@@ -186,10 +197,12 @@ impl Register {
     /// was laid to it because of an IP address, which somebody else may use by now:
     /// it neither proves nor tells anything here.
     pub(crate) fn returned(d: &mut Device, p: &Pass, away: i64) {
-        if !d.lines.contains_key(p.input) {
-            d.news.first.insert(p.input.into(), p.t);
+        if d.news.first.is_empty() {
+            // A record from before this was noted: they all knew it.
+            let all = d.lines.keys().map(|i| (i.clone(), [Some(0); 3]));
+            d.news.first = all.collect();
         }
-        let first = d.news.first.get(p.input).copied();
+        let first = shown(d, p);
         let own = p.shows(d.mac);
         let sure = p.basis.sure() && own;
         let proven = d.news.proven;
@@ -221,9 +234,10 @@ impl Register {
         }
         let Some(b) = &mut d.news.back else { return };
         // Whether this input had shown the device before it was away.
-        let knew = first.is_none_or(|t| t <= b.before);
+        let knew = first <= b.before;
+        let by = (p.input.to_string(), p.kind);
         if b.told.is_none() && knew && !p.open {
-            b.silent.insert(p.input.into());
+            b.silent.insert(by.clone());
         }
         if !p.open || !(own || p.basis == Basis::Told) {
             return;
@@ -231,7 +245,7 @@ impl Register {
         // Then it may not have been the device that was silent, and only one who
         // listened and knew it can say it. It stays open for that one.
         let doubt = b.told.is_none() && !b.silent.is_empty();
-        if doubt && (!knew || b.silent.contains(p.input)) {
+        if doubt && (!knew || b.silent.contains(&by)) {
             return;
         }
         b.told.get_or_insert(p.t);
@@ -258,6 +272,7 @@ impl Register {
 
     /// Prepares a new record for its reports.
     pub(crate) fn begin(&self, d: &mut Device, p: &Pass) {
+        shown(d, p);
         let n = &mut d.news;
         n.since = Some(self.watched);
         (n.basis, n.at) = (p.basis, p.t);

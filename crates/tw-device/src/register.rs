@@ -183,7 +183,9 @@ pub(crate) struct Pass<'a> {
     pub(crate) fresh: Vec<(Mac, bool)>,
     /// What it proves.
     pub(crate) basis: Basis,
-    /// Whether its input is known for long enough to say what is new there.
+    /// What it can tell of, and whether its input has been heard about that for long
+    /// enough to say what is new.
+    pub(crate) kind: Kind,
     pub(crate) open: bool,
 }
 
@@ -670,6 +672,7 @@ impl Register {
             now,
             fresh: vec![],
             basis: Basis::Told,
+            kind: Kind::Contact,
             open: false,
         };
         let new_line = match self.general.it.lines.get_mut(input) {
@@ -684,10 +687,12 @@ impl Register {
             }
         };
         if let Some(d) = &e.dhcp {
-            p.open = self.hear(input, Kind::Lease, p.end, now);
+            p.kind = Kind::Lease;
+            p.open = self.hear(input, p.kind, p.end, now);
             self.dhcp(&mut p, new_line, d, e.link.and_then(|l| l.vlan));
         } else if let Some(c) = &e.client {
-            p.open = self.hear(input, Kind::Lease, p.end, now);
+            p.kind = Kind::Lease;
+            p.open = self.hear(input, p.kind, p.end, now);
             let who = [(c.host_name.as_deref(), NamedBy::Itself)];
             let names = [who[0], (c.alias.as_deref(), NamedBy::Gateway)];
             let who = self.who(c.addr.map(folded), None);
@@ -697,13 +702,15 @@ impl Register {
                 self.told(&mut p, new_line, m, c.addr, None, &names);
             }
         } else if let Some(c) = contact(e) {
-            p.open = self.hear(input, Kind::Contact, p.end, now);
+            p.kind = Kind::Contact;
+            p.open = self.hear(input, p.kind, p.end, now);
             p.basis = c.basis;
             self.connection(&mut p, new_line, &c);
         } else if matches!(e.kind.as_str(), "dns" | "ssl" | "tls" | "http")
             && matches!(e.source, Source::Zeek | Source::Suricata)
         {
-            p.open = self.hear(input, Kind::Name, p.end, now);
+            p.kind = Kind::Name;
+            p.open = self.hear(input, p.kind, p.end, now);
             p.basis = tell::basis_of_names(e);
             self.names(&mut p, new_line, e);
         }

@@ -6,6 +6,7 @@
 //! nothing that was not stored is taken for told.
 
 use crate::device::{Days, LONG};
+use crate::tell::Kind;
 use crate::{DAY, SECOND};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -268,9 +269,10 @@ pub(crate) struct Back {
     /// In between it was seen, but only in what can be forged.
     pub(crate) forged: bool,
     /// The inputs that knew the device from before and showed it now, but had been
-    /// silent themselves. For all they know it was there all the time.
+    /// silent themselves. For all they know it was there all the time. For each kind of
+    /// line, as an input may say nothing of names and go on about connections.
     #[serde(default)]
-    pub(crate) silent: BTreeSet<String>,
+    pub(crate) silent: BTreeSet<(String, Kind)>,
 }
 
 /// Whether a report that began at `start` covers `t`.
@@ -515,8 +517,8 @@ pub(crate) struct News {
     pub(crate) proven: i64,
     /// It is back after a long absence, and this is not yet told, or only just.
     pub(crate) back: Option<Back>,
-    /// When an input first showed the device, if that was after its record began.
-    pub(crate) first: BTreeMap<String, i64>,
+    /// When each input first showed the device, for each [`Kind`] of line.
+    pub(crate) first: BTreeMap<String, [Option<i64>; 3]>,
     /// That its learning is over was noted.
     pub(crate) learned: bool,
     pub(crate) routes: Routes,

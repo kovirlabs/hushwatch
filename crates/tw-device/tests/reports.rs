@@ -961,6 +961,7 @@ fn a_source_that_did_not_know_it_does_not_use_up_a_return() {
                     "{first} {second} {n}"
                 );
                 if n == 1 {
+                    s.work(true);
                     s.restart();
                 }
             }
@@ -1057,6 +1058,162 @@ fn a_new_source_casts_no_doubt_on_a_return() {
     s.pass(60);
     quiet(&s);
     third.sees(&s, dev(TV), "connection");
+    s.pass(HOUR);
+    let d = only(&s, "device_returned");
+    assert!(d.summary.contains("35 days"), "{}", d.summary);
+}
+
+fn tls_by_suricata(s: &mut Sim, a: (Mac, &str)) {
+    let v = json!({"timestamp": tw_time(s.wall()), "event_type": "tls",
+        "src_ip": a.1, "src_port": 50000, "dest_ip": "203.0.113.7", "dest_port": 443, "proto": "TCP",
+        "ether": {"src_mac": a.0, "dest_mac": router()},
+        "tls": {"sni": "a.example", "version": "TLS 1.3"}});
+    s.say(Format::SuricataEve, v);
+}
+
+/// Suricata is all there is, with names and connections in one file. While the
+/// television is away for 20 days, only one of the two goes on. It keeps its address, or
+/// a name would not be laid to it.
+fn away_with_one_file(names_go_on: bool) -> Sim {
+    let mut s = Sim::new(ten_days());
+    for n in 0..4 * 40 {
+        let here = n < 4 * 20;
+        if n == 4 * 20 - 1 {
+            long_lease(&mut s);
+        }
+        for x in [NAS, CAMERA, PC, TV] {
+            if x == TV && !here {
+                continue;
+            }
+            if here || !names_go_on {
+                by_suricata(&mut s, dev(x));
+            }
+            if here || names_go_on {
+                tls_by_suricata(&mut s, dev(x));
+            }
+        }
+        s.pass(6 * HOUR);
+    }
+    s.index.clear();
+    s
+}
+
+/// That a file was silent about names says nothing about its connections, whichever
+/// of the two comes first.
+#[test]
+fn one_kind_of_line_that_was_silent_does_not_silence_the_other() {
+    for names_first in [true, false] {
+        let mut s = away_with_one_file(false);
+        for names in [names_first, !names_first] {
+            if names {
+                tls_by_suricata(&mut s, dev(TV));
+            } else {
+                by_suricata(&mut s, dev(TV));
+            }
+            s.pass(60);
+            s.work(true);
+            s.restart();
+        }
+        s.pass(HOUR);
+        by_suricata(&mut s, dev(TV));
+        s.pass(HOUR);
+        let all = s.found("device_returned");
+        assert_eq!(all.len(), 1, "{names_first}: {:#?}", s.index);
+        assert!(all[0].summary.contains("20 days"), "{}", all[0].summary);
+    }
+}
+
+#[test]
+fn a_file_that_was_silent_about_connections_tells_nothing_by_one() {
+    let mut s = away_with_one_file(true);
+    for _ in 0..3 {
+        by_suricata(&mut s, dev(TV));
+        s.pass(HOUR);
+    }
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+}
+
+/// The file knew it by one kind of line only, and has been silent about that. The
+/// other kind goes on, but never had anything to do with it.
+#[test]
+fn who_knew_it_by_another_kind_of_line_did_not_know_it() {
+    for by_name in [true, false] {
+        let own = if by_name {
+            tls_by_suricata
+        } else {
+            by_suricata
+        };
+        let other = if by_name {
+            by_suricata
+        } else {
+            tls_by_suricata
+        };
+        let mut s = Sim::new(ten_days());
+        for n in 0..4 * 40 {
+            let before = n < 4 * 20;
+            if before || by_name {
+                by_suricata(&mut s, dev(PC));
+            }
+            if before || !by_name {
+                tls_by_suricata(&mut s, dev(PC));
+            }
+            if before {
+                if by_name {
+                    long_lease(&mut s);
+                }
+                own(&mut s, dev(TV));
+                long_lease(&mut s);
+            }
+            s.pass(6 * HOUR);
+        }
+        s.index.clear();
+        own(&mut s, dev(TV));
+        s.pass(60);
+        for _ in 0..3 {
+            other(&mut s, dev(TV));
+            s.pass(HOUR);
+        }
+        assert!(
+            s.found("device_returned").is_empty(),
+            "{by_name}: {:#?}",
+            s.index
+        );
+    }
+}
+
+/// Files from before it was noted who showed a device first: all of them knew it.
+#[test]
+fn a_record_from_before_knows_its_sources() {
+    let mut third = Third(0);
+    let mut s = away_with_a_third(&mut third);
+    s.work(true);
+    let mut changed = 0;
+    let mut dirs = vec![s.dir.path().to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).unwrap() {
+            let f = f.unwrap().path();
+            if f.is_dir() {
+                dirs.push(f);
+                continue;
+            }
+            // The lock is empty.
+            let Ok(mut v) = serde_json::from_slice::<Value>(&std::fs::read(&f).unwrap()) else {
+                continue;
+            };
+            if let Some(n) = v.get_mut("news").and_then(Value::as_object_mut) {
+                changed += usize::from(n.remove("first").is_some());
+                std::fs::write(&f, v.to_string()).unwrap();
+            }
+        }
+    }
+    assert_eq!(changed, 5);
+    s.restart();
+    silent_one_sees(&mut s, "connection");
+    s.pass(60);
+    third.sees(&s, dev(TV), "connection");
+    s.pass(HOUR);
+    quiet(&s);
+    s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
     s.pass(HOUR);
     let d = only(&s, "device_returned");
     assert!(d.summary.contains("35 days"), "{}", d.summary);
