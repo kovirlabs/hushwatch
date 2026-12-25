@@ -8,7 +8,7 @@ const TICK: f64 = 10.0;
 
 fn warmed(seed: u64) -> (HostReflex<1>, Rng, f64) {
     let mut r = Rng(seed);
-    let mut h = host();
+    let mut h = host::<1>();
     let mut t = 0.0;
     for _ in 0..9000 {
         h.tick(Now(at(t)), [20.0 + r.gauss()]);
@@ -18,26 +18,13 @@ fn warmed(seed: u64) -> (HostReflex<1>, Rng, f64) {
 }
 
 #[test]
-fn steady_noise_never_acts() {
+fn a_burst_is_watched_within_a_minute_and_no_more() {
     for seed in 0..50 {
-        let (mut h, mut r, mut t) = warmed(seed);
-        for _ in 0..8640 {
-            h.tick(Now(at(t)), [20.0 + r.gauss()]);
-            assert_ne!(h.level(Now(at(t))), Level::Act, "seed {seed}");
-            t += TICK;
-        }
-    }
-}
-
-#[test]
-fn a_burst_acts_within_a_minute() {
-    for seed in 0..50 {
-        let (mut h, mut r, mut t) = warmed(seed);
-        let start = t;
-        while h.level(Now(at(t))) != Level::Act {
-            t += TICK;
-            assert!(t - start <= 60.0, "seed {seed}");
-            h.tick(Now(at(t)), [40.0 + r.gauss()]);
+        let (mut h, mut r, t) = warmed(seed);
+        for i in 1..=360 {
+            let now = Now(at(t + f64::from(i) * TICK));
+            h.tick(now, [40.0 + r.gauss()]);
+            assert!(i < 6 || h.level(now) == Level::Watch, "seed {seed}");
         }
     }
 }
@@ -76,7 +63,7 @@ fn calm_brings_it_down_again() {
         h.tick(Now(at(t)), [40.0]);
         t += TICK;
     }
-    assert_eq!(h.level(Now(at(t - TICK))), Level::Act);
+    assert_eq!(h.level(Now(at(t - TICK))), Level::Watch);
     for _ in 0..180 {
         h.tick(Now(at(t)), [20.0 + r.gauss()]);
         t += TICK;
@@ -88,30 +75,31 @@ fn calm_brings_it_down_again() {
 /// has to reach the upper threshold again.
 #[test]
 fn an_old_level_does_not_help_a_weak_event() {
-    let mut h = host();
+    let mut h = host::<1>();
     assert_eq!(hit(&mut h, 0.0, Evidence::one_way(4.0)), Level::Watch);
     assert_eq!(hit(&mut h, 1000.0, Evidence::one_way(3.0)), Level::Quiet);
-    let mut h = host();
+    let mut h = host::<1>();
     hit(&mut h, 0.0, Evidence::exchange(20.0));
     assert_eq!(hit(&mut h, 31.0, Evidence::exchange(1.0)), Level::Act);
     assert_eq!(hit(&mut h, 600.0, Evidence::exchange(4.0)), Level::Watch);
 }
 
-/// Something new that stays is accepted after `max_freeze` ticks, not before.
+/// Something new that stays is learned after `max_freeze` ticks, not before. The slow
+/// detector goes on for some hours.
 #[test]
 fn a_change_that_stays_becomes_usual() {
     let (mut h, mut r, mut t) = warmed(5);
     let mut last = 0;
     for i in 0..10_000 {
         h.tick(Now(at(t)), [40.0 + r.gauss()]);
-        let act = h.level(Now(at(t))) == Level::Act;
-        assert!(act || !(10..360).contains(&i), "tick {i}");
-        if act {
+        let watched = h.level(Now(at(t))) == Level::Watch;
+        assert!(watched || !(10..360).contains(&i), "tick {i}");
+        if watched {
             last = i;
         }
         t += TICK;
     }
-    assert!(last < 3000, "still at Act at tick {last}");
+    assert!(last < 7200, "still at Watch at tick {last}");
 }
 
 #[test]
@@ -126,25 +114,25 @@ fn bad_numbers_do_not_spoil_a_baseline() {
         h.tick(Now(at(t)), [40.0 + r.gauss()]);
         t += TICK;
     }
-    assert_eq!(h.level(Now(at(t - TICK))), Level::Act);
+    assert_eq!(h.level(Now(at(t - TICK))), Level::Watch);
 }
 
 /// The charges that `deploy/decoys` writes, with the default settings.
 #[test]
 fn events_of_a_decoy() {
     // A touch: Watch at once, Quiet after 208 seconds.
-    let mut h = host();
+    let mut h = host::<1>();
     assert_eq!(hit(&mut h, 0.0, Evidence::one_way(4.0)), Level::Watch);
     assert_eq!(h.level(Now(at(207.0))), Level::Watch);
     assert_eq!(h.level(Now(at(209.0))), Level::Quiet);
     // A touch and one login attempt: Watch.
-    let mut h = host();
+    let mut h = host::<1>();
     hit(&mut h, 0.0, Evidence::one_way(4.0));
     hit(&mut h, 1.0, Evidence::exchange(6.0));
     h.tick(Now(at(40.0)), [0.0]);
     assert_eq!(h.level(Now(at(40.0))), Level::Watch);
-    // A planted name: Act at the first tick after the cooldown.
-    let mut h = host();
+    // A planted name: Act when the cooldown is over, and the next tick tells it.
+    let mut h = host::<1>();
     assert_eq!(hit(&mut h, 0.0, Evidence::exchange(16.0)), Level::Watch);
     h.tick(Now(at(29.0)), [0.0]);
     assert_eq!(h.level(Now(at(29.0))), Level::Watch);
@@ -187,17 +175,17 @@ fn one_packet_stays_below_watch() {
         rare_on_network: true,
         fanout: u32::MAX,
     };
-    let mut h = host();
+    let mut h = host::<1>();
     let e = Evidence::one_way(Weights::default().score(worst));
     assert_eq!(hit(&mut h, 0.0, e), Level::Quiet);
 }
 
 #[test]
 fn settings_that_cannot_work_are_refused() {
-    let good = Settings::new([feature(Basis::OneWay)]);
+    let good = Settings::new([0.1]);
     assert!(Config::new(good.clone()).is_ok());
     let bad: [fn(&mut Settings<1>); 12] = [
-        |s| s.features[0].min_std = 0.0,
+        |s| s.min_std[0] = 0.0,
         |s| s.tau = 0.0,
         |s| s.tau = f64::NAN,
         |s| s.watch_off = 4.0,
@@ -215,4 +203,25 @@ fn settings_that_cannot_work_are_refused() {
         f(&mut s);
         assert!(Config::new(s).is_err(), "{i}");
     }
+}
+
+/// The step up to Act follows from the proofs and the time, not from who looks.
+#[test]
+fn act_comes_by_itself() {
+    let mut h = host::<1>();
+    hit(&mut h, 0.0, Evidence::exchange(16.0));
+    let mut other = h.clone();
+    for (secs, level) in [
+        (29.9, Level::Watch),
+        (30.0, Level::Act),
+        (348.0, Level::Act),
+        (350.0, Level::Watch),
+    ] {
+        assert_eq!(h.level(Now(at(secs))), level, "{secs}");
+        other.tick(Now(at(secs)), [0.0]);
+        assert_eq!(other.level(Now(at(secs))), level, "{secs}");
+    }
+    // From Watch it takes the upper threshold again, and a cooldown after Act.
+    assert_eq!(hit(&mut h, 350.0, Evidence::exchange(4.0)), Level::Watch);
+    assert_eq!(hit(&mut h, 351.0, Evidence::exchange(4.0)), Level::Act);
 }

@@ -2,6 +2,7 @@
 
 use crate::Now;
 use crate::config::{Config, Drain};
+use crate::evidence::Proof;
 
 /// Time that only goes forward. If the clock is put back, no time passes at that
 /// moment, and it goes on from there. While that does not happen it is the clock's.
@@ -43,6 +44,10 @@ struct Charge {
 }
 
 impl Charge {
+    fn new(t: i64) -> Charge {
+        Charge { sum: 0.0, mark: t }
+    }
+
     /// The sum by the mark that belongs to `t`, that mark, and by how much a
     /// charge of 1 at `t` counts there.
     fn at(&self, d: &Drain, t: i64) -> (f64, i64, f64) {
@@ -82,76 +87,123 @@ pub enum Level {
     Act,
 }
 
-/// Charge from one kind of evidence, and the level it has led to.
+/// Charge from anything at all. There is no Act here: it is watched, or not.
 #[derive(Debug, Clone)]
-pub(crate) struct Track {
+pub(crate) struct Heat {
     clock: Clock,
     charge: Charge,
-    level: Level,
-    /// The last step up.
-    up: i64,
+    watch: bool,
 }
 
-impl Track {
-    pub(crate) fn new(now: Now) -> Track {
+impl Heat {
+    pub(crate) fn new(now: Now) -> Heat {
         let clock = Clock::new(now);
-        Track {
+        let charge = Charge::new(clock.t);
+        Heat {
             clock,
-            charge: Charge {
-                sum: 0.0,
-                mark: clock.t,
-            },
-            level: Level::Quiet,
-            up: clock.t,
+            charge,
+            watch: false,
         }
     }
 
-    /// The level as it is now, after draining. Changes nothing.
-    pub(crate) fn level<const N: usize>(&self, cfg: &Config<N>, now: Now) -> Level {
+    pub(crate) fn watched<const N: usize>(&self, cfg: &Config<N>, now: Now) -> bool {
         let t = self.clock.peek(now);
-        let holds = |off| self.charge.reaches(&cfg.drain, t, off);
-        if self.level == Level::Act && holds(cfg.set.act_off) {
-            Level::Act
-        } else if self.level >= Level::Watch && holds(cfg.set.watch_off) {
-            Level::Watch
-        } else {
-            Level::Quiet
-        }
+        self.watch && self.charge.reaches(&cfg.drain, t, cfg.set.watch_off)
     }
 
     pub(crate) fn value<const N: usize>(&self, cfg: &Config<N>, now: Now) -> f64 {
         self.charge.value(&cfg.drain, self.clock.peek(now))
     }
 
-    /// Drains, then adds, then takes at most one step up, and none above `top`.
     pub(crate) fn add<const N: usize>(
         &mut self,
         cfg: &Config<N>,
         now: Now,
         age: i64,
         charge: f64,
-        top: Level,
-    ) -> Level {
-        // First what has drained away until now: otherwise the level would depend
-        // on how often somebody looked.
-        let before = self.level(cfg, now);
+    ) -> bool {
+        // First what has drained away until now: otherwise it would depend on how
+        // often somebody looked.
+        let before = self.watched(cfg, now);
         let t = self.clock.go(now);
         self.charge.add(&cfg.drain, t, age, charge, cfg.set.most);
-        let reaches = |on| self.charge.reaches(&cfg.drain, t, on);
-        self.level = match before {
-            Level::Quiet if reaches(cfg.set.watch_on) => Level::Watch,
-            Level::Watch
-                if top == Level::Act
-                    && reaches(cfg.set.act_on)
-                    && t.saturating_sub(self.up) >= cfg.cooldown =>
-            {
-                Level::Act
-            }
-            same => same,
-        };
-        if self.level > before {
-            self.up = t;
+        self.watch = before || self.charge.reaches(&cfg.drain, t, cfg.set.watch_on);
+        self.watch
+    }
+}
+
+/// Charge from proof alone, and the way up to Act.
+///
+/// The level follows from the proofs and the time, and from nothing else: the step
+/// up to Act comes when the cooldown is over, whether or not somebody looks.
+#[derive(Debug, Clone)]
+pub(crate) struct Proven {
+    clock: Clock,
+    charge: Charge,
+    /// When the last proof came, and the level then, before the step to Act.
+    since: i64,
+    level: Level,
+    /// The last step up.
+    up: i64,
+}
+
+impl Proven {
+    pub(crate) fn new(now: Now) -> Proven {
+        let clock = Clock::new(now);
+        Proven {
+            clock,
+            charge: Charge::new(clock.t),
+            since: clock.t,
+            level: Level::Quiet,
+            up: clock.t,
         }
-        self.level
+    }
+
+    /// Lets time pass, and does nothing else. Needed only for a clock that is put
+    /// back when there is no proof for long.
+    pub(crate) fn pass(&mut self, now: Now) {
+        self.clock.go(now);
+    }
+
+    pub(crate) fn level<const N: usize>(&self, cfg: &Config<N>, now: Now) -> Level {
+        self.level_at(cfg, self.clock.peek(now)).0
+    }
+
+    pub(crate) fn value<const N: usize>(&self, cfg: &Config<N>, now: Now) -> f64 {
+        self.charge.value(&cfg.drain, self.clock.peek(now))
+    }
+
+    /// The level at `t`, which is not before `since`, and when the last step up was.
+    fn level_at<const N: usize>(&self, cfg: &Config<N>, t: i64) -> (Level, i64) {
+        let reaches = |t, threshold| self.charge.reaches(&cfg.drain, t, threshold);
+        let (mut level, mut up) = (self.level, self.up);
+        let step = self.since.max(up.saturating_add(cfg.cooldown));
+        if level == Level::Watch && t >= step && reaches(step, cfg.set.act_on) {
+            (level, up) = (Level::Act, step);
+        }
+        if level == Level::Act && !reaches(t, cfg.set.act_off) {
+            level = Level::Watch;
+        }
+        if level == Level::Watch && !reaches(t, cfg.set.watch_off) {
+            level = Level::Quiet;
+        }
+        (level, up)
+    }
+
+    pub(crate) fn add<const N: usize>(
+        &mut self,
+        cfg: &Config<N>,
+        now: Now,
+        age: i64,
+        proof: Proof,
+    ) {
+        let t = self.clock.go(now);
+        (self.level, self.up) = self.level_at(cfg, t);
+        self.since = t;
+        self.charge
+            .add(&cfg.drain, t, age, proof.charge(), cfg.set.most);
+        if self.level == Level::Quiet && self.charge.reaches(&cfg.drain, t, cfg.set.watch_on) {
+            (self.level, self.up) = (Level::Watch, t);
+        }
     }
 }

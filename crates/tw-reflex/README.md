@@ -7,10 +7,10 @@ in memory, reads no clock, does no input or output and has no dependencies.
 
 ```rust
 use std::sync::Arc;
-use tw_reflex::{Basis, Config, Evidence, Feature, HostReflex, Level, Now, Settings};
+use tw_reflex::{Config, Evidence, HostReflex, Level, Now, Settings};
 
-let feature = Feature { min_std: 0.25, basis: Basis::OneWay };
-let config = Arc::new(Config::new(Settings::new([feature]))?);
+// One number is sampled; 0.25 is the smallest spread to reckon with.
+let config = Arc::new(Config::new(Settings::new([0.25]))?);
 let mut host = HostReflex::new(config, Now(clock));
 
 host.event(Now(clock), time_in_event, Evidence::one_way(4.0));   // a touch
@@ -32,13 +32,24 @@ made without saying what it rests on:
 | `OneWay` | could be made without ever receiving an answer | SYN, UDP, ping, touch or sweep of a decoy, connection without an answer, silence | Watch at most |
 | `Exchange` | the source had to receive our answers | login attempt over TCP, use of a planted name in one | Act |
 
-Act depends on `Exchange` alone: that charge has a track of its own, which other
-evidence does not touch. So forged events
+Act depends on `Exchange` events alone. That charge has a track of its own, which
+takes nothing else. So forged events
 
 - never bring Act about, not even as a part of what is needed;
 - never hasten, delay or end it;
 - never lower the level that a host has without them;
 - neither stop a baseline from learning nor use up the time for which it is stopped.
+
+## Unusual traffic is watched
+
+What `tick` is given leads to Watch at most, however unusual it is and whatever it
+is made of. It has no way to the track that decides about Act: that takes a type
+which only `Evidence::exchange` makes. Events lead to Act at the same moment with
+any samples or none. A tick only tells that track the time.
+
+The step up to Act follows from the proofs and the time: it comes when the
+`cooldown` (30 s) after the step to Watch is over, if there is enough charge then.
+`level` has it at once, and a `Transition` tells it at the next call.
 
 ## Time
 
@@ -51,21 +62,6 @@ evidence does not touch. So forged events
 - If the clock is put back, no time passes at that moment and it goes on from
   there. If it leaps ahead, charge drains, and nothing is blocked afterwards.
 
-## Coming back
-
-A host that was off for a night has learned silence as usual, and its first traffic
-stands out. That brings Watch, and proves nothing:
-
-- The highest level that was usual is remembered for 35 days (`remember`) after a
-  sample last reached it, which covers a holiday and what runs once a month. Only
-  what also stands out from that level can lead to Act.
-- In the first day of a host (`known_after`) samples prove nothing, because nobody
-  knows yet what it does by night. Completed exchanges that are reported as events
-  count from the beginning.
-
-So a burst well above the old level leads to Act, also right after a silence. A host
-that does less for good gets used to it as before.
-
 ## Limits
 
 - **`Exchange` is only as good as who saw it.** If the other end is ours, such as
@@ -73,9 +69,11 @@ that does less for good gets used to it as before.
   on the same segment may have forged *both* sides of it.
 - **Somebody who takes over an address** on the local network (ARP spoofing, or
   while its owner is off) can complete an exchange in its name.
-- **Traffic that anybody can make also trains.** A `OneWay` feature can be taught by
-  forged traffic that much is usual, and a real rise then no longer brings
-  Watch. A test shows it. Act is not affected.
+- **Somebody who steers a host's traffic, or forges it, can hide from Watch:** by
+  raising it a little every day; by keeping it up until it is usual; by letting it go
+  up and down, after which a burst of a minute no longer stands out; and by staying
+  within about three spreads of the usual. In all but the first and the last, the
+  host is at Watch on the way there. Tests show it. Act is not affected.
 - **Forged events can bring any host to Watch and keep it there.**
 - **Watch, in two cases, can come slightly later with forged events:** through
   `Pending`, by rounding and by what drains within the tolerance for the start
@@ -83,15 +81,14 @@ that does less for good gets used to it as before.
   the time in between is then reckoned from more points. Act is exact in both.
 - **A host first heard of through forged events** begins to learn then. If it is
   ticked with zeros until the real one appears, that one stands out.
-- **Something that lasts becomes usual** after `max_freeze` ticks (an hour), and is
-  then remembered: the same again within 35 days is no more than Watch.
-- **A host that now does less** can go back up to its old level for 35 days with
-  no more than Watch.
-- **A host that was away for longer than 35 days**, that was on for less than ten
-  minutes before its first long silence, or that was idle for the whole first day
-  can reach Act by its usual traffic.
-- **The baselines know no time of day.** Silence is no more than Watch, and so is
-  coming back, which can bring Watch every morning.
+- **Something that lasts becomes usual.** Learning goes on after `max_freeze` ticks
+  (an hour). With generated noise, Watch then came and went for 10 to 18 hours,
+  until the slow detector had learned it, too.
+- **The baselines know no time of day.** Silence brings Watch, and so does coming back:
+  after 5 hours of silence or more, it came and went for 8 to 15 hours. For a host
+  that is off every night, Watch by its samples says little.
+- **A new host is not scored** for its first 60 samples (10 minutes), and not for slow
+  drift for the first 360 (an hour). Events count from the beginning.
 - **The default settings were tried on generated noise only.** No rate of false
   alarms and no speed was measured.
 - Exponentials may differ in the last digit from one platform to another, so

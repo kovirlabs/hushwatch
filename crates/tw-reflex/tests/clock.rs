@@ -9,7 +9,7 @@ const DAY: i64 = 86_400 * SECOND;
 /// One event a day ahead used to drain all charge and to block every step up.
 #[test]
 fn an_event_from_the_future_changes_nothing_but_its_own_charge() {
-    let (mut a, mut b) = (host(), host());
+    let (mut a, mut b) = (host::<1>(), host::<1>());
     hit(&mut a, 0.0, Evidence::exchange(4.0));
     hit(&mut b, 0.0, Evidence::exchange(4.0));
     b.event(Now(at(0.0)), at(0.0) + DAY, Evidence::one_way(4.0));
@@ -31,7 +31,7 @@ fn an_event_from_the_future_changes_nothing_but_its_own_charge() {
 #[test]
 fn an_event_from_the_future_is_worth_no_more_than_another() {
     for ahead in [1, SECOND, 200 * SECOND, DAY, i64::MAX - T0] {
-        let mut h = host();
+        let mut h = host::<1>();
         let t = h.event(Now(T0), T0 + ahead, Evidence::exchange(5.0));
         assert!((t.unwrap().proven - 5.0).abs() < 1e-9, "{ahead}");
         // 5 is below 2 after 275 seconds.
@@ -43,7 +43,7 @@ fn an_event_from_the_future_is_worth_no_more_than_another() {
 /// Proven evidence with a time ahead counts as if it had just happened.
 #[test]
 fn a_real_attack_with_times_ahead_still_acts() {
-    let mut h = host();
+    let mut h = host::<1>();
     for i in 0..10 {
         let t = at(f64::from(i) * 10.0);
         h.event(Now(t), t + 30 * DAY, Evidence::exchange(6.0));
@@ -54,7 +54,7 @@ fn a_real_attack_with_times_ahead_still_acts() {
 #[test]
 fn late_evidence_counts_with_what_is_left_of_it() {
     // In order, or all at once four minutes later: the same charge.
-    let (mut a, mut b) = (host(), host());
+    let (mut a, mut b) = (host::<1>(), host::<1>());
     let now = Now(at(240.0));
     let e = Evidence::exchange(2.0);
     hit(&mut a, 0.0, e);
@@ -72,7 +72,7 @@ fn late_evidence_counts_with_what_is_left_of_it() {
 /// A sensor whose clock is a day behind makes evidence weaker, not worthless.
 #[test]
 fn a_sensor_with_a_clock_behind_is_not_ignored() {
-    let mut h = host();
+    let mut h = host::<1>();
     for i in 0..60 {
         let t = at(f64::from(i) * 10.0);
         h.event(Now(t), t - DAY, Evidence::exchange(6.0));
@@ -85,7 +85,7 @@ fn a_sensor_with_a_clock_behind_is_not_ignored() {
 /// for that day to come again.
 #[test]
 fn a_clock_that_is_put_back() {
-    let mut h = host();
+    let mut h = host::<1>();
     let wrong = |s: f64| at(s) + DAY;
     for s in [0.0, 31.0] {
         h.event(Now(wrong(s)), wrong(s), Evidence::exchange(12.0));
@@ -106,7 +106,7 @@ fn a_clock_that_is_put_back() {
 #[test]
 fn a_clock_that_leaps_ahead() {
     for leap in [DAY, 4000 * DAY, i64::MAX] {
-        let mut h = host();
+        let mut h = host::<1>();
         hit(&mut h, 0.0, Evidence::exchange(12.0));
         h.tick(Now(T0.saturating_add(leap)), [0.0]);
         assert_eq!(h.level(Now(T0.saturating_add(leap))), Level::Quiet);
@@ -122,7 +122,7 @@ fn a_clock_that_leaps_ahead() {
 fn looking_changes_nothing() {
     for seed in 0..200 {
         let mut r = Rng(seed);
-        let (mut a, mut b) = (host(), host());
+        let (mut a, mut b) = (host::<1>(), host::<1>());
         let mut t = 0.0;
         for _ in 0..500 {
             t += r.unit() * 200.0;

@@ -8,9 +8,10 @@
 //! **What can be forged.** Whoever is on the network can send packets in
 //! another's name. So all evidence says what it rests on ([`Basis`]). What needs
 //! no answer from its source may raise a host to Watch and never to Act, however
-//! much of it there is. Act looks at completed exchanges alone, in a track
-//! ([`HostReflex`]) that other evidence does not touch: forged events cannot
-//! bring Act about, nor hasten, delay or end it.
+//! much of it there is. Neither may unusual traffic ([`HostReflex::tick`]). Act looks
+//! at completed exchanges alone, which are reported as events
+//! ([`HostReflex::event`]): nothing else can bring Act about, nor hasten, delay or
+//! end it.
 //!
 //! **What time it is** the caller says, from the machine's clock ([`Now`]). The
 //! time in an event only tells how old the event is, within limits. No event
@@ -24,10 +25,11 @@ mod detect;
 mod evidence;
 mod host;
 mod pending;
+mod samples;
 mod track;
 
-pub use config::{BadSetting, Config, Feature, Settings};
-pub use detect::{Baseline, Cusum, Drift};
+pub use config::{BadSetting, Config, Settings};
+pub use detect::{Baseline, Cusum};
 pub use evidence::{Basis, Evidence};
 pub use host::{HostReflex, OddTimes, Transition};
 pub use pending::{Counters, FirstPacket, How, Opened, Pending, Settled, Weights};

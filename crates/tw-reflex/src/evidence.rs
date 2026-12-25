@@ -57,6 +57,21 @@ impl Evidence {
     pub fn proven(&self) -> f64 {
         self.proven
     }
+
+    pub(crate) fn proof(&self) -> Option<Proof> {
+        (self.proven > 0.0).then_some(Proof(self.proven))
+    }
+}
+
+/// Charge from a completed exchange. Only evidence has it, so nothing else can
+/// lead to Act.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Proof(f64);
+
+impl Proof {
+    pub(crate) fn charge(self) -> f64 {
+        self.0
+    }
 }
 
 pub(crate) fn usable(x: f64) -> f64 {

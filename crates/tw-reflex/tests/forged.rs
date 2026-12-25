@@ -1,4 +1,5 @@
-//! What can be forged never leads to Act, and never helps an attacker to stay low.
+//! What can be forged, and what is only unusual, never leads to Act, and never helps
+//! an attacker to stay low.
 
 mod common;
 use common::*;
@@ -8,7 +9,7 @@ const ACT: Level = Level::Act;
 
 #[test]
 fn touches_of_three_decoys_and_a_sweep_stay_at_watch() {
-    let mut h = host();
+    let mut h = host::<1>();
     for t in [0.0, 1.0, 2.0, 35.0, 36.0, 37.0] {
         assert_eq!(hit(&mut h, t, Evidence::one_way(4.0)), Level::Watch);
     }
@@ -28,7 +29,7 @@ enum Step {
     Close(u64, i64, f64, Basis),
 }
 
-const FEATURES: [Basis; 2] = [Basis::Exchange, Basis::OneWay];
+const BASES: [Basis; 2] = [Basis::Exchange, Basis::OneWay];
 
 struct World {
     host: HostReflex<2>,
@@ -38,7 +39,7 @@ struct World {
 impl World {
     fn new(cap: usize) -> World {
         World {
-            host: HostReflex::new(config(FEATURES), Now(T0)),
+            host: host(),
             pending: Pending::new(Now(T0), cap, 300.0, 600 * SECOND, 1000, 4.0).unwrap(),
         }
     }
@@ -85,28 +86,45 @@ fn forged(r: &mut Rng, now: i64) -> Step {
     }
 }
 
+/// Any number at all, and also a host whose traffic somebody steers: usual for long,
+/// then none, a burst, or a little more than usual.
+fn samples(r: &mut Rng, mood: &mut u64) -> [f64; 2] {
+    if r.below(200) == 0 {
+        *mood = r.below(5);
+    }
+    std::array::from_fn(|_| match *mood {
+        0 | 1 => 20.0 + r.gauss(),
+        2 => 0.0,
+        3 => 500.0 * r.unit(),
+        _ => match r.below(4) {
+            0 => f64::from_bits(r.next()),
+            1 => [f64::NAN, f64::INFINITY, -1e200, 1e150][r.below(4) as usize],
+            _ => 22.0 + r.gauss(),
+        },
+    })
+}
+
+/// A clock that is mostly right, but is put back or ahead at times.
+fn jump(r: &mut Rng) -> i64 {
+    match r.below(300) {
+        0 => -(r.below(90_000) as i64) * SECOND,
+        1 => r.below(90_000) as i64 * SECOND,
+        _ => r.below(12 * SECOND as u64) as i64,
+    }
+}
+
 #[test]
-fn no_forged_events_lead_to_act() {
+fn no_samples_and_no_forged_events_lead_to_act() {
     for seed in 0..300 {
         let mut r = Rng(seed);
         let mut w = World::new(4);
-        let mut now = T0;
-        let mut watched = false;
-        for i in 0..3000 {
-            // Also a clock that is put back or ahead.
-            now += match r.below(300) {
-                0 => -(r.below(90_000) as i64) * SECOND,
-                1 => r.below(90_000) as i64 * SECOND,
-                _ => r.below(12 * SECOND as u64) as i64,
-            };
-            let s = if r.below(4) == 0 {
-                // Traffic that anybody can make goes up and down at will; what
-                // rests on completed exchanges stays as usual, or stops.
-                let usual = if r.below(9) == 0 { 0.0 } else { 20.0 };
-                let flood = if i % 1000 > 900 { 500.0 } else { 5.0 };
-                Step::Tick([usual, flood + r.gauss()])
-            } else {
+        let (mut now, mut mood, mut watched) = (T0, 0, false);
+        for _ in 0..4000 {
+            now += jump(&mut r);
+            let s = if r.below(3) == 0 {
                 forged(&mut r, now)
+            } else {
+                Step::Tick(samples(&mut r, &mut mood))
             };
             let level = w.go(now, s);
             assert_ne!(level, ACT, "seed {seed}");
@@ -116,10 +134,58 @@ fn no_forged_events_lead_to_act() {
     }
 }
 
+/// Three hosts with the same proofs: one with nothing else and no tick at all, one
+/// that is ticked with zeros, and one with any samples and forged events. With a
+/// clock that is put back, only the last two: a tick also tells what time it is.
+#[test]
+fn proof_leads_to_act_exactly_as_without_samples() {
+    let (mut acts, mut other) = (0, 0);
+    for seed in 0..600 {
+        let mut r = Rng(seed);
+        let jumps = seed % 2 == 0;
+        let (mut bare, mut quiet, mut noisy) = (host::<2>(), host::<2>(), World::new(4));
+        let (mut now, mut mood) = (T0, 0);
+        for _ in 0..1500 {
+            now += if jumps {
+                jump(&mut r)
+            } else {
+                r.below(25 * SECOND as u64) as i64
+            };
+            let n = Now(now);
+            match r.below(8) {
+                0 => {
+                    let (at, e) = (r.stamp(now), Evidence::exchange(r.unit() * 7.0));
+                    bare.event(n, at, e);
+                    quiet.event(n, at, e);
+                    noisy.go(now, Step::Event(at, e));
+                }
+                1..5 => {
+                    quiet.tick(n, [0.0; 2]);
+                    noisy.go(now, Step::Tick(samples(&mut r, &mut mood)));
+                }
+                _ => {
+                    noisy.go(now, forged(&mut r, now));
+                }
+            }
+            let (q, l) = (quiet.level(n), noisy.host.level(n));
+            assert_eq!(q == ACT, l == ACT, "seed {seed}: Act differs");
+            // Nor do samples take anything away from Watch.
+            assert!(l >= q, "seed {seed}");
+            if !jumps {
+                assert_eq!(bare.level(n) == ACT, l == ACT, "seed {seed}: no ticks");
+                assert!(l >= bare.level(n), "seed {seed}");
+            }
+            acts += usize::from(l == ACT);
+            other += usize::from(l != ACT);
+        }
+    }
+    assert!(acts > 10_000 && other > 10_000, "{acts} {other}");
+}
+
 fn real(r: &mut Rng, now: i64) -> Step {
     let key = r.below(6);
     let start = now / (300 * SECOND) * (300 * SECOND) + r.below(3) as i64 * 900;
-    let basis = FEATURES[r.below(2) as usize];
+    let basis = BASES[r.below(2) as usize];
     match r.below(6) {
         0 => Step::Open(key, start, r.unit() * 2.0),
         1 => Step::Close(key, start, r.unit() * 4.0, basis),
@@ -235,7 +301,7 @@ fn a_finished_record_that_nobody_answered_is_no_proof() {
 fn forged_touches_neither_stop_nor_start_learning() {
     let run = |forge: bool| {
         let mut r = Rng(7);
-        let mut h = HostReflex::new(config(FEATURES), Now(T0));
+        let mut h = host::<2>();
         let mut seen = Vec::new();
         for i in 0..10_000 {
             let t = f64::from(i) * 10.0;
@@ -244,9 +310,9 @@ fn forged_touches_neither_stop_nor_start_learning() {
             }
             // Rises, but so little that it takes the slow detector.
             let more = if i > 9000 { 1.5 } else { 0.0 };
-            let level = |h: &HostReflex<2>| h.level(Now(at(t)));
             h.tick(Now(at(t)), [20.0 + more + r.gauss(), 5.0 + r.gauss()]);
-            seen.push(level(&h) == ACT);
+            // The forged ones themselves are gone after 20 minutes.
+            seen.push(h.level(Now(at(t))) > Level::Quiet && !(8600..9950).contains(&i));
         }
         seen
     };
@@ -255,15 +321,14 @@ fn forged_touches_neither_stop_nor_start_learning() {
     assert_eq!(alone, run(true));
 }
 
-/// Where the promise ends: traffic that anybody can make can also be used to teach
-/// a baseline of such traffic that much is usual. If this test fails, the README
-/// is out of date.
+/// Where Watch ends: traffic that somebody steers can also teach what is usual. If
+/// one of these fails, the README is out of date.
 #[test]
-fn known_limit_forged_traffic_can_train_a_one_way_feature() {
+fn known_limit_traffic_that_grows_slowly_is_not_noticed() {
     const END: i32 = 110_000;
     let level = |forge: bool| {
         let mut r = Rng(1);
-        let mut h = HostReflex::new(config([Basis::OneWay]), Now(T0));
+        let mut h = host::<1>();
         let mut top = Level::Quiet;
         for i in 0..END + 10 {
             let t = Now(at(f64::from(i) * 10.0));
@@ -282,4 +347,35 @@ fn known_limit_forged_traffic_can_train_a_one_way_feature() {
     };
     assert_eq!(level(false), Level::Watch);
     assert_eq!(level(true), Level::Quiet);
+}
+
+#[test]
+fn known_limit_what_lasts_or_swings_hides_a_burst() {
+    // What the samples are for a while; whether 40 is noticed then, in a minute and
+    // in an hour.
+    let noticed = |ticks: u32, before: fn(u32) -> f64| {
+        let mut r = Rng(3);
+        let mut h = host::<1>();
+        let mut i = 0;
+        let mut go = |ticks: u32, level: &dyn Fn(u32) -> f64| {
+            let mut top = Level::Quiet;
+            for k in 0..ticks {
+                i += 1;
+                let now = Now(at(f64::from(i) * 10.0));
+                h.tick(now, [level(k) + r.gauss()]);
+                top = top.max(h.level(now));
+            }
+            top
+        };
+        go(9000, &|_| 20.0);
+        go(ticks, &before);
+        (go(6, &|_| 40.0), go(354, &|_| 40.0))
+    };
+    const NO: Level = Level::Quiet;
+    const YES: Level = Level::Watch;
+    assert_eq!(noticed(2160, |_| 20.0), (YES, YES));
+    // The same level for two days.
+    assert_eq!(noticed(17_280, |_| 40.0), (NO, NO));
+    // Up and down every minute for six hours: a short burst is hidden.
+    assert_eq!(noticed(2160, |k| f64::from(k / 6 % 2) * 40.0), (NO, YES));
 }

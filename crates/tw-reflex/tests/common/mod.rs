@@ -40,19 +40,12 @@ impl Rng {
     }
 }
 
-pub fn feature(basis: Basis) -> Feature {
-    Feature {
-        min_std: 0.1,
-        basis,
-    }
+pub fn config<const N: usize>() -> Arc<Config<N>> {
+    Arc::new(Config::new(Settings::new([0.1; N])).unwrap())
 }
 
-pub fn config<const N: usize>(basis: [Basis; N]) -> Arc<Config<N>> {
-    Arc::new(Config::new(Settings::new(basis.map(feature))).unwrap())
-}
-
-pub fn host() -> HostReflex<1> {
-    HostReflex::new(config([Basis::Exchange]), Now(T0))
+pub fn host<const N: usize>() -> HostReflex<N> {
+    HostReflex::new(config(), Now(T0))
 }
 
 /// `T0` and so many seconds.

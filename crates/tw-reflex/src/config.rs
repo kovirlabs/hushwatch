@@ -1,22 +1,12 @@
 //! Settings. The defaults were tried on generated noise only.
 
 use crate::SECOND;
-use crate::evidence::Basis;
-
-/// One number that is sampled for a host at every tick.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Feature {
-    /// The smallest spread to reckon with, so that a very steady host does not
-    /// stand out by a trifle.
-    pub min_std: f64,
-    /// [`Basis::Exchange`] only if completed exchanges alone go into the number.
-    /// A count of all connections, or of failed ones, is [`Basis::OneWay`].
-    pub basis: Basis,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings<const N: usize> {
-    pub features: [Feature; N],
+    /// For each number that is sampled at a tick, the smallest spread to reckon with,
+    /// so that a very steady host does not stand out by a trifle.
+    pub min_std: [f64; N],
     /// Weight of a new sample in the baseline for sudden changes.
     pub fast_alpha: f64,
     /// The same in the baseline for slow drift.
@@ -50,17 +40,12 @@ pub struct Settings<const N: usize> {
     pub max_age: f64,
     /// Ticks after which a baseline learns again although something is odd.
     pub max_freeze: u32,
-    /// Ticks for which the highest usual level is remembered after it was last
-    /// seen. Up to it, samples prove nothing.
-    pub remember: u32,
-    /// Ticks before samples of a host can prove anything.
-    pub known_after: u32,
 }
 
 impl<const N: usize> Settings<N> {
-    pub fn new(features: [Feature; N]) -> Self {
+    pub fn new(min_std: [f64; N]) -> Self {
         Settings {
-            features,
+            min_std,
             fast_alpha: 0.02,
             slow_alpha: 0.0005,
             fast_warmup: 60,
@@ -80,8 +65,6 @@ impl<const N: usize> Settings<N> {
             cooldown: 30.0,
             max_age: 300.0,
             max_freeze: 360,
-            remember: 35 * 8640, // 35 days: a holiday, or what runs once a month
-            known_after: 8640,   // a day, so that a night is part of it
         }
     }
 }
@@ -143,7 +126,7 @@ impl<const N: usize> Config<N> {
         let positive = |x: f64| x > 0.0 && x.is_finite();
         let share = |a: f64| a > 0.0 && a <= 1.0;
         need(
-            s.features.iter().all(|f| positive(f.min_std)),
+            s.min_std.iter().all(|x| positive(*x)),
             "min_std must be above 0",
         )?;
         need(
