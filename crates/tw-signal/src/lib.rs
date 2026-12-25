@@ -43,10 +43,12 @@ mod day;
 mod facts;
 mod fade;
 mod follow;
+mod growth;
 mod habit;
 mod job;
 mod key;
 mod list;
+mod slow;
 mod store;
 mod told;
 
@@ -55,6 +57,9 @@ pub use baseline::{Baseline, Level, SLOTS, slot};
 pub use book::Book;
 pub use key::{Feature, Key, Kind};
 pub use list::list;
+pub use slow::Settings as Slow;
+#[doc(hidden)]
+pub use slow::scores;
 pub use store::{Series, Store};
 pub use told::{Handed, Watcher, absent};
 

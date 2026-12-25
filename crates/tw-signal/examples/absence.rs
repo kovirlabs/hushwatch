@@ -7,7 +7,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use tw_event::{Event, Source};
 use tw_ingest::{Format, read_line};
-use tw_signal::{Absence, Book, Settings, Site, Watcher, Witness};
+use tw_signal::{Absence, Book, Settings, Site, Slow, Watcher, Witness};
 
 const SECOND: i64 = 1_000_000;
 const MINUTE: i64 = 60 * SECOND;
@@ -99,7 +99,7 @@ fn run(what: &str, hosts: u32, asks: u32, agents: u32) -> Value {
         }
     }
     let before = memory("VmRSS");
-    let watcher = Watcher::open(dir.path(), Absence::default(), &book).unwrap();
+    let watcher = Watcher::open(dir.path(), Absence::default(), Slow::default(), &book).unwrap();
     let at = |m: u64| now + Duration::from_secs(60 * m);
     let look = |wall: i64, m: u64| {
         let t = Instant::now();

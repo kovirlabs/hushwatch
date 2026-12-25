@@ -136,11 +136,11 @@ fn series(c: &str, only: &str) -> Result<(), String> {
 fn absence(c: &str) -> Result<(), String> {
     use std::io::Write;
     let c = Config::read(Path::new(c))?;
-    if !c.series.enabled || !c.absence.enabled {
-        return Err("it needs [series] enabled and [absence] enabled".into());
+    if !c.series.enabled || !(c.absence.enabled || c.slow.enabled) {
+        return Err("it needs [series] enabled, and [absence] or [slow] enabled".into());
     }
     let site = hushwatch_engine::series::site(&c);
-    let list = tw_signal::absent(&c.state, &c.series, &c.absence, &site)?;
+    let list = tw_signal::absent(&c.state, &c.series, &c.absence, &c.slow, &site)?;
     let _ = std::io::stdout().write_all(list.as_bytes());
     Ok(())
 }

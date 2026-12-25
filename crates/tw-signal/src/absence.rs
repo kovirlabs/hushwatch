@@ -159,10 +159,15 @@ pub(crate) enum What {
     Fading,
     /// Lines come and are of no use.
     Input,
+    /// More is sent to the outside than before: see [`crate::slow`].
+    Upload,
+    /// The same over UDP, where a packet can fake the answer. By itself, so that
+    /// nothing forged stands in the way of what is proved.
+    UploadLoosely,
 }
 
 impl What {
-    pub const ALL: [What; 7] = [
+    pub const ALL: [What; 9] = [
         What::Agent,
         What::Lookups,
         What::Sensor,
@@ -170,6 +175,8 @@ impl What {
         What::Job,
         What::Fading,
         What::Input,
+        What::Upload,
+        What::UploadLoosely,
     ];
 
     pub fn rule(self) -> &'static str {
@@ -181,6 +188,8 @@ impl What {
             What::Job => "job_missed",
             What::Fading => "fading",
             What::Input => "input_unusable",
+            What::Upload => "slow_upload",
+            What::UploadLoosely => "slow_upload_udp",
         }
     }
 }

@@ -9,13 +9,15 @@ use crate::absence::{Findings, Judged, Learned, Settings, Silence, What, look};
 use crate::book::{Book, date, read as read_files};
 use crate::follow::Follow;
 use crate::key::Key;
-use crate::{HOUR, MINUTE, Site};
+use crate::slow::{self, Found, Look, Pairs, Upload, Uploads, uploads};
+use crate::{DAY, HOUR, MINUTE, Site};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -34,6 +36,8 @@ const ITEMS: usize = 20;
 /// So many at once are one report.
 const TOGETHER: usize = 3;
 const VERSION: u8 = 1;
+/// Days without a sign of it after which the same upload is news again.
+const NEWS_AGAIN: i64 = 30;
 const MAX_FILE: u64 = 64 << 20;
 
 /// A silence that was found.
@@ -82,6 +86,8 @@ struct Inner {
     changed: bool,
     looked: Option<Instant>,
     learned: Learned,
+    /// What was found in the whole days before that day.
+    uploads: Option<(i64, Uploads)>,
     /// Why nothing can be said now.
     waits: Option<&'static str>,
     /// Since when that is so, without a look in between.
@@ -96,6 +102,7 @@ struct Inner {
 pub struct Watcher {
     path: PathBuf,
     set: Settings,
+    slow: slow::Settings,
     zone: TimeZone,
     inner: Mutex<Inner>,
 }
@@ -247,7 +254,7 @@ fn one(s: &Silence) -> Report {
                 s.key, s.left
             ),
         ),
-        (What::Input, _) => (2, name.clone()),
+        (What::Input | What::Upload | What::UploadLoosely, _) => (2, name.clone()),
     };
     Report {
         what: s.what,
@@ -261,6 +268,117 @@ fn one(s: &Silence) -> Report {
             What::Stream => std::iter::once(&s.key).chain(&s.with).cloned().collect(),
             _ => vec![s.key.clone()],
         },
+    }
+}
+
+fn mb(n: f64) -> String {
+    if n < 10.0 {
+        format!("{n:.1} MB")
+    } else {
+        format!("{n:.0} MB")
+    }
+}
+
+fn rule_of(u: &Upload) -> What {
+    if u.loosely {
+        What::UploadLoosely
+    } else {
+        What::Upload
+    }
+}
+
+fn found(f: &Found) -> String {
+    let since = date(f.since * DAY);
+    let (usual, now) = (f.usual, mb(f.now));
+    match f.look {
+        Look::Address(to) if usual < 0.05 => {
+            format!("about {now} a day to {to}, which got next to nothing before {since}")
+        }
+        Look::Address(to) => format!(
+            "about {now} a day to {to} since {since}, where {} were usual",
+            mb(usual)
+        ),
+        Look::Hours => format!(
+            "something in many hours that used to be empty, since about {since} ({:.0} percent of the hours have moved up, {usual:.0} are too many)",
+            f.now
+        ),
+        Look::Days => format!(
+            "about {now} a day since {since}, where on three of four days there was no more than {}",
+            mb(usual)
+        ),
+    }
+}
+
+/// Whom a finding is about: the device, or the pair.
+fn whom(host: IpAddr, f: &Found) -> Key {
+    match f.look {
+        Look::Address(to) => Key::Pair(host, to),
+        _ => Key::Host(host),
+    }
+}
+
+/// The report about what a device sends. `day` is that on which it was found.
+fn upload(u: &Upload, day: i64) -> Report {
+    let all: Vec<String> = u.found.iter().take(ITEMS).map(found).collect();
+    let more = u.found.len().saturating_sub(ITEMS);
+    let more = if more > 0 {
+        format!("; and {more} more")
+    } else {
+        String::new()
+    };
+    let since = u.found.iter().map(|f| f.since).min().unwrap_or(day);
+    let mut about = vec![Key::Host(u.host)];
+    about.extend(u.found.iter().map(|f| whom(u.host, f)));
+    about.dedup();
+    Report {
+        what: rule_of(u),
+        entity: entity(&about[0]),
+        ts: day * DAY,
+        // A new program for backups looks the same.
+        confidence: u8::from(!u.loosely),
+        summary: format!(
+            "{} sends more to the outside{} than before, day after day: {}{more}. A new backup or camera does the same.",
+            u.host,
+            if u.loosely { " over UDP" } else { "" },
+            all.join("; ")
+        ),
+        observed: (day - since).max(0) as usize,
+        threshold: 0,
+        about,
+    }
+}
+
+/// One report for what was found of many devices on one day.
+fn many_uploads(all: &[Upload], day: i64) -> Report {
+    let text = |u: &Upload| format!("{}: {}", u.host, found(&u.found[0]));
+    let some: Vec<String> = all.iter().take(ITEMS).map(text).collect();
+    let more: Vec<String> = (all.iter().skip(ITEMS))
+        .map(|u| u.host.to_string())
+        .collect();
+    let more = if more.is_empty() {
+        String::new()
+    } else {
+        format!(" And {}.", more.join(", "))
+    };
+    let mut about: Vec<Key> = all.iter().map(|u| Key::Host(u.host)).collect();
+    let pairs = all
+        .iter()
+        .flat_map(|u| u.found.iter().map(|f| whom(u.host, f)));
+    about.extend(pairs.filter(|k| matches!(k, Key::Pair(..))));
+    let what = rule_of(&all[0]);
+    Report {
+        what,
+        entity: format!("many:{}", what.rule()),
+        ts: day * DAY,
+        confidence: u8::from(what == What::Upload),
+        summary: format!(
+            "{} devices send more to the outside than before, day after day, found on the same day. {}.{more}",
+            all.len(),
+            some.join(". ")
+        ),
+        observed: all.len(),
+        threshold: TOGETHER,
+        about,
     }
 }
 
@@ -306,7 +424,11 @@ impl Report {
             entity: self.entity.clone(),
             ts_micros: self.ts,
             summary: self.summary.clone(),
-            counted: "minutes without a sign",
+            counted: match self.what {
+                What::Upload | What::UploadLoosely if self.entity.starts_with("many:") => "devices",
+                What::Upload | What::UploadLoosely => "days since it began",
+                _ => "minutes without a sign",
+            },
             observed: self.observed,
             threshold: self.threshold,
             window_secs: 0,
@@ -438,6 +560,63 @@ impl State {
         changed
     }
 
+    /// Pairs whose uploads have been reported, over TCP and over UDP.
+    fn known(&self) -> [Pairs; 2] {
+        [What::Upload, What::UploadLoosely].map(|what| {
+            let all = self.notes.iter().filter(|n| n.what == what);
+            all.filter_map(|n| match n.key {
+                Key::Pair(a, b) => Some((a, b)),
+                _ => None,
+            })
+            .collect()
+        })
+    }
+
+    /// Takes in what is sent more. As long as it goes on it is no news, and the
+    /// note of it stays young.
+    fn take_uploads(&mut self, all: &[Upload], day: i64) -> bool {
+        let is = |w: What| matches!(w, What::Upload | What::UploadLoosely);
+        let old = (day - NEWS_AGAIN) * DAY;
+        let before = self.notes.len();
+        self.notes.retain(|n| !is(n.what) || n.since > old);
+        let mut changed = self.notes.len() < before;
+        for what in [What::Upload, What::UploadLoosely] {
+            let mut new = vec![];
+            for u in all.iter().filter(|u| rule_of(u) == what) {
+                let mut u = u.clone();
+                u.found.retain(|f| {
+                    let key = whom(u.host, f);
+                    let mut notes = self.notes.iter_mut();
+                    let Some(n) = notes.find(|n| n.what == what && n.key == key) else {
+                        return true;
+                    };
+                    changed |= n.since < day * DAY;
+                    n.since = n.since.max(day * DAY);
+                    false
+                });
+                if !u.found.is_empty() {
+                    new.push(u);
+                }
+            }
+            for u in &new {
+                let keys: BTreeSet<Key> = u.found.iter().map(|f| whom(u.host, f)).collect();
+                self.notes.extend(keys.into_iter().map(|key| Note {
+                    what,
+                    key,
+                    since: day * DAY,
+                    alone: true,
+                }));
+                changed = true;
+            }
+            if new.len() < TOGETHER {
+                new.iter().for_each(|u| self.push(upload(u, day)));
+            } else {
+                self.push(many_uploads(&new, day));
+            }
+        }
+        changed
+    }
+
     fn push(&mut self, r: Report) {
         if self.reports.len() >= WAITING {
             self.not_told += 1;
@@ -457,7 +636,12 @@ fn same(a: &Key, b: &Key) -> bool {
 
 impl Watcher {
     /// Reads what was told. Whoever is a guest by now goes from it.
-    pub fn open(state: &Path, set: Settings, book: &Book) -> Result<Watcher, String> {
+    pub fn open(
+        state: &Path,
+        set: Settings,
+        slow: slow::Settings,
+        book: &Book,
+    ) -> Result<Watcher, String> {
         let path = state.join(FILE);
         let _ = std::fs::remove_file(path.with_extension("new"));
         let (mut s, mut bad) = (read(&path)?, 0);
@@ -497,12 +681,14 @@ impl Watcher {
         Ok(Watcher {
             path,
             set,
+            slow,
             zone,
             inner: Mutex::new(Inner {
                 state: s,
                 changed,
                 looked: None,
                 learned: Learned::default(),
+                uploads: None,
                 waits: None,
                 since: None,
                 checked: None,
@@ -542,6 +728,20 @@ impl Watcher {
             return;
         }
         i.looked = Some(now);
+        if self.slow.enabled {
+            let s = book.store();
+            if let Some(day) = day(&s, self.set.settle_minutes, wall)
+                && i.uploads.as_ref().is_none_or(|u| u.0 != day)
+            {
+                let u = uploads(&s, &self.slow, day, &i.state.known());
+                i.changed |= i.state.take_uploads(&u.found, day);
+                i.uploads = Some((day, u));
+            }
+        }
+        if !self.set.enabled {
+            i.checked = Some(wall);
+            return;
+        }
         let f = look(&book.store(), &self.set, &self.zone, &mut i.learned, wall);
         i.checked = Some(wall);
         i.fading = f.fading.len();
@@ -553,6 +753,9 @@ impl Watcher {
     }
 
     fn note(&self, i: &mut Inner, name: &str, text: &str, wall: i64) {
+        if !self.set.enabled {
+            return;
+        }
         let key = Key::Sensor(name.into());
         let last = i
             .state
@@ -676,6 +879,11 @@ impl Watcher {
             "watched": kinds,
             "jobs": i.learned.jobs(),
             "fading_watched": i.fading,
+            "uploads": i.uploads.as_ref().map(|(_, u)| json!({
+                "judged": u.judged.len(),
+                "learning": u.learning.len(),
+                "more_now": u.found.len(),
+            })),
             "silent_now": i.open,
             "reports_waiting": i.state.reports.len(),
             "not_told": i.state.not_told,
@@ -685,21 +893,43 @@ impl Watcher {
     }
 }
 
+/// The day before which all days are over, and what happened in them is written
+/// down.
+fn day(s: &crate::Store, settle_minutes: u32, wall: i64) -> Option<i64> {
+    let t = s.latest()?.min(wall) - i64::from(settle_minutes) * MINUTE;
+    Some(t.div_euclid(DAY))
+}
+
 /// Who can be judged and by what, and what is missing, for somebody to look at.
 /// Reads the files, so it can be a few minutes behind.
 pub fn absent(
     state: &Path,
     series: &crate::Settings,
     set: &Settings,
+    slow: &slow::Settings,
     site: &Site,
 ) -> Result<String, String> {
     use std::fmt::Write;
     let mut store = read_files(state, series.clone(), site.clone())?;
     let wall = jiff::Timestamp::now().as_microsecond();
     store.clock(wall, Instant::now());
+    let mut out = String::new();
+    if let Some(day) = day(&store, set.settle_minutes, wall).filter(|_| slow.enabled) {
+        let u = uploads(&store, slow, day, &<[Pairs; 2]>::default());
+        for (all, text) in [(&u.judged, "judged"), (&u.learning, "still learning")] {
+            for a in all {
+                let _ = writeln!(out, "{} {a}: {text}", What::Upload.rule());
+            }
+        }
+        for u in &u.found {
+            let _ = writeln!(out, "more: {}", upload(u, day).summary);
+        }
+    }
+    if !set.enabled {
+        return Ok(out);
+    }
     let mut learned = Learned::default();
     let f = look(&store, set, &series.zone()?, &mut learned, wall);
-    let mut out = String::new();
     for (w, (h, j)) in &learned.habits {
         let j = match j {
             Judged::Yes => "judged",
