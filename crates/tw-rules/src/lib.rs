@@ -95,10 +95,10 @@ pub struct Detection {
 }
 
 /// Types of OpenCanary's events that prove who somebody is: he tried to sign in
-/// (SSH, MySQL, SQL Server twice, VNC), for which he first had to receive what
-/// the canary answered. `tw-respond` has a list of its own and says there why
-/// no other evidence is enough.
-pub const PROVEN: [i64; 5] = [4002, 8001, 9001, 9002, 12001];
+/// (SSH, MySQL, SQL Server twice) with an account name, for which he first had
+/// to receive what the canary answered. `tw-respond` has a list of its own and
+/// says there why no other evidence is enough, and which names are.
+pub const PROVEN: [i64; 4] = [4002, 8001, 9001, 9002];
 
 /// What happened to the events, so that nothing goes missing unnoticed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]

@@ -50,6 +50,8 @@ pub mod firewall;
 pub mod http;
 pub mod log;
 pub mod never;
+pub mod pin;
+pub mod planted;
 pub mod platform;
 pub mod request;
 pub mod serve;

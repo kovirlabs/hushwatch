@@ -50,7 +50,7 @@ impl Set {
             )
         };
         let base = format!(
-            "state = '{d}/state'\nsocket = '{d}/socket'\nnever_touch = '{d}/never'\nown_public = ['7.7.7.7']\n"
+            "state = '{d}/state'\nsocket = '{d}/socket'\nnever_touch = '{d}/never'\nown_public = ['7.7.7.7']\nplanted_names = ['svc-tape']\n"
         );
         std::fs::write(dir.path().join("config"), format!("{settings}{base}{fw}")).unwrap();
         for f in ["config", "never", "password"] {
@@ -611,4 +611,29 @@ fn unifi_takes_no_ipv6() {
     s.start();
     let a = s.ask(&touch("2a00::5", now()).to_string());
     assert_eq!(a["verdict"], "refused");
+}
+
+/// It says so at the start, and the name is in nothing it says.
+#[test]
+fn planted_names_at_the_start() {
+    let mut s = Set::new(false, LIVE);
+    s.start();
+    assert_eq!(s.ask(&touch(A, now()).to_string())["verdict"], "planned");
+    s.wait_blocked(&[A]);
+    let shown = s.good(&["check"]) + &s.good(&["list", "--all"]) + &s.said();
+    assert!(
+        shown.contains("Planted account names: 1.") && !shown.contains(common::NAME),
+        "{shown}"
+    );
+    assert!(!shown.contains("NO PLANTED"));
+    s.end();
+    let p = s.dir.path().join("config");
+    let c = std::fs::read_to_string(&p).unwrap();
+    std::fs::write(&p, c.replace("planted_names = ['svc-tape']", "")).unwrap();
+    s.start();
+    assert_eq!(s.ask(&touch(B, now()).to_string())["verdict"], "refused");
+    for shown in [s.said(), s.good(&["check"]), s.good(&["list"])] {
+        assert!(shown.contains("NO PLANTED ACCOUNT NAMES"), "{shown}");
+    }
+    assert_eq!(s.blocked(), [A]);
 }

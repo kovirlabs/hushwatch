@@ -10,7 +10,7 @@
 
 use crate::config::{self, secret};
 use crate::firewall::{Block, Firewall, Held};
-use crate::http::Http;
+use crate::http::{Http, Trust};
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use tw_event::clean;
@@ -42,7 +42,10 @@ impl Unifi {
     pub fn new(c: &config::Unifi) -> Result<Unifi, String> {
         let site = format!("/v1/sites/{}", uuid(&c.site)?);
         Ok(Unifi {
-            http: Http::new(&c.url, c.ca_file.as_deref(), false)?,
+            http: Http::new(
+                &c.url,
+                Trust::of(c.ca_file.as_deref(), c.certificate_file.as_deref(), false)?,
+            )?,
             key: secret(&c.key_file)?,
             list: format!("{site}/traffic-matching-lists/{}", uuid(&c.list)?),
             policy: format!("{site}/firewall/policies/{}", uuid(&c.policy)?),

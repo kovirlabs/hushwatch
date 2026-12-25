@@ -237,6 +237,12 @@ fn check(cfg: &Config) -> Result<(), String> {
         n.len(),
         cfg.never_touch.display()
     );
+    match cfg.planted_names.len() {
+        0 => println!("{}.", serve::NO_NAMES),
+        n => println!(
+            "Planted account names: {n}. Only a sign-in at a canary with one of them counts."
+        ),
+    }
     println!(
         "Your own public addresses: {}.",
         match cfg.own_public.len() {
@@ -263,6 +269,9 @@ fn list(core: &Core, all: bool) -> Result<(), String> {
     match Never::read(&cfg.never_touch) {
         Ok(n) => println!("Never touched: {} entries", n.len()),
         Err(e) => println!("Nothing new is done: {e}"),
+    }
+    if cfg.planted_names.is_empty() {
+        println!("{}", serve::NO_NAMES);
     }
     match alive(core) {
         (Some(age), p) if age <= 90 => {

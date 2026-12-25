@@ -134,15 +134,14 @@ impl Core {
         let r = match Request::parse(request) {
             Ok(r) => r,
             Err(why) => {
-                let start = String::from_utf8_lossy(&request[..request.len().min(200)]);
-                let said = json!({"why": why, "bytes": request.len(), "start": start});
+                let said = json!({"why": why, "bytes": request.len()});
                 return self.written(&now, "refused", said, Answer::Refused(why));
             }
         };
         let answer = self.judge(&r, &now);
         let mut said = json!({
             "request": r.id, "tier": r.tier, "rule": r.rule, "about": r.about,
-            "summary": r.summary, "source": r.source, "seen": shown(r.seen_micros / 1_000_000),
+            "summary": r.summary, "seen": shown(r.seen_micros / 1_000_000),
         });
         let what = match &answer {
             // Written before it was planned.
@@ -164,7 +163,17 @@ impl Core {
         self.written(&now, what, said, answer)
     }
 
-    fn written(&self, now: &Stamp, what: &str, said: Value, a: Answer) -> Answer {
+    fn written(&self, now: &Stamp, what: &str, mut said: Value, a: Answer) -> Answer {
+        for v in said
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|o| o.values_mut())
+        {
+            // A detection may name the account it is about.
+            if let Value::String(s) = v {
+                *s = self.cfg.planted_names.hide(s);
+            }
+        }
         if let Err(e) = self.log.request(now.wall, what, said) {
             self.trouble("log", now, "cannot write down a request", &e);
         }
@@ -192,8 +201,8 @@ impl Core {
             return no("what it is about lies in the future: a clock is wrong");
         }
         let lab = self.cfg.lab.documentation_addresses;
-        let found = r.target(&self.cfg.own_public, lab);
-        let judged = found.and_then(|a| Ok((a, r.proof(a)?, r.mac()?)));
+        let found = r.target(&self.cfg.own_public, lab, &self.cfg.planted_names);
+        let judged = found.and_then(|(a, proof)| Ok((a, proof, r.mac()?)));
         let (address, evidence, mac) = match judged {
             Ok(x) => x,
             Err(why) => return Answer::Refused(why),

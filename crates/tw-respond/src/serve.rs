@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
+pub const NO_NAMES: &str = "NO PLANTED ACCOUNT NAMES ARE SET (planted_names), so nothing is ever \
+     proven and nobody is blocked";
+
 /// Whoever asks gets this long to say it.
 const PATIENCE: Duration = Duration::from_secs(3);
 /// Requests at the same time.
@@ -29,6 +32,9 @@ pub fn run(core: Arc<Core>) -> Result<(), String> {
     let busy = Arc::new(AtomicUsize::new(0));
     let (mode, socket) = (core.cfg().mode.name(), core.cfg().socket.display());
     eprintln!("tw-respond: running, mode {mode}, listening on {socket}");
+    if core.cfg().planted_names.is_empty() {
+        eprintln!("tw-respond: {NO_NAMES}");
+    }
     for conn in listener.incoming() {
         if worker.is_finished() {
             // Ending lets it be started again from what is on the disk.

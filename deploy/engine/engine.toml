@@ -7,6 +7,11 @@ replay_secs = 900
 # reported once. The limit depends on the format, or is set with
 # `silent_secs`; see crates/hushwatch-engine/src/config.rs.
 
+# Tells tw-respond what was found, which decides for itself. See
+# docs/respond-test.md. Nobody is told while this is commented out.
+# [respond]
+# socket = "/respond/socket"
+
 [index]
 url = "https://hushwatch-index:9200"
 user = "engine"

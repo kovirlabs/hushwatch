@@ -1,0 +1,41 @@
+# Settings of tw-respond. Copy to deploy/local/respond/respond.toml.
+# It reads them once, at the start, and nothing else can change them.
+
+# "off", "dry-run" (write down what would be done) or "live".
+mode = "dry-run"
+
+state = "/data"
+socket = "/respond/socket"
+
+# One address, network or MAC in each line. Empty or unreadable: nothing is done.
+never_touch = "/etc/hushwatch/never.txt"
+
+# Your own address on the internet, as your provider gave it to you.
+own_public = []
+
+# The account names you planted, as in HONEY_USERS of the decoys, without a
+# domain. Only a login at a canary with one of them leads to a block. Without
+# any, nothing ever does.
+planted_names = []
+
+# They can be shorter than this, not longer: an hour, and a day when it happens again.
+first_secs = 3600
+repeat_secs = 86400
+
+# One of the two. Each needs `live = true` as well before anything is changed.
+
+# [unifi]
+# url = "https://GATEWAY/proxy/network/integration"
+# site = "SITE-ID"
+# list = "LIST-ID"
+# policy = "POLICY-ID"
+# key_file = "/etc/hushwatch/unifi_key"
+# certificate_file = "/etc/hushwatch/unifi.pem"
+# live = false
+
+# [crowdsec]
+# url = "https://CROWDSEC:8080"
+# machine = "tw-respond"
+# password_file = "/etc/hushwatch/crowdsec_password"
+# ca_file = "/etc/hushwatch/crowdsec_ca.pem"
+# live = false

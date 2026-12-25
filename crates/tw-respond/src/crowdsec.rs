@@ -10,7 +10,7 @@
 use crate::clock::shown;
 use crate::config::{self, secret};
 use crate::firewall::{Block, Firewall, Held};
-use crate::http::Http;
+use crate::http::{Http, Trust};
 use serde_json::{Value, json};
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -31,9 +31,13 @@ pub struct Crowdsec {
 
 impl Crowdsec {
     pub fn new(c: &config::Crowdsec) -> Result<Crowdsec, String> {
+        let trust = Trust::of(
+            c.ca_file.as_deref(),
+            c.certificate_file.as_deref(),
+            c.plain_http,
+        )?;
         Ok(Crowdsec {
-            // CrowdSec speaks plain HTTP unless told otherwise.
-            http: Http::new(&c.url, c.ca_file.as_deref(), true)?,
+            http: Http::new(&c.url, trust)?,
             machine: c.machine.clone(),
             password: secret(&c.password_file)?,
             token: Mutex::new(None),

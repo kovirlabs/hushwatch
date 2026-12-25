@@ -24,6 +24,9 @@ toml.workspace = true
 ureq.workspace = true
 
 [dev-dependencies]
+# Certificates for tests. MIT or Apache-2.0.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+hushwatch-engine = { path = "../hushwatch-engine" }
 tempfile.workspace = true
 tw-ingest.workspace = true
 tw-rules.workspace = true

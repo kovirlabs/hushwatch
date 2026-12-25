@@ -2,6 +2,7 @@
 //! program cannot write. No request, no variable of the environment and no
 //! command changes them.
 
+use crate::planted::Planted;
 use ipnet::IpNet;
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr};
@@ -40,6 +41,13 @@ pub struct Crowdsec {
     /// Certificate of the authority that signed the API's, for `https`.
     #[serde(default)]
     pub ca_file: Option<PathBuf>,
+    /// Or the API's own certificate; see [`crate::pin`].
+    #[serde(default)]
+    pub certificate_file: Option<PathBuf>,
+    /// Allow `http` to another machine. The password then goes over the
+    /// network for all to read; fine only where nobody else is.
+    #[serde(default)]
+    pub plain_http: bool,
     /// Has to be `true` as well before anything is blocked here.
     #[serde(default)]
     pub live: bool,
@@ -56,7 +64,11 @@ pub struct Unifi {
     pub list: String,
     pub policy: String,
     pub key_file: PathBuf,
-    /// The console's own certificate, or the one of who signed it.
+    /// The console's own certificate, which it usually signed itself: only
+    /// whoever holds its key is trusted, whatever name is in it.
+    #[serde(default)]
+    pub certificate_file: Option<PathBuf>,
+    /// Or the certificate of the authority that signed it.
     #[serde(default)]
     pub ca_file: Option<PathBuf>,
     /// The entry that stays in the list, which must not be empty. An address
@@ -93,6 +105,10 @@ pub struct Config {
     /// Your own addresses on the internet, or networks. Needed for `live`.
     #[serde(default, deserialize_with = "nets")]
     pub own_public: Vec<IpNet>,
+    /// Account names planted for an intruder to find. Only a sign-in at a
+    /// canary with one of them leads to anything; without them nothing does.
+    #[serde(default)]
+    pub planted_names: Planted,
     /// How long the first block lasts, and one after it. They can be made
     /// shorter, not longer.
     #[serde(default = "first")]
@@ -129,7 +145,11 @@ fn repeat() -> i64 {
 
 impl Config {
     pub fn parse(s: &str) -> Result<Config, String> {
-        let c: Config = toml::from_str(s).map_err(|e| e.to_string())?;
+        // Not the line itself, which may hold a planted name.
+        let c: Config = toml::from_str(s).map_err(|e| {
+            let line = e.span().map_or(0, |r| s[..r.start].lines().count().max(1));
+            format!("near line {line}: {}", e.message())
+        })?;
         if !(1..=HOUR).contains(&c.first_secs) {
             return Err("first_secs must be 1 to 3600 (an hour)".into());
         }
@@ -211,6 +231,23 @@ mod tests {
             "[unifi]\nurl = 'https://x'\nsite = 's'\nlist = 'l'\npolicy = 'p'\nkey_file = '/k'\n";
         assert!(!ok(format!("{live}{BASE}{OWN}{unifi}")));
         assert!(ok(format!("{live}{BASE}{OWN}{unifi}live = true\n")));
+    }
+
+    #[test]
+    fn a_mistake_does_not_show_a_planted_name() {
+        for bad in [
+            "planted_names = 'svc-tape'",
+            "planted_names = ['svc-tape', 'svc tape']",
+            "planted_names = ['svc-tape', 5]",
+            "planted_names = [svc-tape]",
+            "planted_names = ['svc-tape'",
+            "planted_names = ['svc-tape']\nplanted_names = ['svc-tape']",
+        ] {
+            let e = Config::parse(&format!("{bad}\n{BASE}")).unwrap_err();
+            assert!(!e.contains("tape") && e.contains("line"), "{e}");
+        }
+        let c = Config::parse(&format!("planted_names = ['svc-tape']\n{BASE}")).unwrap();
+        assert!(c.planted_names.has("svc-tape") && !format!("{c:?}").contains("tape"));
     }
 
     #[test]

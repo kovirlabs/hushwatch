@@ -18,6 +18,9 @@ use tw_respond::state::{Action, Phase, Points, State};
 
 pub const START: i64 = 1_798_160_400;
 
+/// Made up, as one that is planted.
+pub const NAME: &str = "svc-tape";
+
 /// The end of the program, as by `kill -9`.
 struct Killed;
 
@@ -173,7 +176,7 @@ impl Home {
     pub fn config(&self) -> Config {
         let d = self.dir.path().display();
         Config::parse(&format!(
-            "{}\nstate = '{d}'\nsocket = '{d}/s'\nnever_touch = '{d}/never'\nown_public = ['7.7.7.7']\n\
+            "{}\nstate = '{d}'\nsocket = '{d}/s'\nnever_touch = '{d}/never'\nown_public = ['7.7.7.7']\nplanted_names = ['svc-tape']\n\
              [crowdsec]\nurl = 'http://127.0.0.1:1'\nmachine = 'm'\npassword_file = '/p'\nlive = true\n",
             self.settings
         ))
@@ -253,11 +256,10 @@ pub fn touch(address: &str, wall: i64) -> Value {
     let t = jiff::Timestamp::from_second(wall).unwrap();
     json!({"v": 1, "id": hash(format!("{address}/{wall}")), "tier": 1, "rule": "canary", "about": address,
         "summary": format!("{address} touched a canary"), "seen_micros": wall * 1_000_000,
-        "source": "opencanary",
-        "event": {"logtype": 4002, "src_host": address, "src_port": 50000, "dst_host": "10.0.0.5",
+        "evidence": [{"source": "opencanary", "event": {"logtype": 4002, "src_host": address, "src_port": 50000, "dst_host": "10.0.0.5",
             "dst_port": 22, "node_id": "canary-1",
             "utc_time": t.strftime("%Y-%m-%d %H:%M:%S.000000").to_string(),
-            "logdata": {"USERNAME": "root", "PASSWORD": "x"}}})
+            "logdata": {"USERNAME": NAME, "PASSWORD": "x"}}}]})
 }
 
 /// Runs `f` until it ends or the program is killed. `true` if it was killed.

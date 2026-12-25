@@ -6,7 +6,8 @@
 //! `tw-respond` decides by its own rules, and may only be writing it down.
 //!
 //! A detection is only recorded there (tier 0). A block (tier 1) is asked for
-//! when the event itself proves who it was; see `Rules::proven`.
+//! when the event itself proves who it was; see `Rules::proven`. Whether the
+//! account name he used is a planted one is for `tw-respond` to say.
 
 use crate::platform;
 use serde_json::{Value, json};
@@ -24,9 +25,10 @@ use tw_rules::Detection;
 
 /// Requests that wait. More are counted and dropped.
 const WAITING: usize = 256;
-/// An address is not asked about again for this long.
+/// An address that used the same name again is not asked about for this long.
+/// With another name it is: that may be the one that counts.
 const QUIET: i64 = 60_000_000;
-/// Addresses of which that is remembered.
+/// Addresses and names of which that is remembered.
 const REMEMBERED: usize = 4096;
 const PATIENCE: Duration = Duration::from_secs(5);
 /// How long a request is tried. After that it would be refused as too old.
@@ -66,7 +68,7 @@ impl Counts {
 pub struct Asker {
     tx: SyncSender<(Instant, String)>,
     counts: Arc<Counts>,
-    asked: HashMap<IpAddr, i64>,
+    asked: HashMap<(IpAddr, String), i64>,
 }
 
 impl Drop for Asker {
@@ -110,8 +112,12 @@ impl Asker {
     }
 
     fn block(&mut self, a: IpAddr, ts: i64, e: &Event, now: i64) {
+        let name = |k: &str| e.raw["logdata"][k].as_str();
+        let name = name("USERNAME").or_else(|| name("UserName")).unwrap_or("");
+        let name: String = name.chars().take(200).collect();
+        let who = (a, name.to_lowercase());
         let recent = |at: &i64| now.abs_diff(*at) < QUIET.unsigned_abs();
-        if self.asked.get(&a).is_some_and(recent) {
+        if self.asked.get(&who).is_some_and(recent) {
             return;
         }
         if self.asked.len() >= REMEMBERED {
@@ -121,9 +127,9 @@ impl Asker {
             // At worst somebody is asked about twice, which leads to nothing.
             self.asked.clear();
         }
-        self.asked.insert(a, now);
-        // Not the names and passwords he tried, which can be as long as he
-        // likes.
+        self.asked.insert(who, now);
+        // Not the passwords he tried, and not all of a name, which can be as
+        // long as he likes.
         let keys = [
             "logtype", "node_id", "src_host", "src_port", "dst_host", "dst_port", "utc_time",
         ];
@@ -135,11 +141,18 @@ impl Asker {
                 _ => Value::Null,
             };
         }
+        let kind = e.raw["logtype"].as_i64();
+        let field = if kind == Some(9001) {
+            "UserName"
+        } else {
+            "USERNAME"
+        };
+        event["logdata"] = json!({field: name});
         let about = a.to_string();
         self.put(&json!({
-            "v": 1, "tier": 1, "id": number("canary", &about, ts), "rule": "canary",
+            "v": 1, "tier": 1, "id": number(&format!("canary {name}"), &about, ts), "rule": "canary",
             "summary": format!("{about} tried to sign in at a canary"), "about": about,
-            "seen_micros": ts, "source": e.source.name(), "event": event,
+            "seen_micros": ts, "evidence": [{"source": e.source.name(), "event": event}],
         }));
     }
 
@@ -176,9 +189,13 @@ fn send(socket: &std::path::Path, rx: &Receiver<(Instant, String)>, counts: &Cou
                 Err(e) => e,
             };
             counts.problem(Some(why));
-            // When the engine ends each is tried once; after the next start the
-            // same events are read again.
-            if since.elapsed() >= TRIED || counts.ended.load(Relaxed) {
+            if counts.ended.load(Relaxed) {
+                // The engine does not wait for it with the rest either.
+                let rest = 1 + rx.try_iter().count() as u64;
+                counts.unanswered.fetch_add(rest, Relaxed);
+                return;
+            }
+            if since.elapsed() >= TRIED {
                 counts.unanswered.fetch_add(1, Relaxed);
                 break;
             }

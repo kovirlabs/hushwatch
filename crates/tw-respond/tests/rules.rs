@@ -383,7 +383,7 @@ fn a_request_cannot_write_into_the_log() {
     let h = Home::new(LIVE);
     let bad = "\n{\"what\":\"blocked\"}\r\n\u{1b}]0;x\u{7}\u{1b}[2J\u{202e}\u{85}";
     let mut n = 0;
-    for k in ["rule", "summary", "about", "id", "source", "mac"] {
+    for k in ["rule", "summary", "about", "id", "mac"] {
         for tier in [0, 1] {
             let mut r = h.touch(A);
             r[k] = bad.into();
@@ -394,7 +394,7 @@ fn a_request_cannot_write_into_the_log() {
     }
     let b = "1.0.0.1";
     let mut r = h.touch(b);
-    r["event"]["node_id"] = bad.into();
+    r["evidence"][0]["event"]["node_id"] = bad.into();
     assert!(matches!(
         h.core().ask(r.to_string().as_bytes()),
         Answer::Planned(_)
@@ -415,4 +415,69 @@ fn a_request_cannot_write_into_the_log() {
         assert!(!s.contains("{\"what\":\"blocked\"}\n"));
     }
     assert!(!h.action(b).evidence.contains(|c: char| c.is_control()));
+}
+
+// ---- planted names ----
+
+#[test]
+fn only_a_planted_name_counts() {
+    let h = Home::new(LIVE);
+    let with = |name: &str| {
+        let mut r = h.touch(A);
+        r["evidence"][0]["event"]["logdata"]["USERNAME"] = name.into();
+        h.core().ask(r.to_string().as_bytes())
+    };
+    for name in ["root", "admin", "", "svc-tap", "svc-tape2"] {
+        assert!(
+            refused(&with(name)).contains("not with a planted account name"),
+            "{name}"
+        );
+    }
+    h.core().tick();
+    assert!(h.state().actions.is_empty() && h.world.get().made.is_empty());
+    let log = h.file("requests.jsonl");
+    assert_eq!(
+        log.matches("not with a planted account name").count(),
+        5,
+        "it is recorded"
+    );
+    assert!(matches!(with("OFFICE\\Svc-Tape"), Answer::Planned(_)));
+}
+
+#[test]
+fn without_planted_names_nobody_is_blocked() {
+    let h = Home::new(LIVE);
+    let mut c = h.config();
+    c.planted_names = Default::default();
+    let fw = Box::new(h.world.clone());
+    let core =
+        tw_respond::core::Core::new(c, Box::new(h.world.clone()), Some(fw), Default::default());
+    for name in ["", NAME, "root"] {
+        let mut r = h.touch(A);
+        r["evidence"][0]["event"]["logdata"]["USERNAME"] = name.into();
+        assert!(refused(&core.ask(r.to_string().as_bytes())).contains("no planted account names"));
+    }
+}
+
+/// Neither in a log nor in the record, whoever writes it there.
+#[test]
+fn the_name_is_not_written_down() {
+    let h = Home::new(LIVE);
+    let loud = "SVC-tape";
+    for tier in [0, 1] {
+        for k in ["summary", "rule", "about"] {
+            let mut r = h.touch("1.0.0.1");
+            r["tier"] = tier.into();
+            r[k] = format!("canary account {loud} \u{e9}").into();
+            r["evidence"][0]["event"]["node_id"] = loud.into();
+            h.core().ask(r.to_string().as_bytes());
+        }
+    }
+    h.core().ask(format!("{{\"v\": \"{loud}\"}}").as_bytes());
+    assert!(matches!(h.ask(A), Answer::Planned(_)));
+    h.core().tick();
+    for f in ["requests.jsonl", "actions.jsonl", "state.json"] {
+        let s = h.file(f).to_lowercase();
+        assert!(!s.is_empty() && !s.contains(NAME), "{f}: {s}");
+    }
 }

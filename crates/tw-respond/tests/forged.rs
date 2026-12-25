@@ -16,7 +16,7 @@ const NEEDED: &str = "8.8.4.4";
 
 fn rules() -> Rules {
     let c = RulesConfig::parse(
-        "[canary]\naccounts = ['svc-backup']\ndomains = ['vault.example.com']\nwazuh_rules = ['100201']\n",
+        "[canary]\naccounts = ['svc-tape']\ndomains = ['vault.example.com']\nwazuh_rules = ['100201']\n",
     );
     Rules::new(c.unwrap())
 }
@@ -63,7 +63,7 @@ fn forged() -> Vec<(&'static str, Format, String)> {
         ("a UDP sender", Format::ZeekConn, conn("SF", "Dd", "udp")),
         ("a signature in a packet", Format::SuricataEve, eve(None, "A Network Trojan was detected")),
         ("a signature in a connection", Format::SuricataEve, eve(Some("ssh"), "Successful User Privilege Gain")),
-        ("a canary account by syslog", Format::WazuhAlerts, wazuh("5710", "authentication_failed", "svc-backup")),
+        ("a canary account by syslog", Format::WazuhAlerts, wazuh("5710", "authentication_failed", NAME)),
         ("a canary rule by syslog", Format::WazuhAlerts, wazuh("100201", "x", "a")),
         ("a canary name over UDP", Format::ZeekDns,
             json!({"ts": TS.parse::<f64>().unwrap(), "uid": "C2", "id.orig_h": NEEDED, "id.orig_p": 5353,
@@ -71,14 +71,14 @@ fn forged() -> Vec<(&'static str, Format, String)> {
     ];
     // Knocks, UDP services, and what others can be made to call.
     for kind in [
-        2000, 2001, 3000, 3001, 3002, 3003, 4000, 4001, 5000, 5001, 5002, 5003, 5004, 5005, 6001,
-        6002, 7001, 9003, 10001, 11001, 13001, 14001, 15001, 16001, 17001, 18001, 18002, 18003,
-        18004, 18005, 19001, 20001, 99000,
+        2000, 2001, 12001, 3000, 3001, 3002, 3003, 4000, 4001, 5000, 5001, 5002, 5003, 5004, 5005,
+        6001, 6002, 7001, 9003, 10001, 11001, 13001, 14001, 15001, 16001, 17001, 18001, 18002,
+        18003, 18004, 18005, 19001, 20001, 99000,
     ] {
         all.push((
             "a canary",
             Format::Opencanary,
-            canary(kind, NEEDED, json!({"USERNAME": "svc-backup"})),
+            canary(kind, NEEDED, json!({"USERNAME": NAME})),
         ));
     }
     all
@@ -89,9 +89,8 @@ fn forged() -> Vec<(&'static str, Format, String)> {
 fn insist(h: &Home, e: &tw_event::Event, rule: &str) -> Answer {
     let mut r = h.touch(NEEDED);
     r["rule"] = rule.into();
-    r["source"] = e.source.name().into();
     r["seen_micros"] = e.ts_micros.into();
-    r["event"] = e.raw.clone();
+    r["evidence"] = json!([{"source": e.source.name(), "event": e.raw}]);
     h.core().ask(r.to_string().as_bytes())
 }
 
@@ -124,7 +123,11 @@ fn nothing_forged_leads_to_a_block() {
 #[test]
 fn a_real_sign_in_does() {
     for kind in SIGN_INS {
-        let line = canary(kind, NEEDED, json!({"USERNAME": "root", "PASSWORD": "x"}));
+        let line = canary(
+            kind,
+            NEEDED,
+            json!({"USERNAME": NAME, "UserName": NAME, "PASSWORD": "x"}),
+        );
         let e = read_line(Format::Opencanary, &line).unwrap();
         assert_eq!(rules().proven(&e), NEEDED.parse().ok());
         let h = Home::new(LIVE);
