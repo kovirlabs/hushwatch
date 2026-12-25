@@ -100,7 +100,8 @@ pub struct Settings {
     /// Devices for which there is room, and as many accounts.
     pub places: usize,
     /// Days with a completed connection before a device takes one of them, or with an
-    /// event for an account: whoever is there only once may be made up.
+    /// event for an account: whoever is there only once may be made up. An account with
+    /// fewer in the days that are kept loses its place.
     pub established_days: u32,
     /// How long after midnight a day is judged: tools write a connection down some
     /// minutes after its end.
@@ -196,6 +197,8 @@ enum Class {
     Proved,
     /// Anybody can add to it in the name of another, with lone packets or sign-ins.
     Loose,
+    /// It is about the places, and nobody's habit.
+    Full,
 }
 
 impl Class {
@@ -203,6 +206,7 @@ impl Class {
         match self {
             Class::Proved => "habit_changed",
             Class::Loose => "habit_changed_unproved",
+            Class::Full => "habits_full",
         }
     }
 }
@@ -293,9 +297,8 @@ struct Habit {
     key: Key,
     /// The time zone it was learned in, and is compared in.
     zone: String,
-    /// The latest day with a sign of it, and how many such days are kept.
+    /// The latest day with a sign of it.
     seen: i64,
-    signs: u32,
     locked: Vec<Locked>,
     /// How far off it was on the last day that was judged.
     now: Vec<Hours>,
@@ -346,8 +349,6 @@ struct State {
     accepted_before: u64,
     /// References that went with the last of the series they were about.
     gone: u64,
-    /// Names that gave their place to somebody better known.
-    gave_way: u64,
     /// Who was left out when this was written.
     follow: Follow,
 }
@@ -422,6 +423,8 @@ struct Life {
     /// The last day on which it did something, and how many such days there are.
     seen: i64,
     signs: u32,
+    /// Days without a sign of it that are not known from end to end.
+    unknown: u32,
 }
 
 impl Life {
@@ -445,6 +448,7 @@ impl Life {
             events.retain(|d| d.date < day);
         }
         let did = if events.is_empty() { all } else { &events };
+        let unknown = did.iter().filter(|d| !d.whole && !d.any()).count() as u32;
         let did: Vec<i64> = did.iter().filter(|d| d.any()).map(|d| d.date).collect();
         let (seen, signs) = (*did.last()?, did.len() as u32);
         Some(Life {
@@ -453,6 +457,7 @@ impl Life {
             last,
             seen,
             signs,
+            unknown,
         })
     }
 
@@ -529,7 +534,6 @@ impl Habit {
             key: key.clone(),
             zone,
             seen: life.seen,
-            signs: life.signs,
             locked: locked?,
             now: vec![],
         })
@@ -692,7 +696,7 @@ fn one(f: &Found, items: &[&Item], r: &Reference, day: i64, limit: u32) -> Repor
     let all: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
     let trust = match f.class {
         Class::Proved => "",
-        Class::Loose => {
+        Class::Loose | Class::Full => {
             " Anybody on the network can add to these numbers in its name, so they may be forged."
         }
     };
@@ -737,6 +741,21 @@ fn many(class: Class, all: Vec<Key>, day: i64) -> Report {
     }
 }
 
+/// Somebody found no room on that day. It names nobody: most may be made up.
+fn full([devices, accounts]: [usize; 2], places: usize, day: i64) -> Report {
+    Report {
+        class: Class::Full,
+        entity: "habits:places".into(),
+        day,
+        summary: format!(
+            "The habits of {devices} devices and {accounts} accounts are not learned, because all {places} places of their kind are taken. Those that have one are still watched. Somebody who tries many invented names, or connects under many addresses, does this. Places become free when nothing is seen of whoever has them any more."
+        ),
+        observed: devices + accounts,
+        limit: places,
+        about: vec![],
+    }
+}
+
 impl Report {
     fn name(&self) -> (Class, String, i64) {
         (self.class, self.entity.clone(), self.day)
@@ -751,14 +770,14 @@ impl Report {
             entity: self.entity.clone(),
             ts_micros: self.day * DAY,
             summary: self.summary.clone(),
-            counted: if together {
-                "devices"
-            } else {
-                "hours outside of the usual"
+            counted: match self.class {
+                Class::Full => "devices and accounts without a place",
+                _ if together => "devices",
+                _ => "hours outside of the usual",
             },
             observed: self.observed,
             threshold: self.limit,
-            window_secs: WINDOW * DAY / crate::SECOND,
+            window_secs: if self.class == Class::Full { 1 } else { WINDOW } * DAY / crate::SECOND,
             weight: vec![],
             values: self.about.iter().take(ITEMS).map(Key::to_string).collect(),
             evidence: vec![],
@@ -831,15 +850,17 @@ impl State {
                     }
                 }
             }
-            for r in reports {
-                if self.reports.len() >= WAITING {
-                    self.not_told += 1;
-                } else {
-                    self.reports.push(r);
-                }
-            }
+            reports.into_iter().for_each(|r| self.hand_on(r));
         }
         explained
+    }
+
+    fn hand_on(&mut self, r: Report) {
+        if self.reports.len() >= WAITING {
+            self.not_told += 1;
+        } else {
+            self.reports.push(r);
+        }
     }
 
     /// Whether it is a part of something better proved that was told.
@@ -877,26 +898,6 @@ impl State {
             return false;
         }
         (n.told, n.hours, n.settled) = (day, i.hours, false);
-        true
-    }
-
-    /// Makes room for an account, if one is there that was seen on fewer days. No device
-    /// gives way: nobody can push out what is locked for it.
-    fn make_room(&mut self, new: &Habit) -> bool {
-        if new.key.kind() != Kind::Account {
-            return false;
-        }
-        let all = self.habits.iter().enumerate();
-        let least = all
-            .filter(|(_, h)| h.key.kind() == Kind::Account)
-            .min_by_key(|(_, h)| (h.signs, -h.locked.first().map_or(0, |l| l.first.from)));
-        let Some((i, h)) = least.filter(|(_, h)| h.signs < new.signs) else {
-            return false;
-        };
-        let gone = h.key.clone();
-        self.habits.remove(i);
-        self.notes.retain(|n| n.key != gone);
-        self.gave_way += 1;
         true
     }
 }
@@ -1055,8 +1056,21 @@ impl Memory {
                 continue;
             };
             let at = match at {
+                Ok(i)
+                    if k.kind() == Kind::Account
+                        && life.signs + life.unknown < self.set.established_days =>
+                {
+                    // Or a name that is tried now and then would keep its place for ever. On
+                    // days that are not known it may have been there: a stranger who tries very
+                    // many names must not push it out by that.
+                    s.habits.remove(i);
+                    s.notes.retain(|x| x.key != k);
+                    s.gone += 1;
+                    n.seldom += 1;
+                    continue;
+                }
                 Ok(i) => i,
-                Err(_) => {
+                Err(i) => {
                     let Some(h) = Habit::lock(&k, zone, &life, &self.set) else {
                         n.learning += 1;
                         continue;
@@ -1066,20 +1080,20 @@ impl Memory {
                         n.seldom += 1;
                         continue;
                     }
-                    // Nor do names of accounts take that of devices.
+                    // Nor do names of accounts take that of devices. Nobody who has a place
+                    // gives way, however many others come: a stranger could push out what is
+                    // locked.
                     let same = s.habits.iter().filter(|x| x.key.kind() == k.kind());
-                    if same.count() >= self.set.places && !s.make_room(&h) {
+                    if same.count() >= self.set.places {
                         n.without_room[usize::from(k.kind() != Kind::Host)] += 1;
                         continue;
                     }
-                    let (Ok(i) | Err(i)) = s.habit(&k);
                     s.habits.insert(i, h);
                     i
                 }
             };
             let h = &mut s.habits[at];
             h.seen = h.seen.max(life.seen);
-            h.signs = life.signs;
             // What was told of these is part of them now, and of nothing else.
             let new = h.relearn(&life, &self.set);
             s.notes.retain(|x| x.key != k || !new.contains(&x.feature));
@@ -1115,6 +1129,9 @@ impl Memory {
         s.habits.retain(|h| h.seen >= day - self.kept);
         s.gone += (before - s.habits.len()) as u64;
         n.explained = s.take(&found, day, self.set.hours);
+        if n.without_room != [0; 2] {
+            s.hand_on(full(n.without_room, self.set.places, day));
+        }
         s.day = Some(day);
         i.numbers = Some(n);
         i.changed = true;
@@ -1317,7 +1334,6 @@ impl Memory {
             })),
             "accepted": s.accepted.len() as u64 + s.accepted_before,
             "gone": s.gone,
-            "gave_way": s.gave_way,
             "reports_waiting": s.reports.len(),
             "not_told": s.not_told,
             "write_errors": i.write_errors,

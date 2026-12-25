@@ -922,7 +922,6 @@ fn when_there_is_no_room_it_is_counted() {
         (&json!(5), &json!(2)),
         "four devices, and the account is not pushed out by the others"
     );
-    assert_eq!(s["gave_way"], 0);
     // Whoever tries many names takes no room from devices.
     let dir = tempfile::tempdir().unwrap();
     let m = memory(dir.path(), &set, "UTC");
@@ -1200,23 +1199,34 @@ fn accepting_what_may_be_forged_changes_nothing_that_is_proved() {
     assert_ne!(after[4]["first"], before[4]["first"]);
 }
 
+/// A failed sign-in at nine on each of these days.
+fn tried(days: impl Fn(usize) -> bool) -> Vec<Option<u64>> {
+    let is = |i: usize| i % 24 == 9 && days(i / 24);
+    (0..260 * 24).map(|i| Some(u64::from(is(i)))).collect()
+}
+
+fn account(name: &str) -> Key {
+    Key::Account(name.into())
+}
+
+const FULL: &str = "habits_full";
+
 #[test]
-fn whoever_is_least_established_gives_way() {
+fn nobody_pushes_out_whoever_is_learned() {
     let set = Habits {
-        places: 3,
+        places: 2,
         ..Habits::default()
     };
-    let one = |days: Vec<usize>| -> Vec<Option<u64>> {
-        let is = |i: usize| i % 24 == 9 && days.contains(&(i / 24));
-        (0..140 * 24).map(|i| Some(u64::from(is(i)))).collect()
-    };
-    let name = |s: &str| Key::Account(s.into());
     let mut h = Home::default();
-    // A stranger tries five names on 5 to 9 days, and later never again.
-    for i in 0..5 {
-        h.accounts
-            .insert(name(&format!("a{i}")), one((0..5 + i).collect()));
+    // One of ours has a few failures. Then a stranger tries names on each day until day 100.
+    h.accounts
+        .insert(account("bob"), tried(|d| [0, 5, 12, 60].contains(&d)));
+    for i in 0..6 {
+        let key = account(&format!("a{i}"));
+        h.accounts.insert(key, tried(|d| (20..100).contains(&d)));
     }
+    // Another of ours comes when all is full, and is there each day.
+    h.accounts.insert(account("zoe"), tried(|d| d >= 50));
     let dir = tempfile::tempdir().unwrap();
     let m = memory(dir.path(), &set, "UTC");
     let who = || -> Vec<String> {
@@ -1225,45 +1235,118 @@ fn whoever_is_least_established_gives_way() {
         let name = |h: &Value| h["key"]["account"].as_str().unwrap().to_string();
         all.as_array().unwrap().iter().map(name).collect()
     };
-    // Four who are there each day come after them, and later five names on 10 days.
-    for i in 0..4 {
-        let key = name(&format!("z{i}"));
-        h.accounts.insert(key.clone(), one(vec![25 + i]));
-        h.logins.insert(key, one((25..140).collect()));
-    }
-    for i in 0..5 {
-        h.accounts
-            .insert(name(&format!("n{i}")), one((60..70).collect()));
-    }
-    play(&m, &mut h, 1..25);
-    assert_eq!(who(), ["a2", "a3", "a4"], "those seen on most days");
-    let s = m.status();
-    assert_eq!(s["last_day"]["accounts_without_room"], 2);
-    assert_eq!(s["last_day"]["without_room"], 0);
-    play(&m, &mut h, 25..60);
-    assert_eq!(who(), ["z0", "z1", "z2"], "those there on most days");
-    let s = m.status();
-    assert_eq!(s["last_day"]["accounts_without_room"], 6);
-    assert_eq!(s["gave_way"], 5);
-    play(&m, &mut h, 60..85);
-    assert_eq!(who(), ["z0", "z1", "z2"], "and nobody pushes them out");
-    assert_eq!(m.status()["gave_way"], 5);
+    play(&m, &mut h, 1..30);
+    assert_eq!(who(), ["bob"]);
+    let bob = file(dir.path())["habits"][0]["locked"].clone();
+    let told = play(&m, &mut h, 30..90);
+    assert_eq!(who(), ["a0", "bob"], "whoever was learned stays");
+    let same = file(dir.path())["habits"][1]["locked"][0]["first"].clone();
+    assert_eq!(same, bob[0]["first"]);
+    assert_eq!(m.status()["last_day"]["accounts_without_room"], 6);
+    // One report on each day, with the number and no names.
+    let full: Vec<_> = told.iter().filter(|r| r.1.rule == FULL).collect();
+    let days: BTreeSet<usize> = full.iter().map(|r| r.0).collect();
+    assert!(
+        full.len() > 50 && days.len() == full.len(),
+        "{}",
+        full.len()
+    );
+    let last = &full.last().unwrap().1;
+    assert_eq!((last.observed, last.threshold), (6, 2));
+    assert!(last.values.is_empty() && !last.summary.contains("zoe"));
+    // 90 days after the third last sign there is room again, for whoever is still there.
+    let told = play(&m, &mut h, 90..230);
+    assert_eq!(who(), ["zoe"]);
+    let last = told.iter().filter(|r| r.1.rule == FULL).map(|r| r.0).max();
+    assert!(last < Some(200), "{last:?}");
+    assert_eq!(m.status()["last_day"]["accounts_without_room"], 0);
 }
 
 #[test]
-fn a_name_nobody_tries_any_more_is_forgotten() {
+fn a_name_that_is_tried_now_and_then_does_not_stay() {
     let mut h = Home::default();
-    let n = |i: usize| Some(u64::from(i < 5 * 24));
+    // On five days, and then once in each month and a half.
+    let days = |d: usize| d < 5 || d.is_multiple_of(45);
+    h.accounts.insert(account("eve"), tried(days));
+    h.accounts.insert(account("ann"), tried(|d| d < 5));
     h.accounts
-        .insert(Key::Account("eve".into()), (0..140 * 24).map(n).collect());
+        .insert(account("bob"), tried(|d| d.is_multiple_of(25)));
     let dir = tempfile::tempdir().unwrap();
     let m = memory(dir.path(), &Habits::default(), "UTC");
+    let who = |n: usize| {
+        let all = file(dir.path())["habits"].to_string();
+        let all = ["ann", "bob", "eve"].iter().filter(|x| all.contains(**x));
+        assert_eq!(all.count(), n, "{}", m.status());
+    };
     play(&m, &mut h, 1..90);
-    assert_eq!(m.status()["locked"], 1);
-    play(&m, &mut h, 90..97);
-    assert_eq!(
-        (&m.status()["locked"], &m.status()["gone"]),
-        (&json!(0), &json!(1))
+    who(3);
+    play(&m, &mut h, 90..98);
+    who(1);
+    assert_eq!(m.status()["gone"], 2);
+    play(&m, &mut h, 98..250);
+    who(1);
+}
+
+/// The series hold a certain number of accounts a day. If more names are tried, nothing
+/// is known of somebody seldom seen: it may have been there.
+#[test]
+fn days_of_which_nothing_is_known_take_no_place_away() {
+    let mut h = Home::default();
+    let days = |d: usize| [0, 5, 12, 60].contains(&d);
+    h.accounts.insert(account("ann"), tried(days));
+    let mut bob = tried(days);
+    bob[70 * 24..73 * 24].fill(None);
+    h.accounts.insert(account("bob"), bob);
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &Habits::default(), "UTC");
+    play(&m, &mut h, 1..110);
+    let all = file(dir.path())["habits"].clone();
+    assert_eq!(all.as_array().unwrap().len(), 1, "{all}");
+    assert_eq!(all[0]["key"], json!({"account": "bob"}));
+    // Without any sign for 90 days it goes all the same.
+    play(&m, &mut h, 110..155);
+    assert_eq!(m.status()["locked"], 0);
+}
+
+/// Whoever completes connections under many addresses can fill free places, and no more.
+#[test]
+fn no_device_is_pushed_out() {
+    let set = Habits {
+        places: 2,
+        ..Habits::default()
+    };
+    let mut h = Home::default();
+    let days = |from: usize, to: usize| -> Vec<Hour> {
+        let is = |d: usize| if (from..to).contains(&d) { 100 } else { 0 };
+        (0..120 * 24).map(|i| Some([is(i / 24); 5])).collect()
+    };
+    // There on 20 days only; the others on many more.
+    h.hosts.insert(host(200), days(0, 20));
+    for i in 0..5 {
+        h.hosts.insert(host(20 + i), days(21, 120));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let m = memory(dir.path(), &set, "UTC");
+    let told = play(&m, &mut h, 1..80);
+    let all = file(dir.path())["habits"].clone();
+    let all = all.as_array().unwrap().iter();
+    let who: Vec<&Value> = all.map(|h| &h["key"]["host"]).collect();
+    assert_eq!(who, ["10.0.0.20", "10.0.0.200"]);
+    assert_eq!(m.status()["last_day"]["without_room"], 4);
+    let last = told.iter().rfind(|r| r.1.rule == FULL).unwrap();
+    assert_eq!((last.0, last.1.observed), (79, 4));
+    // Of the 90 days there are two left with a sign of it, and then none.
+    play(&m, &mut h, 80..108);
+    assert!(
+        file(dir.path())["habits"]
+            .to_string()
+            .contains("10.0.0.200")
+    );
+    play(&m, &mut h, 108..112);
+    assert!(
+        !file(dir.path())["habits"]
+            .to_string()
+            .contains("10.0.0.200")
     );
 }
 
