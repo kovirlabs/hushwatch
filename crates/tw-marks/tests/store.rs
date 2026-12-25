@@ -361,11 +361,28 @@ fn killed_while_replacing() {
         .ok()
         .and_then(|r| r.parse().ok())
         .unwrap_or(40);
-    let (mut half, mut seen) = (0, [0; 2]);
+    let (mut half, mut aimed, mut seen) = (0, 0, [0; 2]);
     let mut m = l.store.load();
     for i in 0..rounds {
         let mut c = run(if i % 2 == 0 { "a" } else { "b" });
-        std::thread::sleep(whole * (i * 7 % rounds) / rounds);
+        if i % 4 < 2 {
+            std::thread::sleep(whole * (i * 7 % rounds) / rounds);
+        } else {
+            // At the moment when something is being written, which is short.
+            let size = || {
+                std::fs::metadata(dir.join("ips.list"))
+                    .map(|m| m.len())
+                    .ok()
+            };
+            let before = size();
+            while size() == before && !dir.join("ips.list.new").exists() {
+                if c.try_wait().unwrap().is_some() {
+                    break;
+                }
+            }
+            c.kill().unwrap();
+            aimed += 1;
+        }
         l.store.refresh(&mut m);
         assert!(marks(&m, "ips").is_some() && !m.status(NOW).missing.contains_key("ips"));
         c.kill().unwrap();
@@ -381,7 +398,9 @@ fn killed_while_replacing() {
         assert_eq!((first, last), if n == 30_000 { (1, 0) } else { (0, 1) });
         seen[usize::from(n == 25_000)] += 1;
     }
-    eprintln!("{rounds} times, {half} of them while writing; found {seen:?}");
+    eprintln!(
+        "{rounds} times, {aimed} aimed at the writing, {half} left a new file unfinished; found {seen:?}"
+    );
     std::thread::sleep(Duration::from_millis(10));
     assert!(run("a").wait().unwrap().success() && run("b").wait().unwrap().success());
     assert_eq!(marks(&l.store.load(), "ips"), Some(25_000));
@@ -409,4 +428,20 @@ fn added_from_several_sides() {
         }
     });
     assert_eq!(l.store.entries().unwrap().len(), 20);
+}
+
+/// Who has the last good list open reads it to its end while another takes its place.
+#[test]
+fn the_old_file_is_not_written_over() {
+    use std::io::Read;
+    let l = store(set());
+    offer(&l.store, &ips(0, 200), 0);
+    let p = l.dir.path().join("ips.list");
+    let before = std::fs::read(&p).unwrap();
+    let mut open = std::fs::File::open(&p).unwrap();
+    offer(&l.store, &ips(300, 250), 0);
+    let mut old = vec![];
+    open.read_to_end(&mut old).unwrap();
+    assert!(old == before);
+    assert!(std::fs::read(&p).unwrap() != before);
 }
