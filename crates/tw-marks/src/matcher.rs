@@ -1,0 +1,430 @@
+//! All lists together, and which marks an event hits.
+
+use crate::config::{Origin, Settings, Worth, worth};
+use crate::local::{self, Entry};
+use crate::mark::{self, Kind};
+use crate::never::Never;
+use crate::parse::{Format, Report};
+use crate::seen::{End, Exchange, Seen};
+use crate::set::{Facts, NEVER, Set, Space, address};
+use crate::store::Note;
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use tw_event::{Event, clean};
+
+/// Longest mark that a hit shows, in bytes.
+const SHOWN: usize = 300;
+const SECOND: i64 = 1_000_000;
+
+/// Which end of the event's flow the bad thing is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Source,
+    Destination,
+}
+
+/// An event has something in it that is on a list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Hit {
+    pub list: String,
+    pub origin: Origin,
+    pub kind: Kind,
+    /// What was found, safe to show. It is the text of a stranger.
+    pub mark: String,
+    /// What the list says it is: malware, or why the owner put it there. Safe to show.
+    pub what: String,
+    /// For an address: which end it is. The device to look at is the other one.
+    pub side: Option<Side>,
+    pub exchange: Exchange,
+    /// [`Worth::Watch`] or [`Worth::Vote`].
+    pub worth: Worth,
+    /// Why it is no vote, by reason.
+    pub weaker: Vec<&'static str>,
+    pub confidence: Option<u8>,
+    /// Seconds since 1970: first seen by the list, and when it stops to count.
+    pub since: Option<u32>,
+    pub until: Option<u32>,
+    /// Who put it on the local list.
+    pub by: Option<String>,
+}
+
+/// A list ready to be asked.
+pub struct Loaded {
+    pub(crate) name: String,
+    pub(crate) origin: Origin,
+    pub(crate) format: Option<Format>,
+    /// Tells one version of a list from the next.
+    pub(crate) version: u64,
+    pub(crate) as_of: i64,
+    pub(crate) set: Set,
+    pub(crate) names: Vec<Box<str>>,
+    pub(crate) local: Vec<Entry>,
+    pub(crate) report: Report,
+}
+
+/// Numbers about one list; none of its marks.
+#[derive(Clone, Debug, Serialize)]
+pub struct ListStatus {
+    pub name: String,
+    pub origin: Origin,
+    pub format: Option<Format>,
+    /// When it was fetched, or last confirmed to be unchanged. Microseconds.
+    pub as_of: i64,
+    pub age_secs: i64,
+    /// Marks that count now, and those that are over.
+    pub live: usize,
+    pub expired: usize,
+    pub memory: usize,
+    /// Marks by what they are.
+    pub kinds: BTreeMap<&'static str, u32>,
+    pub report: Report,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Counts {
+    pub events: u64,
+    /// Events with at least one hit.
+    pub hit: u64,
+    pub votes: BTreeMap<&'static str, u64>,
+    pub watch: BTreeMap<&'static str, u64>,
+    /// Hits that a setting turns off.
+    pub off: BTreeMap<&'static str, u64>,
+    /// Marks that were found but are over. An address with a port is two marks.
+    pub expired: u64,
+    /// Names in events that were not looked up: no names, or too many at once.
+    pub odd_names: u64,
+    pub names_over: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Status {
+    pub lists: Vec<ListStatus>,
+    /// Lists in the settings that are not there, by reason.
+    pub missing: BTreeMap<String, String>,
+    /// New lists that were refused since the last good one.
+    pub refused: BTreeMap<String, Note>,
+    pub counts: Counts,
+}
+
+pub struct Matcher {
+    pub(crate) set: Arc<Settings>,
+    pub(crate) never: Arc<Never>,
+    pub(crate) lists: Vec<Loaded>,
+    pub(crate) missing: BTreeMap<String, String>,
+    pub(crate) refused: BTreeMap<String, Note>,
+    pub(crate) counts: Counts,
+}
+
+/// What is common to the hits of one event.
+struct Look<'a> {
+    set: &'a Settings,
+    never: &'a Never,
+    list: &'a Loaded,
+    exchange: Exchange,
+    now: u32,
+    counts: &'a mut Counts,
+    out: &'a mut Vec<Hit>,
+}
+
+/// How something in the event was compared.
+#[derive(Clone, Copy)]
+struct How {
+    space: Space,
+    kind: Kind,
+    /// The address it is about. One that many share is weaker.
+    end: Option<(IpAddr, Side)>,
+    /// It is a name above the one in the event.
+    above: bool,
+    /// Why it is no vote, beside the kind.
+    more: Option<&'static str>,
+}
+
+impl How {
+    fn new(space: Space, kind: Kind) -> How {
+        How {
+            space,
+            kind,
+            end: None,
+            above: false,
+            more: None,
+        }
+    }
+}
+
+impl Look<'_> {
+    /// Says whether the mark is on the list and still counts.
+    fn up(&mut self, how: How, key: &[u8], shown: impl FnOnce() -> String) -> bool {
+        let Some(f) = self.list.set.find(how.space, key) else {
+            return false;
+        };
+        if how.above && !f.under {
+            return false;
+        }
+        if self.now >= f.until {
+            self.counts.expired += 1;
+            return false;
+        }
+        let f = *f;
+        self.hit(&f, how, shown());
+        true
+    }
+
+    fn hit(&mut self, f: &Facts, how: How, shown: String) {
+        let kind = match how.end {
+            Some((a, _)) if self.never.shared(a) => Kind::SharedAddress,
+            _ => how.kind,
+        };
+        let origin = self.list.origin;
+        let of = match origin {
+            Origin::Feed => &self.set.feed,
+            Origin::Local => &self.set.local,
+        };
+        let most = of.get(&kind).copied().unwrap_or(worth(origin, kind));
+        if most == Worth::Off {
+            *self.counts.off.entry(kind.name()).or_default() += 1;
+            return;
+        }
+        let mut weaker: Vec<_> = how.more.into_iter().collect();
+        if most < Worth::Vote {
+            weaker.push(kind.name());
+        }
+        match self.exchange {
+            Exchange::Completed => {}
+            Exchange::Incomplete => weaker.push("not_completed"),
+            Exchange::Datagram => weaker.push("datagram"),
+            Exchange::Asked => weaker.push("only_asked"),
+            Exchange::Unknown => weaker.push("exchange_unknown"),
+        }
+        if !f.sure {
+            weaker.push("low_confidence");
+        }
+        if f.compromised {
+            weaker.push("compromised_site");
+        }
+        let worth = if weaker.is_empty() {
+            Worth::Vote
+        } else {
+            Worth::Watch
+        };
+        let by = match worth {
+            Worth::Vote => &mut self.counts.votes,
+            _ => &mut self.counts.watch,
+        };
+        *by.entry(kind.name()).or_default() += 1;
+        let entry = self.list.local.get(f.what as usize);
+        let what = match entry {
+            Some(e) => clean(&e.why, SHOWN),
+            None => self
+                .list
+                .names
+                .get(f.what as usize)
+                .map_or("", |n| n)
+                .into(),
+        };
+        self.out.push(Hit {
+            list: self.list.name.clone(),
+            origin,
+            kind,
+            mark: clean(&shown, SHOWN),
+            what,
+            side: how.end.map(|e| e.1),
+            exchange: self.exchange,
+            worth,
+            weaker,
+            confidence: f.confidence,
+            since: (f.since != 0).then_some(f.since),
+            until: (f.until != NEVER).then_some(f.until),
+            by: entry.map(|e| clean(&e.by, SHOWN)),
+        });
+    }
+
+    fn end(&mut self, e: End, side: Side) {
+        let a = e.address;
+        let how = |space, kind| How {
+            end: Some((a, side)),
+            ..How::new(space, kind)
+        };
+        let port = e.port.filter(|_| e.server);
+        if let Some(p) = port {
+            let kind = if self.set.web_ports.contains(&p) {
+                Kind::AddressWebPort
+            } else {
+                Kind::AddressPort
+            };
+            let (k, n) = address(a, port);
+            let shown = || SocketAddr::new(a, p).to_string();
+            if self.up(how(Space::AddressPort, kind), &k[..n], shown) {
+                return;
+            }
+        }
+        let (k, n) = address(a, None);
+        let other = How {
+            more: Some("other_port"),
+            ..how(Space::PortOfAddress, Kind::Address)
+        };
+        if self.up(how(Space::Address, Kind::Address), &k[..n], || {
+            a.to_string()
+        }) || self.up(other, &k[..n], || a.to_string())
+        {
+            return;
+        }
+        if let Some(p) = port {
+            let (k, n) = address(a, port);
+            let shown = || SocketAddr::new(a, p).to_string();
+            self.up(how(Space::UrlAddress, Kind::UrlHost), &k[..n], shown);
+        }
+    }
+
+    fn name(&mut self, n: &str) {
+        let shown = || n.to_string();
+        let domain = How::new(Space::Domain, Kind::Domain);
+        if self.up(domain, n.as_bytes(), shown) {
+            return;
+        }
+        if self.list.set.under {
+            let how = How {
+                above: true,
+                ..domain
+            };
+            let mut above = n.split_once('.');
+            while let Some((_, x)) = above {
+                if self.up(how, x.as_bytes(), shown) {
+                    return;
+                }
+                above = x.split_once('.');
+            }
+        }
+        let host = How::new(Space::UrlName, Kind::UrlHost);
+        self.up(host, n.as_bytes(), shown);
+    }
+
+    fn hash(&mut self, space: Space, kind: Kind, s: &str) {
+        if let Some(h) = mark::hex(s) {
+            self.up(How::new(space, kind), &h, || mark::text(&h));
+        }
+    }
+}
+
+impl Matcher {
+    /// Without any list.
+    pub fn new(set: Settings) -> Result<Matcher, String> {
+        set.check()?;
+        let never = Arc::new(Never::new(&set)?);
+        Ok(Matcher {
+            set: Arc::new(set),
+            never,
+            lists: vec![],
+            missing: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            counts: Counts::default(),
+        })
+    }
+
+    pub fn never(&self) -> &Never {
+        &self.never
+    }
+
+    /// Everything in an event that is on a list. `now` is this machine's clock, in
+    /// microseconds since 1970, and decides which entries still count.
+    ///
+    /// A connection makes several events (Zeek's `conn` and `ssl`, Suricata's
+    /// `flow` and `tls`), and each of them can hit. They are one observation; whoever
+    /// adds them up has to know a connection again by its Community ID.
+    pub fn look(&mut self, e: &Event, now: i64) -> Vec<Hit> {
+        self.counts.events += 1;
+        let mut out = vec![];
+        if self.lists.iter().all(|l| l.set.len() == 0) {
+            return out;
+        }
+        let s = Seen::of(e, self.set.max_names);
+        self.counts.odd_names += s.odd_names as u64;
+        self.counts.names_over += s.names_over as u64;
+        let outside = |a: IpAddr| !self.never.inside(a);
+        let ends = s
+            .ends
+            .map(|e| e.map(|e| Some(e).filter(|e| outside(e.address))));
+        let now = u32::try_from(now / SECOND).unwrap_or(0);
+        for list in &self.lists {
+            let mut l = Look {
+                set: &self.set,
+                never: &self.never,
+                list,
+                exchange: s.exchange,
+                now,
+                counts: &mut self.counts,
+                out: &mut out,
+            };
+            for (e, side) in ends.iter().flatten().zip([Side::Source, Side::Destination]) {
+                if let Some(e) = e {
+                    l.end(*e, side);
+                }
+            }
+            for n in &s.names {
+                l.name(n);
+            }
+            if let Some(u) = &s.url {
+                l.up(How::new(Space::Url, Kind::Url), u.as_bytes(), || {
+                    format!("http://{u}")
+                });
+            }
+            for c in &s.certificates {
+                l.hash(Space::Certificate, Kind::Certificate, c);
+            }
+            for f in &s.files {
+                l.hash(Space::File, Kind::File, f);
+            }
+            if let Some(j) = s.ja3 {
+                l.hash(Space::Ja3, Kind::Ja3, j);
+            }
+            if let Some(j) = s.ja4 {
+                let j = j.to_ascii_lowercase();
+                l.up(How::new(Space::Ja4, Kind::Ja4), j.as_bytes(), || j.clone());
+            }
+        }
+        self.counts.hit += u64::from(!out.is_empty());
+        out
+    }
+
+    /// Puts a list in, or in the place of the one with the same name.
+    pub(crate) fn put(&mut self, l: Loaded) {
+        self.missing.remove(&l.name);
+        match self.lists.iter_mut().find(|x| x.name == l.name) {
+            Some(x) => *x = l,
+            None => self.lists.push(l),
+        }
+    }
+
+    /// Numbers only: no mark, no address and no name of a list's content.
+    pub fn status(&self, now: i64) -> Status {
+        let seconds = u32::try_from(now / SECOND).unwrap_or(0);
+        let one = |l: &Loaded| {
+            let live = l.set.live(seconds);
+            ListStatus {
+                name: l.name.clone(),
+                origin: l.origin,
+                format: l.format,
+                as_of: l.as_of,
+                age_secs: now.saturating_sub(l.as_of) / SECOND,
+                live,
+                expired: l.set.len() - live,
+                memory: l.set.memory(),
+                kinds: l.set.kinds(),
+                report: l.report.clone(),
+            }
+        };
+        Status {
+            lists: self.lists.iter().map(one).collect(),
+            missing: self.missing.clone(),
+            refused: self.refused.clone(),
+            counts: self.counts.clone(),
+        }
+    }
+
+    /// The local list in memory, from its entries.
+    pub(crate) fn local(&self, all: Vec<Entry>, version: u64, as_of: i64) -> Loaded {
+        local::load(all, version, as_of, &self.set, &self.never)
+    }
+}
