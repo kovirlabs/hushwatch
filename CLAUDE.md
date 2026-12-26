@@ -76,9 +76,10 @@ crates/
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    level per host from named signs that expire; the engine only logs it
   tw-marks/     lists of known bad marks (abuse.ch, the owner's own), kept on the disk; which of them an
-                event hits; fetches nothing, not wired in
+                event hits; fetches nothing. The engine only logs hits
   tw-profile/   what a kind of device should do and never does, as rules in files; the engine only logs it
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
+  hushwatch-lists/     fetches the lists that need no key (Feodo Tracker, SSLBL); off by default
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
 deploy/         compose files and multi-arch images, one profile per size
@@ -207,6 +208,14 @@ cargo test -p hushwatch-feed                          # both ends killed over an
 cargo test -p tw-rules                                # one connection counts once; ways to hide a scan
 cargo run -p tw-testgen -- mirror testdata/r1         # regenerate; then the tools, see testdata/r1/README.md
 python3 lab/sensor-feed/run.py                        # end to end with sshd, in throwaway containers
+```
+
+Lists of known bad marks (no test talks to a real source):
+
+```
+cargo test -p hushwatch-lists                         # a hostile server on this machine; kill -9 while a list changes
+cargo test -p hushwatch-engine --test lists --test lists_run
+cargo run --release -p hushwatch-engine --example lists -- MACHINE   # cost of an event, wait while a list is replaced
 ```
 
 The manager's own decoders and rules, `deploy/manager` (needs Docker):
