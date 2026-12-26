@@ -31,6 +31,10 @@ How to use it: "Kinds of devices" in `deploy/README.md`. **Log only, and off by 
   rules and the owner's file, and the sweeps that `tw-rules` finds.
 - **A notice goes to the index and nowhere else.** `run.rs` does not hand it to reflex or `tw-respond`, and what
   the rules found is only read here.
+- **Who is not checked is said** (`profile_unchecked`): one report for a device with a kind, reason and day, with
+  since when. It has room of its own, for as many reports as notices have in a day; what is beyond is counted and reported.
+- **`medium` needs the device's own hardware address in the record.** Without it a notice is `low`, says why, and takes
+  its room from those that can be forged. This holds behind a listed router and for all rules about names.
 - **Folded:** one report for a device, rule and day, told again at twice as many, when a sure one follows a
   forgeable one, and after the day. At most 50 a day and 10 for a device, sure and forgeable ones apart. The rest is
   counted, and that number is reported.
@@ -43,9 +47,12 @@ Decisions, and what they cost if they are wrong:
 Decision | Why | Cost
 --- | --- | ---
 Nothing is checked while the owner's file is wrong | what he allowed would come back as reports | a typing mistake switches the check off until somebody reads one of the five places that say so
-Only addresses that were given to a device count as its own | anybody can send with another's address | devices with a fixed address typed in at the device are never checked
+Only addresses that were given to a device count as its own | anybody can send with another's address | devices with a fixed address typed in at the device are never checked. **Decided by the owner on 2026-12-26: it stays so, and he makes reservations in the DHCP server**
+One packet is enough to take a device for one that passes on traffic, also here | a router with address translation often shows itself only by single packets without an answer that slip through. If only answered ones counted, it would be blamed for what the devices behind it do | one forged packet switches the check off for 7 days; `profile_unchecked` says so
+The report that a device is not checked comes for every reason, also for `routers` and `ignore_sources` | the owner may have forgotten the setting | one weak report a day for each such device with a kind; taking away the kind ends it
+A notice about a name is always `low` | its record has no hardware address and can come before the connection that shows a dispute; waiting for that would need a memory of open connections | an owner's rule about names never gives `medium`
 A connection with a guest at either end is left out | guests are not written down | a guest who attacks a camera is not noticed here
-One kind for each device | simple to choose | a server that is NAS and hypervisor gets notices for what the other kind may do; the owner's file can allow it
+One kind for each device (it stays so) | simple to choose | a server that is NAS and hypervisor gets notices for what the other kind may do; the owner's file can allow it
 A device without a kind is not checked, not even by the owner's rules with its name | a kind is the owner's word that he wants it | a rule by name alone does nothing; the log says so
 Changes of a kind are kept in a list of their own in `general.json` | an older engine would not understand the file otherwise | an older engine loses them, and the kinds, when it writes the files
 The counts of what was looked at begin anew at each start | they are no findings | they cannot be compared over a restart; the numbers for each day can
@@ -75,13 +82,14 @@ That older engine reads the new files; when it writes them the kinds are gone an
 Only the owner sets a kind, only from the page, and only in the form that makes sense | pass | `cargo test -p hushwatch-index-server --test devices`
 From the page to the engine and back, with the real index server | pass | `cargo test -p hushwatch-engine --test page`
 The page in Chromium | pass, 77 checks; only with `[profiles]` off | `lab/index/devices.sh`
-Reports, folding, limits, guests, disputes, routers, one tool only, the owner's file, hostile names, crashes | pass, 25 tests | `cargo test -p hushwatch-engine --test profiles`
+Reports, folding, limits, guests, disputes, routers, forged packets, IPv6, a clock that jumps, one tool only, the owner's file, hostile names, crashes | pass, 38 tests | `cargo test -p hushwatch-engine --test profiles`
+Generated ordinary traffic of all twelve kinds: names, time, updates, local control, answers that came late, a recorder's search for cameras. Must not fire | pass, 0 reports for 17,283 records | same, `generated_days`
 Ordinary traffic of a camera and a NAS, 1,000 connections: must not fire | pass, 0 reports | same, `generated_ordinary`
 The real program, killed 12 times with `kill -9` while every third request to the index fails: 12 devices, each with one report that counts 2 | pass | `cargo test -p hushwatch-engine --test profiles_run an_engine`
 With reflex switched on, it hears nothing of it | pass | the same
-Injected faults in `profiles.rs`, one at a time | 24 of 24 noticed. The first run missed three; tests were added | a script that is not in this repo
-All tests of the workspace | 1,094 pass, 0 fail, 1 is ignored as before. The command itself ended with an error at the one example in the documentation of `tw-template`: such an example is built in `/tmp`, from which this machine starts no programs | `cargo test --workspace -j 8`
-The examples in the documentation | pass, 1 test | the same with `--doc`, and `TMPDIR` in the build folder
+Injected faults in `profiles.rs`, one at a time | 24 of 24 noticed on the first version, where the first run missed three. After the review, 28 of 28 for what was new or changed; the first run missed seven. Tests were added for all | scripts that are not in this repo
+All tests of the workspace, with the folder for temporary files in the build folder | pass, exit code 0: 1,108 pass, 0 fail, 1 is ignored as before | `flock ~/.cache/hw-workspace-test.lock env TMPDIR=$PWD/target/tmp cargo test --workspace -j 8`
+The same without `TMPDIR`, before the review | **exit code 101**: 1,094 pass, 0 fail, 1 is ignored, but the example in the documentation of `tw-template` could not run. It is built in the folder for temporary files, and this machine starts no programs from there (`noexec`) | `cargo test --workspace -j 8`
 
 ## What events lack
 
@@ -98,6 +106,15 @@ In the engine:
 - **Never run on a real network.** How many notices a real home gives is not known, nor how many of them are right.
 - **Many of the devices with the most rules may be left out**: a NAS, hypervisor, switch, management port or UPS often
   has a fixed address without a lease, and is then only `seen` with it. `left_out.address_only_seen` counts it.
+- **One forged packet stops the check of a device**: with its hardware address and an address from outside for 7 days, with its address
+  and another hardware address for about a day. The device can do this itself and repeat it. The engine only
+  says that it does not check (`profile_unchecked`); it cannot say whether the packet was forged.
+- **IPv6 is not checked** if only the IPv4 network of guests is named, and hardly otherwise: the leases that are read are for IPv4. Only an
+  event of the gateway that names the IPv6 address of a device would do, which was not tried. It is counted and reported. What the owner can do is to switch IPv6 off, or block it at the gateway, for these devices.
+- A record without a hardware address and with an IPv6 address is counted, but nobody can say which device it was.
+- `medium` is no proof: who uses both addresses of a device looks like the device.
+- After the clock jumps, nothing is forgotten until it has gone evenly for an hour. If it stays wrong by over nine days for longer
+  than that, a notice can come a second time for the same day.
 - The cost of the check for each event was **not measured** in the engine, only that of the library.
 - That the page says `on` or `failed` for the check was not tried in a browser. A screen reader was not tried either.
 - Not run: the container with the owner's file mounted, ARM64, a Raspberry Pi, Windows.
@@ -125,9 +142,7 @@ Of the rules:
 
 ## Open
 
-- Whether an address that was only seen may count for devices that the owner confirmed. It would bring in those with a fixed
-  address, and let anybody on the same network cause notices about them.
-- Several kinds for a device, and maker and model. The library can do it, the record and the page cannot.
+- Maker and model for a device. The library can do it, the record and the page cannot.
 - Whether a connection from outside that the device answered should be a full notice.
 - Rules left out because of a legitimate use, and listed in the README: SSH for cameras and printers, Telnet inside for
   NAS and hypervisor, RDP for televisions, web pages of recorders to the outside.

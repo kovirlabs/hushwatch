@@ -457,7 +457,9 @@ does not confirm it, and one with a made-up address that is not confirmed is dro
 
 | `rule` | Meaning |
 | --- | --- |
-| `profile_notice` | a device did what its kind never does: which device, which kind, what was seen, which rule, why, and where the rule comes from. Once for a device, rule and day, with how many times. `medium` if the device began it and data came back, `low` if somebody else can forge it or began it |
+| `profile_notice` | a device did what its kind never does: which device, which kind, what was seen, which rule, why, and where the rule comes from. Once for a device, rule and day, with how many times. `medium` if the device began it, data came back, and the record shows the device's own hardware address; otherwise `low` |
+| `profile_unchecked` | a device that has a kind **is not checked**: which device, why, and since when. Once for a device, reason and day, always `low` |
+| `profile_unchecked_more` | how many times there was no room for such a report on a day |
 | `profile_notices` | how many times there was no room for a report of its own on a day |
 | `profile_file` | there is a mistake in your own file, so **nothing** is checked: once a day until it is right |
 
@@ -472,8 +474,27 @@ DHCP server instead, and let the device ask for its address. `left_out.address_o
 `profiles` in `/data/status.json` counts such connections; the page shows for each address
 whether it was given.
 
+**Do not count on IPv6 being checked.** The leases that the engine reads are for IPv4, so an IPv6 address is only ever `seen`
+with a device, unless the gateway names it in an event about the device. If only the IPv4 network of
+guests is named, as above, nobody can even tell a device's IPv6 address from a guest's. Both are
+counted (`ipv6_not_told_from_guests`, `ipv6_address_only_seen`) and reported for a device with a
+kind. Naming the IPv6 network of guests, too, usually changes only the reason. If it matters for a device, switch off IPv6
+in its network, or block IPv6 from there to the outside at the gateway.
+
 Also left out, and counted there: guests at either end, addresses that more than one device may
 be using, devices that pass on the traffic of others, `routers`, and `ignore_sources`.
+
+**One forged packet can stop the check of a device.** A packet with the device's hardware address and an
+address from outside makes it look like a router, for 7 days. One with its address and another hardware address makes
+the address disputed, for about a day. Anybody on the same network can send these, also the device
+itself, again and again. The engine cannot tell this from a real router or a real dispute, and rather
+says nothing than blames a device for what others did. What you get is `profile_unchecked`. **Take it seriously
+for a device that was checked before.** If you know that the device is no router, name it in `not_routers` under `[devices]`.
+
+**A notice with `low` may be about the wrong device.** A lease can be forged too. So where the record does not show the device's own
+hardware address, the notice is `low` and says so: behind a router in `routers`, and
+for every rule about names, because records of TLS, HTTP and DNS have no hardware address. `medium` is no proof either:
+who uses both the hardware address and the address of a device looks like the device.
 
 **Your own rules and exceptions** go into a file of your own; how to write it is in
 `crates/tw-profile/README.md`, "Your own file". It names your devices, so keep it out
@@ -497,7 +518,7 @@ of Git:
   forbid something; `maker` only takes away exceptions, so there may be more reports.
 - Two devices that talk directly within one network do not pass the mirror port, so that is
   not checked.
-- `/data/profiles.json` has the devices that did not fit, with up to 10 of the other sides for each rule, for 9
+- `/data/profiles.json` has the devices that did not fit, with up to 10 of the other sides for each rule, and which devices were not checked, for 9
   days. Deleting a device deletes that, too, but not the reports in the index. If `[profiles]` is
   switched off, the file is removed at the next start.
 
