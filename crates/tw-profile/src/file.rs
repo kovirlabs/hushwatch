@@ -188,6 +188,8 @@ fn data() -> Answer {
 
 pub(crate) struct Shipped {
     pub file: String,
+    /// What to call it on a page.
+    pub title: String,
     pub layer: Layer,
     pub kind: String,
     pub maker: Option<String>,
@@ -569,6 +571,7 @@ pub(crate) fn shipped(file: &str, text: &str, set: &Settings) -> Result<Shipped,
     Problems::from(w.all)?;
     Ok(Shipped {
         file: file.into(),
+        title: r.title,
         layer: r.layer,
         kind: r.kind,
         maker: r.maker,

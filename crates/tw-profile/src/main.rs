@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::process::ExitCode;
-use tw_profile::{Problems, Profiles, Settings, check, folder};
+use tw_profile::{Problems, Profiles, Settings, check, folder, owner_file};
 
 const HELP: &str = "\
 tw-profile check [FOLDER]       check the profiles in a folder and run their samples
@@ -30,13 +30,7 @@ fn run(args: &[String]) -> Result<String, Problems> {
             ))
         }
         (Some("own"), 2 | 3) => {
-            let most = Settings::default().file_bytes as u64;
-            let bad = |e: String| Problems(vec![format!("{:?}: {e}", args[1])]);
-            let size = std::fs::metadata(&args[1]).map_err(|e| bad(e.to_string()))?;
-            if !size.is_file() || size.len() > most {
-                return Err(bad(format!("must be a file of up to {most} bytes")));
-            }
-            let text = std::fs::read_to_string(&args[1]).map_err(|e| bad(e.to_string()))?;
+            let text = owner_file(Path::new(&args[1]), &Settings::default())?;
             let p = load(args.get(2), Some(&text))?;
             let s = p.status();
             let mut out = p
