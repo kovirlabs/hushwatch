@@ -2196,3 +2196,115 @@ fn devices_and_features_by_name() {
     }
     assert_eq!(Feature::BytesOut.name(), "bytes_out");
 }
+
+/// 45 days of `hosts` devices that all work by night from day 28 on, judged; what is told waits.
+fn by_night_together(dir: &Path, hosts: u8) -> Value {
+    let now = Instant::now();
+    let (book, m) = open(dir, &[]);
+    for h in 0..45 * 24 {
+        let t = START + h * HOUR;
+        book.said(("stats", h as u64 + 1), "zeek", (t, Some(100)), t, now);
+        let day = (8..18).contains(&(h % 24));
+        for i in 0..if day == (h < 28 * 24) { hosts } else { 0 } {
+            for k in 0..8 {
+                let line = (h as u64 * 200 + u64::from(i)) * 10 + k + 1;
+                book.see(("conn", line), "zeek", &connection(i + 1, t, true), t, now);
+            }
+        }
+    }
+    let wall = next(&book, 45, now);
+    while m.look(&book, None, wall, now) {}
+    let _ = m.reports();
+    assert!(m.save());
+    file(dir)
+}
+
+/// Everything in the file but the rule that leaves them out, which is written down itself.
+fn but_the_rule(dir: &Path) -> String {
+    let mut f = file(dir);
+    f.as_object_mut().unwrap().remove("follow");
+    f.to_string()
+}
+
+/// A network for guests in which nobody ever was. Devices at home are known by their address
+/// alone; an account may have been used by a guest, so it goes, and that is counted.
+#[test]
+fn naming_guests_takes_no_more_than_it_must_and_says_how_much() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = by_night_together(dir.path(), 1);
+    let told = json!({"key": f["habits"][0]["key"], "at": START, "who": "ann", "why": "night",
+        "what": []});
+    let mut account = f["habits"][0].clone();
+    account["key"] = json!({"account": "ann"});
+    f["habits"].as_array_mut().unwrap().push(account.clone());
+    let mut other = told.clone();
+    other["key"] = account["key"].clone();
+    f["accepted"] = json!([told, other]);
+    std::fs::write(dir.path().join("habits.json"), f.to_string()).unwrap();
+    // Nothing is left of the days in which the device was seen.
+    std::fs::remove_dir_all(dir.path().join("series")).ok();
+    for _ in 0..2 {
+        let (_, m) = open(dir.path(), &["10.0.9.0/24"]);
+        assert!(m.save());
+        let now = file(dir.path());
+        assert_eq!(now["habits"], json!([f["habits"][0]]));
+        assert_eq!(now["accepted"], json!([told]));
+        assert_eq!(now["notes"], f["notes"]);
+        assert_eq!(now["reports"], f["reports"]);
+        let s = m.status();
+        let lost = json!({"devices": 0, "accounts": 1, "accepted": 1});
+        assert_eq!(s["left_out"], lost, "{s}");
+        assert_eq!(s["accepted"], 1);
+    }
+}
+
+/// One of those in a report that waits becomes a guest. The others changed all the same.
+#[test]
+fn a_report_that_waits_is_told_without_the_guest() {
+    let all = tempfile::tempdir().unwrap();
+    let f = by_night_together(all.path(), 4);
+    assert_eq!(
+        f["reports"].as_array().unwrap().len(),
+        1,
+        "{}",
+        f["reports"]
+    );
+    assert_eq!(f["reports"][0]["about"].as_array().unwrap().len(), 4);
+    for (guests, entities) in [
+        (&["10.0.0.2/32"][..], &["many:habit_changed"][..]),
+        (
+            &["10.0.0.2/32", "10.0.0.3/32"],
+            &["addr:10.0.0.1", "addr:10.0.0.4"],
+        ),
+        (&["10.0.0.0/29"], &[]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("habits.json"), f.to_string()).unwrap();
+        let (_, m) = open(dir.path(), guests);
+        let c = m.reports();
+        let told: Vec<&str> = c.reports.iter().map(|r| r.entity.as_str()).collect();
+        assert_eq!(told, entities);
+        for r in &c.reports {
+            assert_eq!(r.rule, PROVED);
+            assert_eq!(r.ts_micros / DAY, f["reports"][0]["day"].as_i64().unwrap());
+            let text = format!("{r:?}");
+            assert!(text.contains("10.0.0.1") || text.contains("10.0.0.4"));
+            for g in guests {
+                assert!(!text.contains(g.split('/').next().unwrap()), "{text}");
+            }
+            if r.entity.starts_with("many") {
+                assert!(r.summary.starts_with("3 devices"), "{}", r.summary);
+                assert_eq!((r.observed, r.values.len()), (3, 3));
+            } else {
+                assert!(r.observed >= 60, "{r:?}");
+            }
+        }
+        assert!(m.save());
+        for g in guests {
+            let a = g.split('/').next().unwrap();
+            assert!(!but_the_rule(dir.path()).contains(a), "{a}");
+        }
+        m.stored(&c);
+        assert!(m.reports().reports.is_empty());
+    }
+}

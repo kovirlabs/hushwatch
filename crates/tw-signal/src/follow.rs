@@ -44,6 +44,11 @@ impl Follow {
         !self.ignored(a) && self.guests.who(Some(a), vlan) == Who::Home
     }
 
+    /// The same for whoever is known by the address alone, from whatever VLAN it came.
+    pub(crate) fn surely_home(&self, a: IpAddr) -> bool {
+        self.home(a, None) && !self.guests.by_vlan()
+    }
+
     /// Whether this address can be named beside one that is followed.
     pub(crate) fn other(&self, a: IpAddr, vlan: Option<u16>) -> bool {
         !self.ignored(a) && !self.guests.maybe(a, vlan)

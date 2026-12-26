@@ -358,6 +358,10 @@ struct State {
     accepted_before: u64,
     /// References that went with the last of the series they were about.
     gone: u64,
+    /// Devices and accounts whose references went because somebody was to be left out since,
+    /// and orders that went with them.
+    #[serde(default)]
+    left_out: [u64; 3],
     /// Who was left out when this was written.
     follow: Follow,
 }
@@ -697,14 +701,15 @@ fn clock_hours(n: &[usize; 24]) -> String {
     format!("mostly {}", out.join(" and "))
 }
 
+const FORGED: &str =
+    " Anybody on the network can add to these numbers in its name, so they may be forged.";
+
 /// The report about one. `day` is that on which it was found.
 fn one(f: &Found, items: &[&Item], r: &Reference, day: i64, limit: u32) -> Report {
     let all: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
     let trust = match f.class {
         Class::Proved => "",
-        Class::Loose | Class::Full => {
-            " Anybody on the network can add to these numbers in its name, so they may be forged."
-        }
+        Class::Loose | Class::Full => FORGED,
     };
     // The same words whatever was begun, or a forger could change this report.
     let part = if items.iter().any(|i| i.feature == Feature::Exchanges) {
@@ -744,6 +749,27 @@ fn many(class: Class, all: Vec<Key>, day: i64) -> Report {
         observed: all.len(),
         limit: TOGETHER,
         about: all,
+    }
+}
+
+/// What is left of a report about many when the others are left out by now: it tells of each
+/// by itself. `hours` are as many as were noted then.
+fn left(class: Class, k: &Key, day: i64, hours: u32, limit: u32) -> Report {
+    let trust = match class {
+        Class::Proved => "",
+        Class::Loose | Class::Full => FORGED,
+    };
+    Report {
+        class,
+        entity: entity(k),
+        day,
+        summary: format!(
+            "{} is no longer what it was: {hours} hours of the 14 days before were outside of what is usual. {limit} such hours are the limit. Others changed on the same day, so what they have in common may be the cause. This is not learned: if it is meant to be so, accept it.{trust}",
+            plain(k)
+        ),
+        observed: hours as usize,
+        limit: limit as usize,
+        about: vec![k.clone()],
     }
 }
 
@@ -882,6 +908,44 @@ impl State {
         explained
     }
 
+    /// Forgets everybody who does not stay. A report about several is told without them.
+    /// Returns how many references of devices and of accounts went, and how many orders.
+    fn leave_out(&mut self, stays: impl Fn(&Key) -> bool, limit: u32) -> [u64; 3] {
+        let mut n = [0; 3];
+        self.habits.retain(|h| {
+            let stays = stays(&h.key);
+            n[usize::from(h.key.kind() != Kind::Host)] += u64::from(!stays);
+            stays
+        });
+        let before = self.accepted.len();
+        self.accepted.retain(|a| stays(&a.key));
+        n[2] = (before - self.accepted.len()) as u64;
+        self.notes.retain(|n| stays(&n.key));
+        for mut r in std::mem::take(&mut self.reports) {
+            if r.about.iter().all(&stays) {
+                self.reports.push(r);
+                continue;
+            }
+            r.about.retain(&stays);
+            if r.about.len() >= TOGETHER {
+                self.reports.push(many(r.class, r.about, r.day));
+                continue;
+            }
+            for k in r.about {
+                let is = |n: &&Note| {
+                    n.key == k && n.told == r.day && class_of(k.kind(), n.feature) == r.class
+                };
+                let hours = self.notes.iter().filter(is).map(|n| n.hours).max();
+                let r = left(r.class, &k, r.day, hours.unwrap_or(limit), limit);
+                self.reports.push(r);
+            }
+        }
+        for (all, n) in self.left_out.iter_mut().zip(n) {
+            *all += n;
+        }
+        n
+    }
+
     fn hand_on(&mut self, r: Report) {
         if self.reports.len() >= WAITING {
             self.not_told += 1;
@@ -991,35 +1055,41 @@ impl Memory {
                 path.display()
             );
         }
-        Memory::of(path, set, s.unwrap_or_default(), store, bad)
+        let (m, [devices, accounts, accepted]) =
+            Memory::of(path, set, s.unwrap_or_default(), store, bad)?;
+        if devices + accounts + accepted > 0 {
+            eprintln!(
+                "hushwatch-engine: guests or networks to leave out were named since the last start, so what was usual for {devices} devices and {accounts} accounts is forgotten, and {accepted} accepted changes with it. Nobody can tell whether a guest used an account. Those still in use are learned anew: what they do from now on is usual"
+            );
+        }
+        Ok(m)
     }
 
-    /// `s` is what was read.
+    /// `s` is what was read. Also returns who had to go: see [`State::leave_out`].
     fn of(
         path: PathBuf,
         set: Settings,
         mut s: State,
         store: &Store,
         bad: u64,
-    ) -> Result<Memory, String> {
+    ) -> Result<(Memory, [u64; 3]), String> {
         s.version = VERSION;
-        let mut changed = false;
+        let (mut changed, mut gone) = (false, [0; 3]);
         if !s.follow.covers(&store.follow) {
-            // Whoever is a guest has no series any more. Nobody can be told from an
-            // address alone, so whoever has none goes.
+            // Whoever is a guest has no series any more. If guests have VLANs of their own,
+            // nobody can be told from an address alone, so whoever has no series goes.
             let known = store.keys();
             let stays = |k: &Key| {
-                let home = match k {
-                    Key::Host(a) => store.follow.home(*a, None),
+                match k {
+                    Key::Host(a) => {
+                        let f = &store.follow;
+                        f.surely_home(*a) || f.home(*a, None) && known.binary_search(k).is_ok()
+                    }
                     // It does not tell from which addresses it came.
                     _ => false,
-                };
-                home && known.binary_search(k).is_ok()
+                }
             };
-            s.habits.retain(|h| stays(&h.key));
-            s.notes.retain(|n| stays(&n.key));
-            s.accepted.retain(|a| stays(&a.key));
-            s.reports.retain(|r| r.about.iter().all(stays));
+            gone = s.leave_out(stays, set.hours);
             changed = true;
         }
         if s.follow != store.follow {
@@ -1028,7 +1098,7 @@ impl Memory {
         }
         let (zone, kept) = (store.set.time_zone.clone(), store.set.days.into());
         store.set.zone()?;
-        Ok(Memory {
+        let m = Memory {
             path,
             set,
             zone,
@@ -1042,7 +1112,8 @@ impl Memory {
                 write_errors: 0,
                 bad_files: bad,
             }),
-        })
+        };
+        Ok((m, gone))
     }
 
     fn inner(&self) -> MutexGuard<'_, Inner> {
@@ -1431,6 +1502,7 @@ impl Memory {
             })),
             "accepted": s.accepted.len() as u64 + s.accepted_before,
             "gone": s.gone,
+            "left_out": {"devices": s.left_out[0], "accounts": s.left_out[1], "accepted": s.left_out[2]},
             "reports_waiting": s.reports.len(),
             "not_told": s.not_told,
             "write_errors": i.write_errors,
@@ -1475,7 +1547,7 @@ pub fn habits(
     let path = state.join(FILE);
     let s = read(&path)?.ok_or_else(|| format!("cannot understand {}", path.display()))?;
     // Whoever was named a guest since then is not shown.
-    let m = Memory::of(path, set.clone(), s, &files(state, series, site)?, 0)?;
+    let (m, _) = Memory::of(path, set.clone(), s, &files(state, series, site)?, 0)?;
     let i = m.inner();
     let s = &i.state;
     let own = match only.split_once(' ') {
