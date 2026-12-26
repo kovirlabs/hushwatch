@@ -1,0 +1,83 @@
+2026-12-26T04:00:17Z, Intel(R) Xeon(R) Silver 4214 CPU @ 2.20GHz, 8 CPUs and 8192 MB each
+
+100000 alerts, medians of the rounds
+                                                           hushwatch-index   wazuh-indexer, heap 1024 MB   wazuh-indexer, heap 4096 MB
+write, bulks of 1000, 4 writers (alerts/s)                         5735.00                       1418.00                       1291.00
+write, bulks of 50, 1 writer (alerts/s)                             524.00                        143.00                        162.00
+disk (MB)                                                            56.12                         39.02                         39.19
+own memory after loading (MB)                                       694.88                       1578.31                       4738.22
+own memory after searching (MB)                                      88.81                       1649.55                       4774.65
+start, empty (s)                                                      1.35                         21.92                         21.66
+start, with data (s)                                                  0.81                         57.94                         62.13
+mixed searches, 8 clients (per s)                                  1564.40                        160.25                        172.05
+event_list p50 (ms)                                                   4.44                         25.33                         25.80
+event_list p95 (ms)                                                   5.40                         31.06                         30.33
+event_list p99 (ms)                                                   8.22                         36.65                         32.69
+histogram p50 (ms)                                                    2.83                          8.90                          9.41
+histogram p95 (ms)                                                    4.65                         12.06                         12.63
+histogram p99 (ms)                                                    5.10                         17.12                         13.56
+top_agents p50 (ms)                                                   1.05                          7.29                          7.35
+top_agents p95 (ms)                                                   1.66                          9.02                          8.75
+top_agents p99 (ms)                                                   1.82                          9.58                          9.93
+top_techniques p50 (ms)                                               0.96                          6.80                          6.68
+top_techniques p95 (ms)                                               1.14                          8.28                          8.32
+top_techniques p99 (ms)                                               1.23                          9.30                          9.57
+levels_over_time p50 (ms)                                             4.86                         14.23                         15.59
+levels_over_time p95 (ms)                                             6.95                         21.47                         21.78
+levels_over_time p99 (ms)                                             7.76                         23.40                         23.45
+top_sources p50 (ms)                                                  1.68                          7.87                          7.92
+top_sources p95 (ms)                                                  2.21                         10.38                         10.76
+top_sources p99 (ms)                                                  3.86                         12.72                         11.61
+distinct_sources p50 (ms)                                             1.42                         13.17                         13.48
+distinct_sources p95 (ms)                                             1.73                         19.43                         19.21
+distinct_sources p99 (ms)                                             2.09                         22.02                         21.14
+typed_search p50 (ms)                                                 1.88                         51.23                         54.27
+typed_search p95 (ms)                                                 2.29                         70.66                         76.17
+typed_search p99 (ms)                                                 2.39                         97.69                         89.45
+filtered_list p50 (ms)                                                1.78                         11.69                         11.45
+filtered_list p95 (ms)                                                2.43                         14.64                         14.64
+filtered_list p99 (ms)                                                2.67                         18.61                         16.17
+
+1000000 alerts, medians of the rounds
+                                                           hushwatch-index   wazuh-indexer, heap 1024 MB   wazuh-indexer, heap 4096 MB
+write, bulks of 1000, 4 writers (alerts/s)                         5330.00                       2607.00                       2773.00
+write, bulks of 50, 1 writer (alerts/s)                             491.00                        127.00                        142.00
+disk (MB)                                                           343.22                        275.55                        275.45
+own memory after loading (MB)                                      1382.93                       1610.25                       4773.73
+own memory after searching (MB)                                     175.09                       1648.56                       4774.77
+start, empty (s)                                                      1.37                         20.97                         20.97
+start, with data (s)                                                  0.77                         70.12                         53.43
+mixed searches, 8 clients (per s)                                   650.40                        158.70                        171.15
+event_list p50 (ms)                                                   4.31                         30.06                         30.59
+event_list p95 (ms)                                                   5.44                         39.08                         38.88
+event_list p99 (ms)                                                  10.47                         45.37                         44.87
+histogram p50 (ms)                                                    1.92                         11.06                         11.88
+histogram p95 (ms)                                                    2.57                         15.35                         16.18
+histogram p99 (ms)                                                    2.61                         16.26                         17.17
+top_agents p50 (ms)                                                   1.39                          7.53                          7.55
+top_agents p95 (ms)                                                   1.63                          9.44                          9.67
+top_agents p99 (ms)                                                   1.65                         10.93                         13.76
+top_techniques p50 (ms)                                               1.28                          7.27                          7.15
+top_techniques p95 (ms)                                               1.42                          9.05                          8.60
+top_techniques p99 (ms)                                               1.51                         12.63                          9.33
+levels_over_time p50 (ms)                                             4.00                         20.19                         20.21
+levels_over_time p95 (ms)                                             5.74                         31.27                         29.18
+levels_over_time p99 (ms)                                             5.95                         34.51                         33.09
+top_sources p50 (ms)                                                  3.62                         12.68                         12.36
+top_sources p95 (ms)                                                  5.23                         17.77                         17.03
+top_sources p99 (ms)                                                  5.76                         20.63                         18.29
+distinct_sources p50 (ms)                                             3.30                         25.95                         26.46
+distinct_sources p95 (ms)                                             4.71                         38.36                         37.24
+distinct_sources p99 (ms)                                             5.21                         42.01                         39.52
+typed_search p50 (ms)                                                 2.83                         47.32                         50.03
+typed_search p95 (ms)                                                 3.41                         65.07                         68.58
+typed_search p99 (ms)                                                 3.75                         75.26                         73.37
+filtered_list p50 (ms)                                                2.15                         12.83                         12.34
+filtered_list p95 (ms)                                                2.41                         16.57                         15.05
+filtered_list p99 (ms)                                                2.53                         18.39                         16.95
+
+Same answers from both:
+  100000 alerts, wazuh-indexer, heap 1024 MB: all the same of 90 searches compared, 20 not comparable
+  100000 alerts, wazuh-indexer, heap 4096 MB: all the same of 90 searches compared, 20 not comparable
+  1000000 alerts, wazuh-indexer, heap 1024 MB: all the same of 90 searches compared, 20 not comparable
+  1000000 alerts, wazuh-indexer, heap 4096 MB: all the same of 90 searches compared, 20 not comparable

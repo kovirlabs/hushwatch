@@ -1,0 +1,1340 @@
+{
+  "what": "hushwatch-index against the stock Wazuh indexer",
+  "smoke_test": false,
+  "date": "2026-12-23T23:19:46Z",
+  "machine": "dell",
+  "cpu": "Intel(R) Xeon(R) Silver 4214 CPU @ 2.20GHz",
+  "kernel": "Linux 7.0.0-48-generic x86_64",
+  "docker": "29.10.1",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "commit": "1f1d6fa",
+  "images": {
+    "stock": "wazuh/wazuh-indexer:4.14.10@sha256:1d2aeadb9de88c6d17ce12030606425deca5a210cdf5c87008843da38eb629ea",
+    "hushwatch_index": "sha256:d50c24d0c9d33aefa0595ecc1d11f16b93207f0d7c56c0a49deda52e94a1463e"
+  },
+  "command": "cargo run --release -p hushwatch-index-bench -- run --machine dell --sizes 100000,1000000 --repeats 3 --cpuset 1,2,3,4,5,6,7,8 --memory 8192 --heaps 1024,4096",
+  "limits": {
+    "cpus": 8,
+    "cpuset": "1,2,3,4,5,6,7,8",
+    "memory_mb": 8192
+  },
+  "settings": "index template and pipeline of the stock manager image for both; refresh every 5 s; every bulk write on disk before it is acknowledged",
+  "machine_before": {
+    "load_1min": 1.22,
+    "processors": 24,
+    "memory_free_mb": 56912,
+    "disk_free_gb": 540,
+    "other_containers_cpu_percent": 12.6,
+    "quiet": true
+  },
+  "load_1min_after": 8.8,
+  "seconds": 7561,
+  "same_answers": [
+    {
+      "alerts": 100000,
+      "stock": "wazuh-indexer, heap 1024 MB",
+      "searches_compared": 90,
+      "same": true,
+      "differences": [],
+      "not_comparable": [
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 881)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 437)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 792)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 410)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 305)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 1462)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 419)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 605)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 1223)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 294)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 274)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 137)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 250)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 132)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 96)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 456)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 129)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 186)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 382)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 89)"
+      ]
+    },
+    {
+      "alerts": 100000,
+      "stock": "wazuh-indexer, heap 4096 MB",
+      "searches_compared": 90,
+      "same": true,
+      "differences": [],
+      "not_comparable": [
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 888)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 429)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 798)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 419)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 317)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 1464)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 424)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 609)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 1223)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 298)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 271)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 133)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 253)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 125)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 97)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 452)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 134)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 188)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 379)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 92)"
+      ]
+    },
+    {
+      "alerts": 1000000,
+      "stock": "wazuh-indexer, heap 1024 MB",
+      "searches_compared": 90,
+      "same": true,
+      "differences": [],
+      "not_comparable": [
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 8574)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 4397)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 7742)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 3983)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 3019)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 14426)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 4141)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 5898)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 12086)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 2932)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 2561)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 1313)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 2306)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 1190)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 905)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 4305)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 1215)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 1767)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 3601)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 865)"
+      ]
+    },
+    {
+      "alerts": 1000000,
+      "stock": "wazuh-indexer, heap 4096 MB",
+      "searches_compared": 90,
+      "same": true,
+      "differences": [],
+      "not_comparable": [
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 8603)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 4401)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 7733)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 3995)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 3003)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 14419)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 4136)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 5913)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 12090)",
+        "top_agents.aggregations.2: the stock counts are estimates here (error up to 2938)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 2542)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 1294)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 2294)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 1170)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 890)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 4276)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 1196)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 1750)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 3562)",
+        "top_sources.aggregations.2: the stock counts are estimates here (error up to 852)"
+      ]
+    }
+  ],
+  "results": [
+    {
+      "system": "hushwatch-index",
+      "alerts": 100000,
+      "start_empty_s": 1.2,
+      "start_with_data_s": 0.8,
+      "bulk_1000_4_writers_alerts_per_s": 2360.0,
+      "bulk_50_1_writer_alerts_per_s": 844.0,
+      "disk_bytes": 58695680,
+      "memory_after_load_bytes": 630439936,
+      "memory_peak_load_bytes": 773115904,
+      "memory_after_search_bytes": 217550848,
+      "memory_peak_search_bytes": 227106816,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 37.38,
+          "p95_ms": 48.48,
+          "p99_ms": 50.26
+        },
+        "event_list": {
+          "p50_ms": 83.85,
+          "p95_ms": 92.07,
+          "p99_ms": 98.17
+        },
+        "filtered_list": {
+          "p50_ms": 37.63,
+          "p95_ms": 45.28,
+          "p99_ms": 46.25
+        },
+        "histogram": {
+          "p50_ms": 36.74,
+          "p95_ms": 43.65,
+          "p99_ms": 45.5
+        },
+        "levels_over_time": {
+          "p50_ms": 47.27,
+          "p95_ms": 60.69,
+          "p99_ms": 62.64
+        },
+        "top_agents": {
+          "p50_ms": 32.74,
+          "p95_ms": 40.7,
+          "p99_ms": 41.8
+        },
+        "top_sources": {
+          "p50_ms": 39.29,
+          "p95_ms": 47.29,
+          "p99_ms": 51.7
+        },
+        "top_techniques": {
+          "p50_ms": 33.96,
+          "p95_ms": 41.63,
+          "p99_ms": 42.45
+        },
+        "typed_search": {
+          "p50_ms": 39.16,
+          "p95_ms": 48.42,
+          "p99_ms": 49.8
+        }
+      },
+      "mixed_8_clients_searches_per_s": 154.1,
+      "load_1min_seen": [
+        1.36,
+        1.33
+      ],
+      "round": 1
+    },
+    {
+      "system": "wazuh-indexer, heap 1024 MB",
+      "alerts": 100000,
+      "start_empty_s": 23.33,
+      "start_with_data_s": 43.45,
+      "bulk_1000_4_writers_alerts_per_s": 1170.0,
+      "bulk_50_1_writer_alerts_per_s": 146.0,
+      "disk_bytes": 41697280,
+      "memory_after_load_bytes": 1683116032,
+      "memory_peak_load_bytes": 2007855104,
+      "memory_after_search_bytes": 1728770048,
+      "memory_peak_search_bytes": 1753075712,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 12.64,
+          "p95_ms": 18.56,
+          "p99_ms": 20.71
+        },
+        "event_list": {
+          "p50_ms": 24.62,
+          "p95_ms": 32.22,
+          "p99_ms": 34.85
+        },
+        "filtered_list": {
+          "p50_ms": 11.48,
+          "p95_ms": 14.33,
+          "p99_ms": 15.52
+        },
+        "histogram": {
+          "p50_ms": 8.67,
+          "p95_ms": 12.28,
+          "p99_ms": 12.79
+        },
+        "levels_over_time": {
+          "p50_ms": 14.37,
+          "p95_ms": 22.74,
+          "p99_ms": 26.15
+        },
+        "top_agents": {
+          "p50_ms": 6.7,
+          "p95_ms": 8.41,
+          "p99_ms": 9.67
+        },
+        "top_sources": {
+          "p50_ms": 7.62,
+          "p95_ms": 10.21,
+          "p99_ms": 11.34
+        },
+        "top_techniques": {
+          "p50_ms": 6.11,
+          "p95_ms": 7.39,
+          "p99_ms": 7.75
+        },
+        "typed_search": {
+          "p50_ms": 51.05,
+          "p95_ms": 71.11,
+          "p99_ms": 90.02
+        }
+      },
+      "mixed_8_clients_searches_per_s": 145.9,
+      "load_1min_seen": [
+        2.85,
+        5.99
+      ],
+      "round": 1
+    },
+    {
+      "system": "wazuh-indexer, heap 4096 MB",
+      "alerts": 100000,
+      "start_empty_s": 19.79,
+      "start_with_data_s": 67.02,
+      "bulk_1000_4_writers_alerts_per_s": 1631.0,
+      "bulk_50_1_writer_alerts_per_s": 131.0,
+      "disk_bytes": 41033728,
+      "memory_after_load_bytes": 4946608128,
+      "memory_peak_load_bytes": 5102587904,
+      "memory_after_search_bytes": 4977565696,
+      "memory_peak_search_bytes": 5009379328,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 13.68,
+          "p95_ms": 21.01,
+          "p99_ms": 30.77
+        },
+        "event_list": {
+          "p50_ms": 25.63,
+          "p95_ms": 31.21,
+          "p99_ms": 34.22
+        },
+        "filtered_list": {
+          "p50_ms": 11.14,
+          "p95_ms": 13.66,
+          "p99_ms": 14.01
+        },
+        "histogram": {
+          "p50_ms": 8.1,
+          "p95_ms": 11.24,
+          "p99_ms": 12.26
+        },
+        "levels_over_time": {
+          "p50_ms": 13.97,
+          "p95_ms": 22.11,
+          "p99_ms": 31.24
+        },
+        "top_agents": {
+          "p50_ms": 6.59,
+          "p95_ms": 8.32,
+          "p99_ms": 10.21
+        },
+        "top_sources": {
+          "p50_ms": 7.13,
+          "p95_ms": 8.51,
+          "p99_ms": 9.94
+        },
+        "top_techniques": {
+          "p50_ms": 5.98,
+          "p95_ms": 7.06,
+          "p99_ms": 7.59
+        },
+        "typed_search": {
+          "p50_ms": 50.07,
+          "p95_ms": 69.22,
+          "p99_ms": 78.08
+        }
+      },
+      "mixed_8_clients_searches_per_s": 183.45,
+      "load_1min_seen": [
+        6.76,
+        5.25
+      ],
+      "round": 1
+    },
+    {
+      "system": "wazuh-indexer, heap 1024 MB",
+      "alerts": 100000,
+      "start_empty_s": 28.71,
+      "start_with_data_s": 62.55,
+      "bulk_1000_4_writers_alerts_per_s": 1510.0,
+      "bulk_50_1_writer_alerts_per_s": 141.0,
+      "disk_bytes": 40865792,
+      "memory_after_load_bytes": 1698193408,
+      "memory_peak_load_bytes": 1841299456,
+      "memory_after_search_bytes": 1710358528,
+      "memory_peak_search_bytes": 1733451776,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 12.84,
+          "p95_ms": 19.4,
+          "p99_ms": 20.23
+        },
+        "event_list": {
+          "p50_ms": 24.53,
+          "p95_ms": 29.41,
+          "p99_ms": 32.05
+        },
+        "filtered_list": {
+          "p50_ms": 10.95,
+          "p95_ms": 14.33,
+          "p99_ms": 17.38
+        },
+        "histogram": {
+          "p50_ms": 8.69,
+          "p95_ms": 11.1,
+          "p99_ms": 12.67
+        },
+        "levels_over_time": {
+          "p50_ms": 15.35,
+          "p95_ms": 23.51,
+          "p99_ms": 24.57
+        },
+        "top_agents": {
+          "p50_ms": 6.91,
+          "p95_ms": 8.2,
+          "p99_ms": 8.6
+        },
+        "top_sources": {
+          "p50_ms": 7.22,
+          "p95_ms": 11.06,
+          "p99_ms": 18.11
+        },
+        "top_techniques": {
+          "p50_ms": 6.36,
+          "p95_ms": 7.54,
+          "p99_ms": 10.01
+        },
+        "typed_search": {
+          "p50_ms": 48.66,
+          "p95_ms": 68.5,
+          "p99_ms": 92.16
+        }
+      },
+      "mixed_8_clients_searches_per_s": 164.75,
+      "load_1min_seen": [
+        5.6,
+        6.37
+      ],
+      "round": 2
+    },
+    {
+      "system": "wazuh-indexer, heap 4096 MB",
+      "alerts": 100000,
+      "start_empty_s": 20.31,
+      "start_with_data_s": 62.64,
+      "bulk_1000_4_writers_alerts_per_s": 1440.0,
+      "bulk_50_1_writer_alerts_per_s": 161.0,
+      "disk_bytes": 40570880,
+      "memory_after_load_bytes": 4964294656,
+      "memory_peak_load_bytes": 5113577472,
+      "memory_after_search_bytes": 4982358016,
+      "memory_peak_search_bytes": 5011046400,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 12.72,
+          "p95_ms": 20.17,
+          "p99_ms": 21.42
+        },
+        "event_list": {
+          "p50_ms": 24.37,
+          "p95_ms": 30.38,
+          "p99_ms": 32.57
+        },
+        "filtered_list": {
+          "p50_ms": 10.88,
+          "p95_ms": 13.56,
+          "p99_ms": 14.34
+        },
+        "histogram": {
+          "p50_ms": 9.42,
+          "p95_ms": 12.52,
+          "p99_ms": 14.36
+        },
+        "levels_over_time": {
+          "p50_ms": 14.37,
+          "p95_ms": 21.94,
+          "p99_ms": 27.5
+        },
+        "top_agents": {
+          "p50_ms": 7.78,
+          "p95_ms": 9.68,
+          "p99_ms": 10.22
+        },
+        "top_sources": {
+          "p50_ms": 6.89,
+          "p95_ms": 8.61,
+          "p99_ms": 9.32
+        },
+        "top_techniques": {
+          "p50_ms": 6.61,
+          "p95_ms": 8.16,
+          "p99_ms": 8.47
+        },
+        "typed_search": {
+          "p50_ms": 53.24,
+          "p95_ms": 74.16,
+          "p99_ms": 86.61
+        }
+      },
+      "mixed_8_clients_searches_per_s": 179.5,
+      "load_1min_seen": [
+        6.89,
+        4.86
+      ],
+      "round": 2
+    },
+    {
+      "system": "hushwatch-index",
+      "alerts": 100000,
+      "start_empty_s": 1.36,
+      "start_with_data_s": 0.9,
+      "bulk_1000_4_writers_alerts_per_s": 1879.0,
+      "bulk_50_1_writer_alerts_per_s": 190.0,
+      "disk_bytes": 58015744,
+      "memory_after_load_bytes": 631988224,
+      "memory_peak_load_bytes": 785784832,
+      "memory_after_search_bytes": 215318528,
+      "memory_peak_search_bytes": 224083968,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 38.53,
+          "p95_ms": 45.92,
+          "p99_ms": 47.23
+        },
+        "event_list": {
+          "p50_ms": 82.37,
+          "p95_ms": 89.73,
+          "p99_ms": 91.46
+        },
+        "filtered_list": {
+          "p50_ms": 39.39,
+          "p95_ms": 47.23,
+          "p99_ms": 47.9
+        },
+        "histogram": {
+          "p50_ms": 36.67,
+          "p95_ms": 43.07,
+          "p99_ms": 44.44
+        },
+        "levels_over_time": {
+          "p50_ms": 46.49,
+          "p95_ms": 56.97,
+          "p99_ms": 58.52
+        },
+        "top_agents": {
+          "p50_ms": 32.97,
+          "p95_ms": 39.63,
+          "p99_ms": 40.45
+        },
+        "top_sources": {
+          "p50_ms": 38.11,
+          "p95_ms": 49.36,
+          "p99_ms": 52.61
+        },
+        "top_techniques": {
+          "p50_ms": 32.61,
+          "p95_ms": 40.43,
+          "p99_ms": 40.72
+        },
+        "typed_search": {
+          "p50_ms": 39.33,
+          "p95_ms": 47.18,
+          "p99_ms": 48.38
+        }
+      },
+      "mixed_8_clients_searches_per_s": 154.55,
+      "load_1min_seen": [
+        7.35,
+        1.83
+      ],
+      "round": 2
+    },
+    {
+      "system": "wazuh-indexer, heap 4096 MB",
+      "alerts": 100000,
+      "start_empty_s": 19.85,
+      "start_with_data_s": 59.89,
+      "bulk_1000_4_writers_alerts_per_s": 1306.0,
+      "bulk_50_1_writer_alerts_per_s": 143.0,
+      "disk_bytes": 41115648,
+      "memory_after_load_bytes": 4979945472,
+      "memory_peak_load_bytes": 5129662464,
+      "memory_after_search_bytes": 5041020928,
+      "memory_peak_search_bytes": 5068742656,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 11.92,
+          "p95_ms": 18.2,
+          "p99_ms": 37.84
+        },
+        "event_list": {
+          "p50_ms": 24.94,
+          "p95_ms": 28.78,
+          "p99_ms": 31.03
+        },
+        "filtered_list": {
+          "p50_ms": 11.35,
+          "p95_ms": 15.31,
+          "p99_ms": 17.5
+        },
+        "histogram": {
+          "p50_ms": 9.16,
+          "p95_ms": 11.9,
+          "p99_ms": 12.37
+        },
+        "levels_over_time": {
+          "p50_ms": 14.54,
+          "p95_ms": 21.59,
+          "p99_ms": 23.42
+        },
+        "top_agents": {
+          "p50_ms": 7.51,
+          "p95_ms": 11.25,
+          "p99_ms": 26.78
+        },
+        "top_sources": {
+          "p50_ms": 7.18,
+          "p95_ms": 8.81,
+          "p99_ms": 10.9
+        },
+        "top_techniques": {
+          "p50_ms": 6.38,
+          "p95_ms": 7.63,
+          "p99_ms": 9.15
+        },
+        "typed_search": {
+          "p50_ms": 48.78,
+          "p95_ms": 67.81,
+          "p99_ms": 72.52
+        }
+      },
+      "mixed_8_clients_searches_per_s": 188.0,
+      "load_1min_seen": [
+        3.78,
+        5.7
+      ],
+      "round": 3
+    },
+    {
+      "system": "hushwatch-index",
+      "alerts": 100000,
+      "start_empty_s": 1.3,
+      "start_with_data_s": 0.97,
+      "bulk_1000_4_writers_alerts_per_s": 1992.0,
+      "bulk_50_1_writer_alerts_per_s": 293.0,
+      "disk_bytes": 58810368,
+      "memory_after_load_bytes": 618500096,
+      "memory_peak_load_bytes": 769642496,
+      "memory_after_search_bytes": 209559552,
+      "memory_peak_search_bytes": 223780864,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 38.82,
+          "p95_ms": 47.9,
+          "p99_ms": 50.04
+        },
+        "event_list": {
+          "p50_ms": 84.48,
+          "p95_ms": 94.16,
+          "p99_ms": 95.05
+        },
+        "filtered_list": {
+          "p50_ms": 40.44,
+          "p95_ms": 47.87,
+          "p99_ms": 49.47
+        },
+        "histogram": {
+          "p50_ms": 38.43,
+          "p95_ms": 45.2,
+          "p99_ms": 47.08
+        },
+        "levels_over_time": {
+          "p50_ms": 48.49,
+          "p95_ms": 58.19,
+          "p99_ms": 59.07
+        },
+        "top_agents": {
+          "p50_ms": 34.63,
+          "p95_ms": 42.42,
+          "p99_ms": 42.92
+        },
+        "top_sources": {
+          "p50_ms": 40.24,
+          "p95_ms": 47.26,
+          "p99_ms": 50.26
+        },
+        "top_techniques": {
+          "p50_ms": 36.07,
+          "p95_ms": 43.07,
+          "p99_ms": 46.86
+        },
+        "typed_search": {
+          "p50_ms": 39.47,
+          "p95_ms": 47.9,
+          "p99_ms": 53.69
+        }
+      },
+      "mixed_8_clients_searches_per_s": 154.25,
+      "load_1min_seen": [
+        8.53,
+        1.97
+      ],
+      "round": 3
+    },
+    {
+      "system": "wazuh-indexer, heap 1024 MB",
+      "alerts": 100000,
+      "start_empty_s": 20.73,
+      "start_with_data_s": 61.39,
+      "bulk_1000_4_writers_alerts_per_s": 1659.0,
+      "bulk_50_1_writer_alerts_per_s": 157.0,
+      "disk_bytes": 41000960,
+      "memory_after_load_bytes": 1640554496,
+      "memory_peak_load_bytes": 1783476224,
+      "memory_after_search_bytes": 1736663040,
+      "memory_peak_search_bytes": 1760477184,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 12.98,
+          "p95_ms": 19.62,
+          "p99_ms": 21.0
+        },
+        "event_list": {
+          "p50_ms": 25.17,
+          "p95_ms": 29.78,
+          "p99_ms": 33.59
+        },
+        "filtered_list": {
+          "p50_ms": 11.74,
+          "p95_ms": 15.12,
+          "p99_ms": 20.99
+        },
+        "histogram": {
+          "p50_ms": 9.14,
+          "p95_ms": 11.72,
+          "p99_ms": 12.33
+        },
+        "levels_over_time": {
+          "p50_ms": 15.08,
+          "p95_ms": 21.98,
+          "p99_ms": 24.24
+        },
+        "top_agents": {
+          "p50_ms": 7.05,
+          "p95_ms": 8.79,
+          "p99_ms": 9.24
+        },
+        "top_sources": {
+          "p50_ms": 7.44,
+          "p95_ms": 8.85,
+          "p99_ms": 12.28
+        },
+        "top_techniques": {
+          "p50_ms": 6.71,
+          "p95_ms": 8.08,
+          "p99_ms": 8.83
+        },
+        "typed_search": {
+          "p50_ms": 49.32,
+          "p95_ms": 67.79,
+          "p99_ms": 83.65
+        }
+      },
+      "mixed_8_clients_searches_per_s": 164.55,
+      "load_1min_seen": [
+        3.44,
+        5.34
+      ],
+      "round": 3
+    },
+    {
+      "system": "hushwatch-index",
+      "alerts": 1000000,
+      "start_empty_s": 1.38,
+      "start_with_data_s": 0.8,
+      "bulk_1000_4_writers_alerts_per_s": 4681.0,
+      "bulk_50_1_writer_alerts_per_s": 308.0,
+      "disk_bytes": 360603648,
+      "memory_after_load_bytes": 1451806720,
+      "memory_peak_load_bytes": 2116268032,
+      "memory_after_search_bytes": 382038016,
+      "memory_peak_search_bytes": 391970816,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 55.34,
+          "p95_ms": 63.2,
+          "p99_ms": 65.26
+        },
+        "event_list": {
+          "p50_ms": 103.35,
+          "p95_ms": 115.82,
+          "p99_ms": 122.35
+        },
+        "filtered_list": {
+          "p50_ms": 43.9,
+          "p95_ms": 51.54,
+          "p99_ms": 53.03
+        },
+        "histogram": {
+          "p50_ms": 47.75,
+          "p95_ms": 53.08,
+          "p99_ms": 56.23
+        },
+        "levels_over_time": {
+          "p50_ms": 64.47,
+          "p95_ms": 76.1,
+          "p99_ms": 78.54
+        },
+        "top_agents": {
+          "p50_ms": 41.57,
+          "p95_ms": 47.74,
+          "p99_ms": 49.76
+        },
+        "top_sources": {
+          "p50_ms": 56.23,
+          "p95_ms": 64.9,
+          "p99_ms": 66.12
+        },
+        "top_techniques": {
+          "p50_ms": 42.47,
+          "p95_ms": 49.34,
+          "p99_ms": 49.63
+        },
+        "typed_search": {
+          "p50_ms": 45.49,
+          "p95_ms": 52.68,
+          "p99_ms": 53.66
+        }
+      },
+      "mixed_8_clients_searches_per_s": 94.9,
+      "load_1min_seen": [
+        8.71,
+        1.89
+      ],
+      "round": 1
+    },
+    {
+      "system": "wazuh-indexer, heap 1024 MB",
+      "alerts": 1000000,
+      "start_empty_s": 20.6,
+      "start_with_data_s": 44.82,
+      "bulk_1000_4_writers_alerts_per_s": 2634.0,
+      "bulk_50_1_writer_alerts_per_s": 145.0,
+      "disk_bytes": 290717696,
+      "memory_after_load_bytes": 1726918656,
+      "memory_peak_load_bytes": 2759163904,
+      "memory_after_search_bytes": 1723576320,
+      "memory_peak_search_bytes": 1747509248,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 25.73,
+          "p95_ms": 36.03,
+          "p99_ms": 37.86
+        },
+        "event_list": {
+          "p50_ms": 30.27,
+          "p95_ms": 40.26,
+          "p99_ms": 43.1
+        },
+        "filtered_list": {
+          "p50_ms": 12.69,
+          "p95_ms": 15.84,
+          "p99_ms": 17.93
+        },
+        "histogram": {
+          "p50_ms": 12.55,
+          "p95_ms": 17.17,
+          "p99_ms": 18.6
+        },
+        "levels_over_time": {
+          "p50_ms": 19.72,
+          "p95_ms": 31.46,
+          "p99_ms": 39.3
+        },
+        "top_agents": {
+          "p50_ms": 7.66,
+          "p95_ms": 9.4,
+          "p99_ms": 10.83
+        },
+        "top_sources": {
+          "p50_ms": 11.53,
+          "p95_ms": 16.49,
+          "p99_ms": 17.0
+        },
+        "top_techniques": {
+          "p50_ms": 7.22,
+          "p95_ms": 8.93,
+          "p99_ms": 11.33
+        },
+        "typed_search": {
+          "p50_ms": 45.85,
+          "p95_ms": 63.59,
+          "p99_ms": 119.34
+        }
+      },
+      "mixed_8_clients_searches_per_s": 156.35,
+      "load_1min_seen": [
+        4.01,
+        5.23
+      ],
+      "round": 1
+    },
+    {
+      "system": "wazuh-indexer, heap 4096 MB",
+      "alerts": 1000000,
+      "start_empty_s": 28.18,
+      "start_with_data_s": 71.05,
+      "bulk_1000_4_writers_alerts_per_s": 2920.0,
+      "bulk_50_1_writer_alerts_per_s": 116.0,
+      "disk_bytes": 290164736,
+      "memory_after_load_bytes": 4989181952,
+      "memory_peak_load_bytes": 6057062400,
+      "memory_after_search_bytes": 5010866176,
+      "memory_peak_search_bytes": 5042556928,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 25.87,
+          "p95_ms": 36.81,
+          "p99_ms": 37.09
+        },
+        "event_list": {
+          "p50_ms": 30.62,
+          "p95_ms": 36.89,
+          "p99_ms": 40.91
+        },
+        "filtered_list": {
+          "p50_ms": 12.54,
+          "p95_ms": 14.55,
+          "p99_ms": 15.2
+        },
+        "histogram": {
+          "p50_ms": 12.55,
+          "p95_ms": 16.72,
+          "p99_ms": 17.98
+        },
+        "levels_over_time": {
+          "p50_ms": 20.09,
+          "p95_ms": 28.92,
+          "p99_ms": 31.97
+        },
+        "top_agents": {
+          "p50_ms": 7.37,
+          "p95_ms": 10.18,
+          "p99_ms": 11.38
+        },
+        "top_sources": {
+          "p50_ms": 12.92,
+          "p95_ms": 16.86,
+          "p99_ms": 19.02
+        },
+        "top_techniques": {
+          "p50_ms": 7.01,
+          "p95_ms": 8.68,
+          "p99_ms": 9.1
+        },
+        "typed_search": {
+          "p50_ms": 50.85,
+          "p95_ms": 66.08,
+          "p99_ms": 70.3
+        }
+      },
+      "mixed_8_clients_searches_per_s": 170.95,
+      "load_1min_seen": [
+        6.73,
+        5.85
+      ],
+      "round": 1
+    },
+    {
+      "system": "wazuh-indexer, heap 1024 MB",
+      "alerts": 1000000,
+      "start_empty_s": 31.46,
+      "start_with_data_s": 54.61,
+      "bulk_1000_4_writers_alerts_per_s": 2430.0,
+      "bulk_50_1_writer_alerts_per_s": 164.0,
+      "disk_bytes": 291328000,
+      "memory_after_load_bytes": 1670500352,
+      "memory_peak_load_bytes": 2636189696,
+      "memory_after_search_bytes": 1729675264,
+      "memory_peak_search_bytes": 1753341952,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 26.13,
+          "p95_ms": 35.21,
+          "p99_ms": 38.63
+        },
+        "event_list": {
+          "p50_ms": 30.35,
+          "p95_ms": 37.83,
+          "p99_ms": 40.29
+        },
+        "filtered_list": {
+          "p50_ms": 12.84,
+          "p95_ms": 16.14,
+          "p99_ms": 18.38
+        },
+        "histogram": {
+          "p50_ms": 11.91,
+          "p95_ms": 16.51,
+          "p99_ms": 17.02
+        },
+        "levels_over_time": {
+          "p50_ms": 19.67,
+          "p95_ms": 30.12,
+          "p99_ms": 32.04
+        },
+        "top_agents": {
+          "p50_ms": 7.34,
+          "p95_ms": 9.12,
+          "p99_ms": 11.34
+        },
+        "top_sources": {
+          "p50_ms": 11.72,
+          "p95_ms": 18.48,
+          "p99_ms": 31.76
+        },
+        "top_techniques": {
+          "p50_ms": 6.53,
+          "p95_ms": 7.77,
+          "p99_ms": 7.95
+        },
+        "typed_search": {
+          "p50_ms": 47.77,
+          "p95_ms": 63.21,
+          "p99_ms": 80.84
+        }
+      },
+      "mixed_8_clients_searches_per_s": 159.35,
+      "load_1min_seen": [
+        6.82,
+        4.35
+      ],
+      "round": 2
+    },
+    {
+      "system": "wazuh-indexer, heap 4096 MB",
+      "alerts": 1000000,
+      "start_empty_s": 20.13,
+      "start_with_data_s": 63.66,
+      "bulk_1000_4_writers_alerts_per_s": 3084.0,
+      "bulk_50_1_writer_alerts_per_s": 100.0,
+      "disk_bytes": 287191040,
+      "memory_after_load_bytes": 5055385600,
+      "memory_peak_load_bytes": 6154182656,
+      "memory_after_search_bytes": 4961677312,
+      "memory_peak_search_bytes": 4994801664,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 28.34,
+          "p95_ms": 38.41,
+          "p99_ms": 41.6
+        },
+        "event_list": {
+          "p50_ms": 29.5,
+          "p95_ms": 36.49,
+          "p99_ms": 39.67
+        },
+        "filtered_list": {
+          "p50_ms": 12.67,
+          "p95_ms": 15.43,
+          "p99_ms": 16.01
+        },
+        "histogram": {
+          "p50_ms": 10.96,
+          "p95_ms": 16.3,
+          "p99_ms": 26.36
+        },
+        "levels_over_time": {
+          "p50_ms": 21.11,
+          "p95_ms": 30.39,
+          "p99_ms": 32.61
+        },
+        "top_agents": {
+          "p50_ms": 7.83,
+          "p95_ms": 9.72,
+          "p99_ms": 10.1
+        },
+        "top_sources": {
+          "p50_ms": 13.94,
+          "p95_ms": 19.48,
+          "p99_ms": 21.55
+        },
+        "top_techniques": {
+          "p50_ms": 7.08,
+          "p95_ms": 8.49,
+          "p99_ms": 8.81
+        },
+        "typed_search": {
+          "p50_ms": 49.88,
+          "p95_ms": 70.53,
+          "p99_ms": 81.19
+        }
+      },
+      "mixed_8_clients_searches_per_s": 177.1,
+      "load_1min_seen": [
+        6.9,
+        6.52
+      ],
+      "round": 2
+    },
+    {
+      "system": "hushwatch-index",
+      "alerts": 1000000,
+      "start_empty_s": 1.43,
+      "start_with_data_s": 0.76,
+      "bulk_1000_4_writers_alerts_per_s": 4669.0,
+      "bulk_50_1_writer_alerts_per_s": 240.0,
+      "disk_bytes": 374194176,
+      "memory_after_load_bytes": 1424265216,
+      "memory_peak_load_bytes": 2136641536,
+      "memory_after_search_bytes": 393216000,
+      "memory_peak_search_bytes": 402898944,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 53.73,
+          "p95_ms": 63.68,
+          "p99_ms": 64.87
+        },
+        "event_list": {
+          "p50_ms": 102.29,
+          "p95_ms": 115.27,
+          "p99_ms": 120.49
+        },
+        "filtered_list": {
+          "p50_ms": 45.02,
+          "p95_ms": 52.13,
+          "p99_ms": 53.82
+        },
+        "histogram": {
+          "p50_ms": 45.88,
+          "p95_ms": 53.56,
+          "p99_ms": 56.27
+        },
+        "levels_over_time": {
+          "p50_ms": 62.37,
+          "p95_ms": 77.09,
+          "p99_ms": 80.83
+        },
+        "top_agents": {
+          "p50_ms": 40.44,
+          "p95_ms": 46.65,
+          "p99_ms": 49.93
+        },
+        "top_sources": {
+          "p50_ms": 55.18,
+          "p95_ms": 65.43,
+          "p99_ms": 68.48
+        },
+        "top_techniques": {
+          "p50_ms": 41.51,
+          "p95_ms": 47.35,
+          "p99_ms": 50.06
+        },
+        "typed_search": {
+          "p50_ms": 44.16,
+          "p95_ms": 51.51,
+          "p99_ms": 52.73
+        }
+      },
+      "mixed_8_clients_searches_per_s": 93.05,
+      "load_1min_seen": [
+        8.23,
+        1.67
+      ],
+      "round": 2
+    },
+    {
+      "system": "wazuh-indexer, heap 4096 MB",
+      "alerts": 1000000,
+      "start_empty_s": 36.85,
+      "start_with_data_s": 54.93,
+      "bulk_1000_4_writers_alerts_per_s": 3042.0,
+      "bulk_50_1_writer_alerts_per_s": 158.0,
+      "disk_bytes": 288714752,
+      "memory_after_load_bytes": 5041676288,
+      "memory_peak_load_bytes": 6157205504,
+      "memory_after_search_bytes": 4989927424,
+      "memory_peak_search_bytes": 5021126656,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 26.12,
+          "p95_ms": 35.77,
+          "p99_ms": 39.06
+        },
+        "event_list": {
+          "p50_ms": 31.92,
+          "p95_ms": 38.29,
+          "p99_ms": 39.81
+        },
+        "filtered_list": {
+          "p50_ms": 12.2,
+          "p95_ms": 15.2,
+          "p99_ms": 17.09
+        },
+        "histogram": {
+          "p50_ms": 11.26,
+          "p95_ms": 14.52,
+          "p99_ms": 15.66
+        },
+        "levels_over_time": {
+          "p50_ms": 20.73,
+          "p95_ms": 29.5,
+          "p99_ms": 32.1
+        },
+        "top_agents": {
+          "p50_ms": 7.74,
+          "p95_ms": 9.57,
+          "p99_ms": 27.45
+        },
+        "top_sources": {
+          "p50_ms": 14.67,
+          "p95_ms": 20.01,
+          "p99_ms": 25.27
+        },
+        "top_techniques": {
+          "p50_ms": 7.38,
+          "p95_ms": 9.09,
+          "p99_ms": 9.88
+        },
+        "typed_search": {
+          "p50_ms": 48.56,
+          "p95_ms": 62.9,
+          "p99_ms": 68.2
+        }
+      },
+      "mixed_8_clients_searches_per_s": 176.15,
+      "load_1min_seen": [
+        4.17,
+        4.3
+      ],
+      "round": 3
+    },
+    {
+      "system": "hushwatch-index",
+      "alerts": 1000000,
+      "start_empty_s": 9.9,
+      "start_with_data_s": 0.84,
+      "bulk_1000_4_writers_alerts_per_s": 5390.0,
+      "bulk_50_1_writer_alerts_per_s": 512.0,
+      "disk_bytes": 349364224,
+      "memory_after_load_bytes": 1408303104,
+      "memory_peak_load_bytes": 2250158080,
+      "memory_after_search_bytes": 386138112,
+      "memory_peak_search_bytes": 396193792,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 52.59,
+          "p95_ms": 61.99,
+          "p99_ms": 66.38
+        },
+        "event_list": {
+          "p50_ms": 101.26,
+          "p95_ms": 112.46,
+          "p99_ms": 116.24
+        },
+        "filtered_list": {
+          "p50_ms": 42.89,
+          "p95_ms": 50.52,
+          "p99_ms": 51.09
+        },
+        "histogram": {
+          "p50_ms": 45.7,
+          "p95_ms": 52.44,
+          "p99_ms": 52.93
+        },
+        "levels_over_time": {
+          "p50_ms": 61.64,
+          "p95_ms": 75.41,
+          "p99_ms": 76.87
+        },
+        "top_agents": {
+          "p50_ms": 40.92,
+          "p95_ms": 46.95,
+          "p99_ms": 47.69
+        },
+        "top_sources": {
+          "p50_ms": 55.25,
+          "p95_ms": 64.47,
+          "p99_ms": 69.93
+        },
+        "top_techniques": {
+          "p50_ms": 41.26,
+          "p95_ms": 47.67,
+          "p99_ms": 48.57
+        },
+        "typed_search": {
+          "p50_ms": 43.5,
+          "p95_ms": 51.4,
+          "p99_ms": 53.48
+        }
+      },
+      "mixed_8_clients_searches_per_s": 94.75,
+      "load_1min_seen": [
+        7.26,
+        2.67
+      ],
+      "round": 3
+    },
+    {
+      "system": "wazuh-indexer, heap 1024 MB",
+      "alerts": 1000000,
+      "start_empty_s": 29.09,
+      "start_with_data_s": 70.5,
+      "bulk_1000_4_writers_alerts_per_s": 2651.0,
+      "bulk_50_1_writer_alerts_per_s": 144.0,
+      "disk_bytes": 288317440,
+      "memory_after_load_bytes": 1750851584,
+      "memory_peak_load_bytes": 2766020608,
+      "memory_after_search_bytes": 1741303808,
+      "memory_peak_search_bytes": 1765957632,
+      "search": {
+        "distinct_sources": {
+          "p50_ms": 26.54,
+          "p95_ms": 38.52,
+          "p99_ms": 42.38
+        },
+        "event_list": {
+          "p50_ms": 29.72,
+          "p95_ms": 38.01,
+          "p99_ms": 46.4
+        },
+        "filtered_list": {
+          "p50_ms": 12.75,
+          "p95_ms": 39.71,
+          "p99_ms": 49.54
+        },
+        "histogram": {
+          "p50_ms": 11.5,
+          "p95_ms": 17.06,
+          "p99_ms": 18.28
+        },
+        "levels_over_time": {
+          "p50_ms": 20.26,
+          "p95_ms": 31.01,
+          "p99_ms": 32.61
+        },
+        "top_agents": {
+          "p50_ms": 7.03,
+          "p95_ms": 9.68,
+          "p99_ms": 10.69
+        },
+        "top_sources": {
+          "p50_ms": 11.77,
+          "p95_ms": 16.22,
+          "p99_ms": 22.92
+        },
+        "top_techniques": {
+          "p50_ms": 7.08,
+          "p95_ms": 9.67,
+          "p99_ms": 17.05
+        },
+        "typed_search": {
+          "p50_ms": 47.2,
+          "p95_ms": 61.25,
+          "p99_ms": 79.46
+        }
+      },
+      "mixed_8_clients_searches_per_s": 124.7,
+      "load_1min_seen": [
+        4.39,
+        5.21
+      ],
+      "round": 3
+    }
+  ]
+}

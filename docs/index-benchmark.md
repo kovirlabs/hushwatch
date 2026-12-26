@@ -1,9 +1,43 @@
 # Benchmark: hushwatch-index against the stock Wazuh indexer
 
 `hushwatch-index-bench` measures hushwatch-index and the stock (Java)
-wazuh-indexer 4.14.10 on the same generated alerts. **It has not been run on a
-quiet machine yet, so there are no figures here.** Figures go in this
+wazuh-indexer 4.14.10 on the same generated alerts. Figures go in this
 document only with the run file that holds them.
+
+## Results
+
+Dell PowerEdge R440 (Xeon Silver 4214), quiet, 8 processors and 8192 MB for
+each system, 26 December 2026, commit 1db20c6. Medians of three rounds. Run
+file: `runs/dell/2026-12-26-d9-index-bench.json`, everything measured in the
+`.txt` next to it.
+
+| 1,000,000 alerts | hushwatch-index | stock, heap 1024 MB | stock, heap 4096 MB |
+| --- | --- | --- | --- |
+| Writing, 1000 to a bulk, 4 writers (alerts/s) | 5330 | 2607 | 2773 |
+| Writing, 50 to a bulk, 1 writer (alerts/s) | 491 | 127 | 142 |
+| Eight clients searching (searches/s) | 650 | 159 | 171 |
+| List of events, p50 (ms) | 4.3 | 30.1 | 30.6 |
+| Typed search, p50 (ms) | 2.8 | 47.3 | 50.0 |
+| Own memory after loading (MB) | 1383 | 1610 | 4774 |
+| Own memory after searching (MB) | 175 | 1649 | 4775 |
+| Start with data (s) | 0.8 | 70.1 | 53.4 |
+| **Disk (MB)** | **343** | **276** | **275** |
+
+- All nine shapes of search were faster, at both sizes and at p50, p95 and p99.
+- **hushwatch-index needs more disk**: 25 % more at a million alerts, 44 % more
+  at 100,000.
+- While loading it holds almost as much memory as the stock indexer with
+  1024 MB of heap.
+- Both gave the same answers: 90 searches compared at each size and heap, no
+  difference, 20 not comparable (the stock counts are estimates there).
+- Single small bulks vary from round to round; the run file has each round.
+
+**Before the search work** (23 December, commit 1f1d6fa,
+`runs/dell/2026-12-23-d9-index-bench.json`) most searches were slower than the
+stock indexer's: the list of events took 102 ms at p50 and eight clients got
+95 searches/s, both at a million alerts. The stock indexer's figures were much
+the same on both days. On 26 December the network sensor was paused as well; it
+runs on another virtual machine.
 
 ## Run it
 
@@ -41,8 +75,8 @@ be started without it for this benchmark, or the benchmark run on what is
 left, for example with `--cpus 2`. `cat /sys/devices/system/cpu/isolated`
 shows the setting; `--cpuset` names the processors.
 
-**Expected duration.** Set aside **three hours**; this is an estimate and
-not a measurement. The smoke test takes about eight minutes for three
+**Expected duration.** The two full runs took 1 h 58 min and 2 h 6 min on the
+Dell (`seconds` in the run files). The smoke test takes about eight minutes for three
 systems on two processors of a busy machine, most of it the stock
 indexer's starts and the creation of its indices. The full run has 18
 measurements (three systems, two sizes, three rounds), each with two
