@@ -56,7 +56,21 @@ fn forged() -> Vec<(&'static str, Format, String)> {
             "full_log": format!("Failed password for invalid user a from {NEEDED} port 1 ssh2")})
         .to_string()
     };
+    // An entry of a gateway's firewall comes over UDP too, and says who was allowed.
+    let entry = |rule: &str, policy: &str| {
+        json!({"timestamp": "2026-12-25T01:00:00.000+0000", "id": "1", "agent": {"id": "000", "name": "m"},
+            "rule": {"id": rule, "level": 3, "description": format!("UniFi: Firewall entry by {policy}"),
+                "groups": ["hushwatch", "unifi_firewall", "unifi_firewall_allowed"]},
+            "data": {"srcip": NEEDED, "srcport": "40000", "dstip": "10.0.0.5", "dstport": "22", "protocol": "TCP",
+                "unifi_firewall_rule": "LAN_LAN-A-1", "unifi_firewall_action": "A", "unifi_firewall_policy": policy},
+            "location": "192.0.2.1",
+            "full_log": format!("GW [LAN_LAN-A-1] DESCR=\"{policy}\" IN=br0 OUT=br1 SRC={NEEDED} DST=10.0.0.5 PROTO=TCP SPT=40000 DPT=22")})
+        .to_string()
+    };
     let mut all = vec![
+        ("a firewall entry", Format::WazuhAlerts, entry("100622", "Allow")),
+        ("a firewall entry with a canary's name", Format::WazuhAlerts, entry("100622", NAME)),
+        ("a blocked connection", Format::WazuhAlerts, entry("100623", "Block")),
         ("a lone packet", Format::ZeekConn, conn("S0", "S", "tcp")),
         ("a half-open connection", Format::ZeekConn, conn("SH", "ShR", "tcp")),
         ("a finished record nobody answered", Format::ZeekConn, conn("SF", "SADFa", "tcp")),
