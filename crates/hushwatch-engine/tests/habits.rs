@@ -225,13 +225,23 @@ impl Lab {
     }
 
     fn command(&self, args: &[&str]) -> (bool, String) {
-        let o = Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
+        self.command_with(args, "")
+    }
+
+    fn command_with(&self, args: &[&str], typed: &str) -> (bool, String) {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
             .args(["habit", args[0]])
             .arg(self.file("c.toml"))
             .args(&args[1..])
             .env("USER", "ann")
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        // It may not want to read it.
+        let _ = c.stdin.take().unwrap().write_all(typed.as_bytes());
+        let o = c.wait_with_output().unwrap();
         let text = [o.stdout, o.stderr].concat();
         (o.status.success(), String::from_utf8(text).unwrap())
     }
@@ -720,6 +730,49 @@ fn it_does_not_start_while_a_guest_stays_in_the_file() {
     std::fs::remove_dir_all(l.state().join("habits.new")).unwrap();
     start(guests).unwrap().stop();
     assert!(!l.habits()["habits"].to_string().contains(MOVES));
+}
+
+/// Whoever tries to log in chooses the name.
+#[test]
+fn an_account_is_accepted_whatever_it_is_called() {
+    let l = Lab::new(false);
+    seen_by_night(&l);
+    l.run(ON);
+    let mut f = l.habits();
+    let names = ["a\tb", "a\u{a0}b", "a\u{202e}b", "x$(reboot)", "it's"];
+    let key = |n: &str| tw_signal::Key::from_entity(&format!("account:{n}")).unwrap();
+    let mut keys = names.map(key);
+    keys.sort();
+    for k in &keys {
+        let mut h = f["habits"][0].clone();
+        h["key"] = json!(k);
+        h["locked"][0]["feature"] = json!("failures");
+        f["habits"].as_array_mut().unwrap().push(h);
+        let mut n = f["notes"][0].clone();
+        n["key"] = json!(k);
+        n["feature"] = json!("failures");
+        f["notes"].as_array_mut().unwrap().push(n);
+    }
+    std::fs::write(l.state().join("habits.json"), f.to_string()).unwrap();
+    for k in &keys {
+        // As a report calls it.
+        let name = k.to_string().replacen("account ", "account:", 1);
+        let (ok, text) = l.command(&["show", &name]);
+        assert!(ok && text.contains(&format!("{k}: locked with")), "{text}");
+        let (ok, text) = l.command(&["also", &name]);
+        assert!(ok && text.contains(&format!("{k}: locked with")), "{text}");
+        let (ok, text) = l.command_with(&["accept", "-", "that is me"], &format!("{name}\n"));
+        assert!(ok && text.contains(&format!("accepted for {k}")), "{text}");
+        let tomorrow = jiff::Timestamp::from_microsecond(now_micros() + DAY).unwrap();
+        let from = format!("learned anew from {} on", tomorrow.strftime("%Y-%m-%d"));
+        assert!(text.contains(&from), "{text}");
+        assert_eq!(
+            l.habits()["accepted"].as_array().unwrap().last().unwrap()["key"],
+            json!(k)
+        );
+    }
+    let (ok, text) = l.command_with(&["accept", "-", "x"], "");
+    assert!(!ok && text.contains("is no device"), "{text}");
 }
 
 /// It may lead to Watch, together with something else, and nobody is asked for a block.

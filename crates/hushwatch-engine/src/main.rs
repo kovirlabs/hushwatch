@@ -45,7 +45,10 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
   hushwatch-engine habit show CONFIG [DEVICE]
                                     list what is locked as usual, and who accepted a
                                     change; for one DEVICE how far off it is. DEVICE
-                                    is an address, or account:NAME
+                                    is an address, or 'account:NAME' in single
+                                    quotes: strangers choose such names. Never paste
+                                    one with a ' in it into a command; give - for
+                                    DEVICE, and paste it when asked
   hushwatch-engine habit accept CONFIG DEVICE \"REASON\" [RULE]
                                     what was reported of this device is meant to be
                                     so: learn it anew. RULE is needed if it was
@@ -93,14 +96,16 @@ fn main() -> ExitCode {
         ["rhythms", c, only] => rhythms(c, only),
         ["absence", c] => absence(c),
         ["habit", "show", c] => habit(c, |c| habits::show(c, "")),
-        ["habit", "show", c, only] => habit(c, |c| habits::show(c, only)),
-        ["habit", "accept", c, who, why] => habit(c, |c| habits::accept(c, who, why, None)),
+        ["habit", "show", c, only] => habit(c, |c| habits::show(c, &named(only)?)),
+        ["habit", "accept", c, who, why] => {
+            habit(c, |c| habits::accept(c, &named(who)?, why, None))
+        },
         ["habit", "accept", c, who, why, rule] => {
-            habit(c, |c| habits::accept(c, who, why, Some(rule)))
+            habit(c, |c| habits::accept(c, &named(who)?, why, Some(rule)))
         }
-        ["habit", "also", c, who] => habit(c, |c| habits::present(c, who)),
+        ["habit", "also", c, who] => habit(c, |c| habits::present(c, &named(who)?)),
         ["habit", "also", c, who, why, ref what @ ..] if !what.is_empty() => {
-            habit(c, |c| habits::also(c, who, why, what))
+            habit(c, |c| habits::also(c, &named(who)?, why, what))
         }
         ["habit", ..] => Err("habit needs show, accept or also, the configuration, and for the last two a device and a reason; nothing was done".into()),
         ["once", ref rest @ ..] => replay(rest),
@@ -200,6 +205,19 @@ fn absence(c: &str) -> Result<(), String> {
     let list = tw_signal::absent(&c.state, &c.series, &c.absence, &c.slow, &site)?;
     let _ = std::io::stdout().write_all(list.as_bytes());
     Ok(())
+}
+
+/// `-` stands for a line that is typed or pasted. Strangers choose the names of accounts, and
+/// there no shell reads them.
+fn named(who: &str) -> Result<String, String> {
+    if who != "-" {
+        return Ok(who.into());
+    }
+    eprintln!("Type or paste the name as in the report, such as account:ann, then Enter.");
+    let mut line = String::new();
+    let r = std::io::stdin().read_line(&mut line);
+    r.map_err(|e| format!("cannot read the name: {e}"))?;
+    Ok(line.trim_end_matches(['\r', '\n']).into())
 }
 
 fn habit(c: &str, what: impl FnOnce(&Config) -> Result<String, String>) -> Result<(), String> {

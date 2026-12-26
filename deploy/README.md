@@ -233,8 +233,11 @@ A device that does a little more each week, or its work at another time of day, 
 out from the week before. So the engine can learn once what is usual for each device and
 for each account, **lock it**, and compare the last 14 days with that once a day. It only tells: nothing is
 blocked because of it. It is off; to switch it on, uncomment `[habits]` in `engine.toml`. It needs
-`[series]`. Name the networks of guests under `[devices]` first: they are left out, and what was
-kept of them goes when you name them later.
+`[series]`. **Name the networks of guests under `[devices]` first.** They are left out, and what was
+kept of them goes when you name them later. All accounts go then too, with what you accepted for
+them and why, as nobody can tell whether a guest used one. They are learned anew, so what an
+account does from then on is usual, also if it is somebody who broke in. The log has a line about it, and `left_out` in the status
+counts it. Devices stay, if they are surely at home: with `guest_vlans` that is only so for those still in the series.
 
 | `rule` | Meaning |
 | --- | --- |
@@ -268,7 +271,18 @@ $h also $c 10.0.0.10                        # for something that was not reporte
 $h also $c 10.0.0.10 "new resolver" queries    # then name it, with the word in brackets
 ```
 
-It is learned anew from the next day on. For the two weeks until then it is still compared with the
+An account is written as in the report, and **always in single quotes**: `'account:ann'`. Whoever tries to log
+in chooses the name, and `x$(reboot)` without them, or in double quotes, is a command that your shell
+runs. Never paste a name that has a single quote in it into a command, as it ends the quotes. For
+such a name, and whenever you are not sure, write `-` in its place. The name is then asked for, and no shell reads it:
+
+```
+$h accept $c - "that is me"
+```
+
+It is learned anew from the next day on, and the command says which day that is. If it is not
+tomorrow, the clock of the machine is wrong: set it right and accept it again. With a clock that is
+behind, nothing is accepted. For the two weeks until then it is still compared with the
 old one. If a device was reported in both ways, say which one you accept, as the last word:
 what is unproved may be a forgery. Your reason is kept with the time and, if it is known, your name; from a
 container that is only "the command line". **It is done only if the command says `accepted`.** It
