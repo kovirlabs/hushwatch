@@ -779,3 +779,40 @@ fn lists_change_while_events_run() {
         (1, 0)
     );
 }
+
+/// The file is in a folder of the engine's own, but it is read with care all the same: it
+/// waits for no pipe, follows no link, and takes in no file of any size.
+#[cfg(unix)]
+#[test]
+fn its_own_file_is_only_a_plain_file() {
+    let mut s = Sim::new();
+    let mine = s.dir.path().join("mine");
+    std::fs::write(&mine, "keep").unwrap();
+    std::os::unix::fs::symlink(&mine, s.file().with_extension("new")).unwrap();
+    s.conn("10.0.0.5", (BAD, 8443), "ShADadFf");
+    assert_eq!(s.hits().len(), 1);
+    assert!(s.file().symlink_metadata().unwrap().is_file());
+    assert_eq!(std::fs::read_to_string(&mine).unwrap(), "keep");
+    let open = |s: &Sim| {
+        let t = Instant::now();
+        let r = Book::open(s.dir.path(), s.set.clone(), s.site.clone(), s.wall, s.now());
+        assert!(t.elapsed() < Duration::from_secs(5), "it waits");
+        r.err()
+    };
+    let file = s.file();
+    let again = || std::fs::remove_file(&file).unwrap();
+    again();
+    std::os::unix::fs::symlink(&mine, &file).unwrap();
+    assert!(open(&s).is_some());
+    again();
+    let pipe = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(pipe.unwrap().success());
+    assert!(open(&s).is_some());
+    again();
+    let huge = std::fs::File::create(&file).unwrap();
+    huge.set_len(1 << 40).unwrap();
+    let e = open(&s).expect("it is far too large");
+    assert!(e.contains("larger"), "{e}");
+    again();
+    assert_eq!(open(&s), None);
+}
