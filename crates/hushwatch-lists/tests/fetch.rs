@@ -133,6 +133,10 @@ fn a_new_list_is_taken_and_then_only_asked_after() {
         (f.status, f.good_at, f.failed),
         (Some(304), Some(NOW + HOUR), 0)
     );
+    // The store knows it too, or a list that never changes would be called too old.
+    let s = h.store().load().status(NOW + HOUR);
+    let l = s.lists.iter().find(|l| l.name == "feodo").unwrap();
+    assert_eq!(l.age_secs, 0);
 }
 
 #[test]

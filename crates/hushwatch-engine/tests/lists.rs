@@ -536,6 +536,7 @@ fn a_crash_loses_nothing_and_counts_nothing_twice() {
     let v = json!({"ts": s.ts(), "uid": "C1", "id.orig_h": "10.0.0.5", "id.orig_p": 50_000,
         "id.resp_h": BAD, "id.resp_p": 8443, "proto": "tcp", "history": DONE});
     s.again(1, Format::ZeekConn, &v);
+    assert_eq!(s.b().status(s.wall)["seen_before"], 1);
     let all = s.hits();
     assert_eq!((all.len(), all[0].observed, s.writes), (1, 1, 1));
     s.b().work(s.wall, s.now(), true);

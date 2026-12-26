@@ -254,6 +254,29 @@ fn an_engine_that_is_killed_tells_each_hit_once_and_asks_for_no_block() {
     assert!(!asked.is_empty() && asked.iter().all(|a| a.to_string().contains("10.0.0.77")));
 }
 
+/// While what was found cannot be saved, it is not reported, and the engine does not believe
+/// that the line is done: whoever is killed then reads it again.
+#[test]
+fn a_hit_that_could_not_be_saved_is_read_again() {
+    let d = folder();
+    let (url, docs) = index();
+    take(d.path(), &list(&[BAD]));
+    let c = config(d.path(), &url, &on(d.path()));
+    let block = d.path().join("state/lists.new");
+    std::fs::create_dir_all(block.join("full")).unwrap();
+    let e = start(&c);
+    std::thread::sleep(Duration::from_secs(1));
+    call(d.path(), 10, 50_000, BAD);
+    std::thread::sleep(Duration::from_secs(4));
+    drop(e);
+    assert!(about(&docs, "list_hit").is_empty());
+    std::fs::remove_dir_all(&block).unwrap();
+    let _e = start(&c);
+    wait(|| !about(&docs, "list_hit").is_empty());
+    let all = about(&docs, "list_hit");
+    assert_eq!((all.len(), &all[0]["observed"]), (1, &json!(1)));
+}
+
 #[test]
 fn it_is_off_unless_switched_on() {
     let d = folder();
