@@ -56,6 +56,12 @@ impl Guests {
         !self.networks.is_empty()
     }
 
+    /// Whether some are told by their VLAN. Then an address alone does not say that somebody
+    /// is at home.
+    pub fn by_vlan(&self) -> bool {
+        self.any() && !self.vlans.is_empty()
+    }
+
     pub fn inside(&self, a: IpAddr) -> bool {
         self.internal.iter().any(|n| n.contains(&a))
     }

@@ -43,6 +43,8 @@ pub fn of_rule(rule: &str) -> Option<Sign> {
     Some(match rule {
         "signature" => Sign::SignatureSeen,
         "slow_upload_udp" => Sign::SlowUpload,
+        // One change is often told as both.
+        "habit_changed_unproved" => Sign::HabitChanged,
         "agent_silent" | "lookups_silent" | "sensor_deaf" | "events_missing" | "job_missed"
         | "fading" => Sign::Absence,
         // These two are not names of rules.

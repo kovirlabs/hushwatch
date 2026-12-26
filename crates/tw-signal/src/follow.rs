@@ -6,6 +6,7 @@ use crate::{Settings, Site};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+use std::sync::Arc;
 use tw_device::{Guests, Who};
 
 /// Different VLANs remembered of a record.
@@ -43,6 +44,11 @@ impl Follow {
         !self.ignored(a) && self.guests.who(Some(a), vlan) == Who::Home
     }
 
+    /// The same for whoever is known by the address alone, from whatever VLAN it came.
+    pub(crate) fn surely_home(&self, a: IpAddr) -> bool {
+        self.home(a, None) && !self.guests.by_vlan()
+    }
+
     /// Whether this address can be named beside one that is followed.
     pub(crate) fn other(&self, a: IpAddr, vlan: Option<u16>) -> bool {
         !self.ignored(a) && !self.guests.maybe(a, vlan)
@@ -67,7 +73,7 @@ impl Follow {
         let mut open: Vec<Kind> = vec![];
         let n = d.records.len();
         let mut moved = false;
-        for r in d.records.values_mut() {
+        for r in d.records.values_mut().map(Arc::make_mut) {
             if r.addr.is_some_and(|a| !self.home(a.1, None)) {
                 r.addr = None;
                 moved = true;

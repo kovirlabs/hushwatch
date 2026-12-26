@@ -8,6 +8,7 @@ use crate::{DAY, HOUR, MINUTE, SECOND, Settings, Site, Witness};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Instant;
 use tw_event::{Event, Source};
 
@@ -123,6 +124,8 @@ pub struct Store {
     no_time: u64,
     pub(crate) unreadable_files: u64,
     pub(crate) save_errors: u64,
+    /// In a copy, in which nothing changes any more: worked out once for each kind.
+    covers: BTreeMap<Kind, Arc<Cover>>,
 }
 
 fn day_of(t: i64) -> i64 {
@@ -148,7 +151,28 @@ impl Store {
             no_time: 0,
             unreadable_files: 0,
             save_errors: 0,
+            covers: BTreeMap::new(),
         }
+    }
+
+    /// The same without any days, for a copy: its series end where these do now.
+    pub(crate) fn frame(&self) -> Store {
+        Store {
+            latest: self.latest,
+            wall: self.wall,
+            ..Store::new(self.set.clone(), self.site.clone())
+        }
+    }
+
+    /// Fills a copy with days. After that it is only read.
+    pub(crate) fn fill(mut self, days: impl Iterator<Item = Day>) -> Store {
+        self.days = days.map(|d| (d.day, Slot::new(d))).collect();
+        let any = [
+            Key::Host(IpAddr::from([0, 0, 0, 0])),
+            Key::Account(String::new()),
+        ];
+        self.covers = (any.iter().map(|k| (k.kind(), Arc::new(self.cover(k))))).collect();
+        self
     }
 
     /// What was read from the files. Nothing is too old before the clock is told.
@@ -456,6 +480,11 @@ impl Store {
         )
     }
 
+    fn covered(&self, k: &Key) -> Arc<Cover> {
+        let known = self.covers.get(&k.kind()).cloned();
+        known.unwrap_or_else(|| Arc::new(self.cover(k)))
+    }
+
     /// Whether somebody without a record on this day may have been turned away.
     pub(crate) fn may_be_missing(&self, k: &Key, d: i64, s: &Slot) -> bool {
         self.turned_away(k, d, s, false)
@@ -535,7 +564,7 @@ impl Store {
         };
         let start = start.or_else(|| self.days.iter().find_map(first))?;
         let end = self.end().div_euclid(step) * step;
-        let cover = self.cover(k);
+        let cover = self.covered(k);
         let mut values = Vec::new();
         for d in day_of(start)..=day_of(end) {
             let s = self.days.get(&d);
@@ -621,7 +650,7 @@ impl Store {
         for (d, s) in &self.days {
             let mut all: Vec<_> = s.day.records.iter().collect();
             all.sort_unstable_by_key(|x| x.0);
-            let one = |(k, r): (&Key, &Record)| {
+            let one = |(k, r): (&Key, &Arc<Record>)| {
                 json!([
                     k.to_string(),
                     r.strong,

@@ -35,7 +35,7 @@ host.standing(Now(clock));   // why: each sign and vote, since when and until wh
   `spraying`, `canary`, `device_returned` and `device_conflict`; weak are
   `signature_seen` (all signatures without a vote together), `stuffing`, `late_events`,
   `new_device`, `new_contact`, `new_service`, `new_destination`, `regular_contact`,
-  `slow_upload` and `absence`. The settings can change which are strong.
+  `slow_upload`, `habit_changed` and `absence`. The settings can change which are strong.
 - **They stand for an hour** after they were last seen, `device_returned` for a day. The
   settings can change that for each. After that they are over, not weaker.
 

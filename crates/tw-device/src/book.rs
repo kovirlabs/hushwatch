@@ -11,6 +11,7 @@
 //! is how orders from the page arrive.
 
 use crate::device::Device;
+use crate::platform::open_plain;
 use crate::register::{Change, General, Register, What};
 use crate::tell::Handed;
 use crate::view::Snapshot;
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -229,10 +230,13 @@ fn waiting(dir: &Path) -> io::Result<Vec<PathBuf>> {
 }
 
 fn read_order(p: &Path) -> Result<Order, String> {
-    if std::fs::metadata(p).map_err(|e| says(p, e))?.len() > MAX_ORDER {
+    let mut b = vec![];
+    let f = open_plain(p).map_err(|e| says(p, e))?;
+    let r = f.take(MAX_ORDER + 1).read_to_end(&mut b);
+    r.map_err(|e| says(p, e))?;
+    if b.len() as u64 > MAX_ORDER {
         return Err("the order is too long".into());
     }
-    let b = std::fs::read(p).map_err(|e| says(p, e))?;
     serde_json::from_slice(&b).map_err(|e| format!("this is no order: {e}"))
 }
 
@@ -739,6 +743,35 @@ mod tests {
         assert!(done[0].done && !d.file(), "{done:?}");
         drop(b);
         assert!(d.open().register().get(A).is_none());
+    }
+
+    /// Whoever carries out orders does other things, too, and must not wait for ever.
+    #[cfg(unix)]
+    #[test]
+    fn an_order_that_is_a_pipe_or_a_link_is_refused() {
+        let d = Disk::new();
+        let b = d.open();
+        let orders = b.dir.join("orders");
+        let made = std::process::Command::new("mkfifo")
+            .arg(orders.join("1.order"))
+            .status();
+        assert!(made.unwrap().success());
+        let real = d.0.path().join("elsewhere");
+        std::fs::write(&real, json!(Order::Delete { mac: A }).to_string()).unwrap();
+        std::os::unix::fs::symlink(&real, orders.join("2.order")).unwrap();
+        std::fs::write(orders.join("3.order"), vec![b'x'; 1 << 20]).unwrap();
+        let (done, is) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            work(&b);
+            done.send(()).unwrap();
+        });
+        is.recv_timeout(Duration::from_secs(20)).expect("it waits");
+        for n in 1..4 {
+            let a = std::fs::read(orders.join(format!("{n}.answer"))).unwrap();
+            let a: Answer = serde_json::from_slice(&a).unwrap();
+            assert!(!a.done && !a.text.is_empty(), "{n}: {}", a.text);
+        }
+        assert!(d.file() && real.exists());
     }
 
     #[test]

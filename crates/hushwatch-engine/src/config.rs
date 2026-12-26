@@ -143,6 +143,13 @@ pub struct Config {
     /// What is sent to the outside day after day. Also only with the series.
     #[serde(default)]
     pub slow: tw_signal::Slow,
+    /// Whether a device is still what it was; see [`crate::habits`]. Off by default, and
+    /// only with the series.
+    #[serde(
+        default = "crate::habits::off",
+        deserialize_with = "crate::habits::read"
+    )]
+    pub habits: tw_signal::Habits,
 }
 
 fn replay() -> u64 {
@@ -172,6 +179,8 @@ impl Config {
         c.profiles.check().map_err(|e| format!("[profiles] {e}"))?;
         c.absence.check().map_err(|e| format!("[absence] {e}"))?;
         c.slow.check().map_err(|e| format!("[slow] {e}"))?;
+        c.habits.check().map_err(|e| format!("[habits] {e}"))?;
+        crate::habits::fits(&c.habits, &c.series).map_err(|e| format!("[habits] {e}"))?;
         for i in &c.inputs {
             if Format::from_name(&i.format).is_none() {
                 return Err(format!("unknown input format {:?}", i.format));

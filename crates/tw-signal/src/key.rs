@@ -173,7 +173,31 @@ impl Kind {
     }
 }
 
+impl Feature {
+    /// As it is written in files and orders, such as `bytes_out`.
+    pub fn name(self) -> String {
+        let v = serde_json::to_value(self).unwrap_or_default();
+        v.as_str().unwrap_or_default().into()
+    }
+
+    pub fn from_name(s: &str) -> Option<Feature> {
+        serde_json::from_value(s.into()).ok()
+    }
+}
+
 impl Key {
+    /// A device or an account as a person names it: an address, or what a report has in
+    /// `entity`, such as `addr:10.0.0.1` or `account:ann`.
+    pub fn from_entity(s: &str) -> Option<Key> {
+        if let Some(a) = s.strip_prefix("account:") {
+            // As it is stored, it was made safe already.
+            let stored = numbered(a).then(|| a.to_string());
+            return stored.or_else(|| name(a)).map(Key::Account);
+        }
+        let a: IpAddr = s.strip_prefix("addr:").unwrap_or(s).parse().ok()?;
+        Some(Key::Host(a.to_canonical()))
+    }
+
     pub fn kind(&self) -> Kind {
         match self {
             Key::Host(_) => Kind::Host,
@@ -228,9 +252,16 @@ pub(crate) fn mix(bytes: &[u8]) -> u64 {
     h ^ (h >> 31)
 }
 
+/// Whether this ends as a name does that [`name`] had to change.
+fn numbered(s: &str) -> bool {
+    let n = s.rsplit_once('#').map(|x| x.1);
+    n.is_some_and(|n| n.len() == 16 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
 /// A name a stranger chose, safe to store and to show: lower case, only letters,
 /// digits and visible ASCII, and not too long. If that changed it, a number made
-/// of the whole name follows, so that two names stay two.
+/// of the whole name follows, so that two names stay two. One that ends like this by
+/// itself gets a number, too, or it could pass as another one.
 pub(crate) fn name(s: &str) -> Option<String> {
     let s = s.trim();
     if s.is_empty() || s == "-" {
@@ -239,7 +270,7 @@ pub(crate) fn name(s: &str) -> Option<String> {
     // Before the rest, so that a long one does not cost much.
     let low = s.to_lowercase();
     let ok = |c: char| c.is_ascii_graphic() || c == ' ' || c.is_alphanumeric();
-    if low.len() <= NAME && low.chars().all(ok) {
+    if low.len() <= NAME && low.chars().all(ok) && !numbered(&low) {
         return Some(low);
     }
     let mut out = String::new();
@@ -289,6 +320,40 @@ mod tests {
         let long = |end: &str| name(&("x".repeat(5000) + end)).unwrap();
         assert!(long("a").len() <= NAME && long("a") != long("b"));
         assert!(name(&"\u{fc}".repeat(500)).unwrap().len() <= NAME);
+    }
+
+    /// What a report calls somebody leads back to him, whatever he is called, and nobody can
+    /// be called as another one is stored.
+    #[test]
+    fn a_name_in_a_report_finds_its_account() {
+        let long = "x".repeat(5000);
+        let twins = [
+            "a\tb",
+            "a\u{a0}b",
+            "a\u{202e}b",
+            "a\u{fffd}b",
+            "\u{1b}[2J",
+            long.as_str(),
+            "x$(reboot)",
+            "it's",
+            "a#b",
+            "a#0123456789abcdef",
+            "#0123456789abcdef",
+            "a  b",
+            "account:ann",
+        ];
+        let mut all: Vec<String> = twins.map(String::from).to_vec();
+        for t in twins {
+            let stored = name(t).unwrap();
+            let k = Key::Account(stored.clone());
+            assert_eq!(Key::from_entity(&crate::told::entity(&k)), Some(k), "{t:?}");
+            all.push(stored);
+        }
+        // Whoever calls himself as another one is stored is somebody else.
+        all.sort();
+        all.dedup();
+        let stored: std::collections::BTreeSet<_> = all.iter().map(|n| name(n)).collect();
+        assert_eq!(stored.len(), all.len());
     }
 
     #[test]

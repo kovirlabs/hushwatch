@@ -1,11 +1,11 @@
 {
   "size": 0,
   "query": {"bool": {"filter": [
-    {"terms": {"rule": ["agent_silent", "lookups_silent", "sensor_deaf", "events_missing", "job_missed", "fading", "input_unusable", "slow_upload", "slow_upload_udp"]}},
+    {"terms": {"rule": ["agent_silent", "lookups_silent", "sensor_deaf", "events_missing", "job_missed", "fading", "input_unusable", "slow_upload", "slow_upload_udp", "habit_changed", "habit_changed_unproved", "habits_full"]}},
     {"range": {"@timestamp": {"gte": "now-14d"}}}
   ]}},
   "aggs": {
-    "rule": {"terms": {"field": "rule", "size": 10}, "aggs": {
+    "rule": {"terms": {"field": "rule", "size": 20}, "aggs": {
       "day": {"date_histogram": {"field": "@timestamp", "calendar_interval": "day", "min_doc_count": 1}},
       "source": {"terms": {"field": "entity", "size": 200}}
     }}

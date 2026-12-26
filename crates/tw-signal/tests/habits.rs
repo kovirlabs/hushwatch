@@ -7,10 +7,11 @@ use life::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tw_event::{Event, Source};
 use tw_rules::Detection;
-use tw_signal::{Book, Habits, Key, Memory, Settings, Site, Witness, moving};
+use tw_signal::{Book, Feature, Habits, Key, Memory, Settings, Site, Witness, moving};
 
 type Told = Vec<(usize, Detection)>;
 
@@ -2020,4 +2021,323 @@ fn settings_are_checked_and_it_can_be_switched_off() {
     let wall = next(&book, 3, now);
     assert!(!m.look(&book, None, wall, now));
     assert!(m.status()["judged_to"].is_null());
+}
+
+/// One connection in each hour of `days`, of each of so many devices. From day `night` on
+/// those of the first one are at night only, and more.
+fn busy(book: &Book, hosts: u8, days: std::ops::Range<i64>, night: i64, now: Instant) {
+    for h in days.start * 24..days.end * 24 {
+        let t = START + h * HOUR;
+        book.said(("stats", h as u64 + 1), "zeek", (t, Some(100)), t, now);
+        for i in 0..hosts {
+            let work = if i == 0 && h / 24 >= night {
+                !(6..20).contains(&(h % 24))
+            } else {
+                (8..18).contains(&(h % 24))
+            };
+            for k in 0..if work { 8 } else { 0 } {
+                let line = (h as u64 * 200 + u64::from(i)) * 10 + k + 1;
+                let e = connection(i + 1, t, true);
+                book.see(("conn", line), "zeek", &e, t + HOUR, now);
+            }
+        }
+    }
+}
+
+/// A day takes long with many devices. An event waits for a part of it at most.
+#[test]
+fn events_are_taken_in_while_a_day_is_judged() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let (book, m) = open(dir.path(), &[]);
+    busy(&book, 100, 0..30, 99, now);
+    let wall = next(&book, 30, now);
+    let (stop, taken) = (AtomicBool::new(false), AtomicU64::new(0));
+    let (mut days, mut least) = (0, u64::MAX);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                let n = taken.fetch_add(1, Ordering::Relaxed) + 1;
+                book.see(("more", n), "zeek", &connection(1, wall, true), wall, now);
+            }
+        });
+        let mut more = true;
+        while more {
+            let before = taken.load(Ordering::Relaxed);
+            more = m.look(&book, None, wall, now);
+            least = least.min(taken.load(Ordering::Relaxed) - before);
+            days += 1;
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(days, 30);
+    // One can be on its way when it begins, and one when it ends.
+    assert!(least > 2, "only {least} got in");
+}
+
+/// Judged while events come in, also late ones for the days before, or all at rest: the
+/// same is found, and the same is kept.
+#[test]
+fn what_comes_in_meanwhile_changes_no_day_that_is_over() {
+    let play = |at_once: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let (book, m) = open(dir.path(), &[]);
+        busy(&book, 8, 0..45, 28, now);
+        let wall = next(&book, 45, now);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            if !at_once {
+                s.spawn(|| {
+                    let mut n = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        n += 1;
+                        let i = (n % 200) as u8 + 1;
+                        let e = connection(i, wall, n % 2 == 0);
+                        book.see(("more", n), "zeek", &e, wall, now);
+                        book.clock(wall, now);
+                    }
+                });
+            }
+            loop {
+                let more = if at_once {
+                    let copy = book.store();
+                    m.look_at(&*copy, wall)
+                } else {
+                    m.look(&book, None, wall, now)
+                };
+                if !more {
+                    break;
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        let c = m.reports();
+        assert!(m.save());
+        (c.reports, file(dir.path()))
+    };
+    let (told, kept) = play(true);
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert_eq!((told, kept), play(false));
+}
+
+/// The sensor and this machine share a clock that is ahead for a few hours, by 40 days or by
+/// more than series are kept. What is locked stays, days that never were say nothing, and
+/// what changes later is found on its day.
+#[test]
+fn a_clock_that_jumps_ahead_and_back() {
+    for ahead in [40, 400] {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let (book, m) = open(dir.path(), &[]);
+        let at = |d: i64| start + Duration::from_secs(d as u64 * 86_400);
+        let mut told = vec![];
+        let mut look = |d: i64, wall: i64, now: Instant| {
+            book.clock(wall, now);
+            for _ in 0..1000 {
+                if !m.look(&book, None, wall, now) {
+                    break;
+                }
+            }
+            let c = m.reports();
+            m.stored(&c);
+            told.extend(c.reports.into_iter().map(|r| (d, r)));
+        };
+        let day = |d: i64| {
+            // The engine tells it the time twice a second.
+            book.clock(START + d * DAY, at(d));
+            see(&book, d, at(d));
+            next(&book, d + 1, at(d + 1))
+        };
+        for d in 0..20 {
+            let wall = day(d);
+            look(d, wall, at(d + 1));
+        }
+        let first = |f: Value| f["habits"][0]["locked"][0]["first"].clone();
+        assert!(m.save());
+        let before = first(file(dir.path()));
+        assert!(before.is_object());
+        // For an hour and a half, on a day by which the last ones are over.
+        let wall = next(&book, 20 + ahead, at(20));
+        look(20, wall, at(20) + Duration::from_secs(300));
+        for d in 20..45 {
+            let wall = day(d);
+            look(d, wall, at(d + 1));
+            let judged = tw_signal_date(START + (d + 1) * DAY);
+            assert_eq!(m.status()["judged_to"], judged.as_str(), "{ahead}");
+        }
+        assert!(m.save());
+        assert_eq!(first(file(dir.path())), before, "{ahead}");
+        assert_eq!(told.len(), 1, "{ahead}: {told:#?}");
+        assert!((32..=37).contains(&told[0].0), "{ahead}: {}", told[0].0);
+        assert_eq!(told[0].1.entity, "addr:10.0.0.10");
+    }
+}
+
+/// What a person writes who has a report before him.
+#[test]
+fn devices_and_features_by_name() {
+    for s in ["10.0.0.10", "addr:10.0.0.10", "::ffff:10.0.0.10"] {
+        assert_eq!(Key::from_entity(s), Some(host(10)), "{s}");
+    }
+    assert_eq!(Key::from_entity("account:Ann"), Some(account("ann")));
+    for s in [
+        "",
+        "ann",
+        "account:",
+        "10.0.0",
+        "many:habit_changed",
+        "habits:places",
+    ] {
+        assert_eq!(Key::from_entity(s), None, "{s}");
+    }
+    for f in life::FEATURES {
+        assert_eq!(Feature::from_name(&f.name()), Some(f));
+    }
+    assert_eq!(Feature::BytesOut.name(), "bytes_out");
+}
+
+/// 45 days of `hosts` devices that all work by night from day 28 on, judged; what is told waits.
+fn by_night_together(dir: &Path, hosts: u8) -> Value {
+    let now = Instant::now();
+    let (book, m) = open(dir, &[]);
+    for h in 0..45 * 24 {
+        let t = START + h * HOUR;
+        book.said(("stats", h as u64 + 1), "zeek", (t, Some(100)), t, now);
+        let day = (8..18).contains(&(h % 24));
+        for i in 0..if day == (h < 28 * 24) { hosts } else { 0 } {
+            for k in 0..8 {
+                let line = (h as u64 * 200 + u64::from(i)) * 10 + k + 1;
+                book.see(("conn", line), "zeek", &connection(i + 1, t, true), t, now);
+            }
+        }
+    }
+    let wall = next(&book, 45, now);
+    while m.look(&book, None, wall, now) {}
+    let _ = m.reports();
+    assert!(m.save());
+    file(dir)
+}
+
+/// Everything in the file but the rule that leaves them out, which is written down itself.
+fn but_the_rule(dir: &Path) -> String {
+    let mut f = file(dir);
+    f.as_object_mut().unwrap().remove("follow");
+    f.to_string()
+}
+
+/// A network for guests in which nobody ever was. Devices at home are known by their address
+/// alone; an account may have been used by a guest, so it goes, and that is counted.
+#[test]
+fn naming_guests_takes_no_more_than_it_must_and_says_how_much() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut f = by_night_together(dir.path(), 1);
+    let told = json!({"key": f["habits"][0]["key"], "at": START, "who": "ann", "why": "night",
+        "what": []});
+    let mut account = f["habits"][0].clone();
+    account["key"] = json!({"account": "ann"});
+    f["habits"].as_array_mut().unwrap().push(account.clone());
+    let mut other = told.clone();
+    other["key"] = account["key"].clone();
+    f["accepted"] = json!([told, other]);
+    std::fs::write(dir.path().join("habits.json"), f.to_string()).unwrap();
+    // Nothing is left of the days in which the device was seen.
+    std::fs::remove_dir_all(dir.path().join("series")).ok();
+    for _ in 0..2 {
+        let (_, m) = open(dir.path(), &["10.0.9.0/24"]);
+        assert!(m.save());
+        let now = file(dir.path());
+        assert_eq!(now["habits"], json!([f["habits"][0]]));
+        assert_eq!(now["accepted"], json!([told]));
+        assert_eq!(now["notes"], f["notes"]);
+        assert_eq!(now["reports"], f["reports"]);
+        let s = m.status();
+        let lost = json!({"devices": 0, "accounts": 1, "accepted": 1});
+        assert_eq!(s["left_out"], lost, "{s}");
+        assert_eq!(s["accepted"], 1);
+    }
+}
+
+/// One of those in a report that waits becomes a guest. The others changed all the same.
+#[test]
+fn a_report_that_waits_is_told_without_the_guest() {
+    let all = tempfile::tempdir().unwrap();
+    let f = by_night_together(all.path(), 4);
+    assert_eq!(
+        f["reports"].as_array().unwrap().len(),
+        1,
+        "{}",
+        f["reports"]
+    );
+    assert_eq!(f["reports"][0]["about"].as_array().unwrap().len(), 4);
+    for (guests, entities) in [
+        (&["10.0.0.2/32"][..], &["many:habit_changed"][..]),
+        (
+            &["10.0.0.2/32", "10.0.0.3/32"],
+            &["addr:10.0.0.1", "addr:10.0.0.4"],
+        ),
+        (&["10.0.0.0/29"], &[]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("habits.json"), f.to_string()).unwrap();
+        let (_, m) = open(dir.path(), guests);
+        let c = m.reports();
+        let told: Vec<&str> = c.reports.iter().map(|r| r.entity.as_str()).collect();
+        assert_eq!(told, entities);
+        for r in &c.reports {
+            assert_eq!(r.rule, PROVED);
+            assert_eq!(r.ts_micros / DAY, f["reports"][0]["day"].as_i64().unwrap());
+            let text = format!("{r:?}");
+            assert!(text.contains("10.0.0.1") || text.contains("10.0.0.4"));
+            for g in guests {
+                assert!(!text.contains(g.split('/').next().unwrap()), "{text}");
+            }
+            if r.entity.starts_with("many") {
+                assert!(r.summary.starts_with("3 devices"), "{}", r.summary);
+                assert_eq!((r.observed, r.values.len()), (3, 3));
+            } else {
+                assert!(r.observed >= 60, "{r:?}");
+            }
+        }
+        assert!(m.save());
+        for g in guests {
+            let a = g.split('/').next().unwrap();
+            assert!(!but_the_rule(dir.path()).contains(a), "{a}");
+        }
+        m.stored(&c);
+        assert!(m.reports().reports.is_empty());
+    }
+}
+
+/// The clock of this machine is wrong when somebody accepts something. Behind, it would learn
+/// from the days before the change was accepted.
+#[test]
+fn nothing_is_accepted_with_a_clock_that_is_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    by_night_together(dir.path(), 1);
+    let now = START + 45 * DAY + 2 * HOUR;
+    let accept = |wall: i64| {
+        let (_, m) = open(dir.path(), &[]);
+        let r = m.accept(&host(1), PROVED, "ann", "night", wall);
+        let anew = file(dir.path())["habits"][0]["locked"][0]["anew"].as_i64();
+        (r, anew.map(|d| d - START / DAY))
+    };
+    for days in [2, 30, 5000] {
+        let before = file(dir.path());
+        let (r, _) = accept(now - days * DAY);
+        let e = r.unwrap_err();
+        assert!(e.contains("clock"), "{e}");
+        assert_eq!(file(dir.path()), before);
+    }
+    // Midnight is not everywhere at once: a little is no reason to refuse.
+    let (r, anew) = accept(now - DAY);
+    assert!(r.is_ok());
+    assert_eq!(anew, Some(46), "not a day that is over");
+    let (r, anew) = accept(now);
+    assert!(r.is_ok());
+    assert_eq!(anew, Some(46));
+    // After a long outage the days since then are still to be judged.
+    let (r, anew) = accept(now + 60 * DAY);
+    assert!(r.is_ok());
+    assert_eq!(anew, Some(106));
 }
