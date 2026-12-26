@@ -14,14 +14,15 @@
 
 use crate::config::Config;
 use crate::index::now_micros;
+use crate::platform::open_plain;
 use crate::series::site;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs::File;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tw_signal::{Changes, Feature, Habits, Hours, Key, Memory};
 
 /// The program that writes gets so long to end when another one begins.
@@ -33,6 +34,9 @@ const UNDER_WAY: Duration = Duration::from_secs(30);
 /// Files that nobody fetched go after this long.
 const STALE: Duration = Duration::from_secs(600);
 const MAX_ORDER: u64 = 8 << 10;
+/// An order dated further ahead is from before the clock was put back, so nobody knows how old
+/// it is.
+const AHEAD: Duration = Duration::from_secs(5);
 /// Longest reason, in bytes. The library keeps no more.
 const REASON: usize = 300;
 /// Series that are kept for fewer days hold nothing to compare.
@@ -196,16 +200,44 @@ fn offline(cfg: &Config) -> Result<Memory, String> {
     Memory::without_book(&cfg.state, cfg.habits.clone(), &cfg.series, &site(cfg))
 }
 
-/// Removes the files whose extension is meant, but never the lock.
+/// The extension of a file that [`give`] or an answer to it made. Whatever else lies in the
+/// folder is somebody else's.
+fn own(f: &std::fs::DirEntry) -> Option<&'static str> {
+    let name = f.file_name();
+    let (id, ext) = name.to_str()?.split_once('.')?;
+    let (at, by) = id.split_once('-')?;
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    // Of the entry itself: a link is none.
+    let plain = f.file_type().is_ok_and(|t| t.is_file());
+    let known = ["order", "taken", "answer", "new"];
+    let ext = known.into_iter().find(|e| *e == ext)?;
+    (plain && at.len() == 20 && number(at) && number(by)).then_some(ext)
+}
+
+/// Removes its own files whose extension is meant.
 fn clear(dir: &Path, is: impl Fn(&str) -> bool) -> Result<(), String> {
     for f in std::fs::read_dir(dir).map_err(|e| says(dir, e))? {
-        let p = f.map_err(|e| says(dir, e))?.path();
-        let ext = p.extension().and_then(|e| e.to_str());
-        if ext.is_some_and(&is) {
-            std::fs::remove_file(&p).map_err(|e| says(&p, e))?;
+        let f = f.map_err(|e| says(dir, e))?;
+        if own(&f).is_some_and(&is) {
+            match std::fs::remove_file(f.path()) {
+                Err(e) if e.kind() != ErrorKind::NotFound => return Err(says(&f.path(), e)),
+                _ => {}
+            }
         }
     }
     Ok(())
+}
+
+/// How long ago that was, or how far ahead it is.
+fn since(t: SystemTime) -> Result<Duration, Duration> {
+    t.elapsed().map_err(|e| e.duration())
+}
+
+/// Reads a small file, and nothing that is none, whatever took its name meanwhile.
+fn small(p: &Path, most: u64) -> std::io::Result<Vec<u8>> {
+    let mut b = vec![];
+    open_plain(p)?.take(most + 1).read_to_end(&mut b)?;
+    Ok(b)
 }
 
 impl Book {
@@ -254,24 +286,32 @@ impl Book {
         };
         let mut waiting = vec![];
         for f in all.flatten() {
-            let p = f.path();
-            let age = f.metadata().and_then(|m| m.modified());
-            let age = age.map_or(Duration::ZERO, |t| t.elapsed().unwrap_or_default());
-            match p.extension().and_then(|e| e.to_str()) {
+            let (p, Some(ext)) = (f.path(), own(&f)) else {
+                continue;
+            };
+            let age = match f.metadata().and_then(|m| m.modified()) {
+                Ok(t) => since(t),
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => {
+                    failed(e);
+                    continue;
+                }
+            };
+            match (ext, age) {
                 // Whoever gave it has long gone.
-                Some("order") if age > ANSWER + LOCK => {
+                ("order", Ok(old)) if old > ANSWER + LOCK => {
                     self.refused.fetch_add(1, Relaxed);
                     let _ = std::fs::remove_file(&p);
                 }
-                Some("order") => waiting.push(p),
-                Some("answer" | "new" | "taken") if age > STALE => {
+                ("order", age) => waiting.push((p, age.err().is_some_and(|a| a > AHEAD))),
+                (_, Ok(far) | Err(far)) if far > STALE => {
                     let _ = std::fs::remove_file(&p);
                 }
                 _ => {}
             }
         }
         waiting.sort();
-        for p in waiting {
+        for (p, ahead) in waiting {
             let mine = p.with_extension("taken");
             match std::fs::rename(&p, &mine) {
                 Ok(()) => {}
@@ -282,7 +322,11 @@ impl Book {
                     continue;
                 }
             }
-            let what = read_order(&mine).and_then(|o| obey(&self.memory, &o));
+            let what = if ahead {
+                Err("nothing was accepted: the order is dated in the future, so the clock of this machine was changed; give it again".into())
+            } else {
+                read_order(&mine).and_then(|o| obey(&self.memory, &o))
+            };
             let n = if what.is_ok() {
                 &self.done
             } else {
@@ -303,10 +347,10 @@ impl Book {
 }
 
 fn read_order(p: &Path) -> Result<Order, String> {
-    if std::fs::metadata(p).map_err(|e| says(p, e))?.len() > MAX_ORDER {
+    let b = small(p, MAX_ORDER).map_err(|e| says(p, e))?;
+    if b.len() as u64 > MAX_ORDER {
         return Err("the order is too long".into());
     }
-    let b = std::fs::read(p).map_err(|e| says(p, e))?;
     serde_json::from_slice(&b).map_err(|e| format!("this is no order: {e}"))
 }
 
@@ -405,7 +449,7 @@ fn give(cfg: &Config, dir: &Path, order: &Order, wait: Duration) -> Result<Strin
     let reply = dir.join(format!("{id}.answer"));
     write(&mine, order)?;
     let answer = || -> Result<Option<Answer>, String> {
-        let Ok(b) = std::fs::read(&reply) else {
+        let Ok(b) = small(&reply, 8 * MAX_ORDER) else {
             return Ok(None);
         };
         let _ = std::fs::remove_file(&reply);
@@ -552,24 +596,41 @@ mod tests {
         assert_eq!(files(&dir), Vec::<PathBuf>::new());
     }
 
+    /// The name of an order, as [`give`] makes it.
+    fn own(n: u32, ext: &str) -> String {
+        format!("{n:020}-7.{ext}")
+    }
+
+    fn engine(cfg: &Config) -> Book {
+        let series = crate::series::open(cfg).unwrap().unwrap();
+        open(cfg, Some(&series)).unwrap().unwrap()
+    }
+
+    fn dated(p: &Path, t: std::time::SystemTime) {
+        let f = File::options().write(true).open(p).unwrap();
+        f.set_modified(t).unwrap();
+    }
+
+    fn answer_in(p: &Path) -> Answer {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    }
+
     /// Whoever gave it went away long ago, and may have changed his mind.
     #[test]
     fn an_old_order_is_not_carried_out_and_nonsense_is_answered() {
         let (_d, cfg, dir, order) = lab();
-        let series = crate::series::open(&cfg).unwrap().unwrap();
-        let b = open(&cfg, Some(&series)).unwrap().unwrap();
-        write(&dir.join("1.order"), &order).unwrap();
-        let f = File::options().write(true).open(dir.join("1.order"));
+        let b = engine(&cfg);
+        write(&dir.join(own(1, "order")), &order).unwrap();
         let old = std::time::SystemTime::now() - 2 * ANSWER;
-        f.unwrap().set_modified(old).unwrap();
-        std::fs::write(dir.join("2.order"), "{}").unwrap();
-        std::fs::write(dir.join("3.order"), vec![b'x'; 10_000]).unwrap();
+        dated(&dir.join(own(1, "order")), old);
+        std::fs::write(dir.join(own(2, "order")), "{}").unwrap();
+        std::fs::write(dir.join(own(3, "order")), vec![b'x'; 10_000]).unwrap();
         b.orders();
         let mut left = files(&dir);
         left.sort();
-        assert_eq!(left, [dir.join("2.answer"), dir.join("3.answer")]);
+        assert_eq!(left, [2, 3].map(|n| dir.join(own(n, "answer"))));
         for p in left {
-            let a: Answer = serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap();
+            let a = answer_in(&p);
             assert!(!a.done && !a.text.is_empty());
         }
         let s = b.status();
@@ -579,5 +640,105 @@ mod tests {
         );
         // Two at once would each write what it knows.
         assert!(try_lock(&dir).unwrap().is_none());
+    }
+
+    /// The clock was ahead when it was given, and is right again. Nobody knows how old it is.
+    #[test]
+    fn an_order_from_the_future_is_not_carried_out() {
+        let (_d, cfg, dir, order) = lab();
+        let b = engine(&cfg);
+        let p = dir.join(own(1, "order"));
+        for (ahead, says) in [
+            (600, "clock"),
+            (3 * 86_400, "clock"),
+            (2, "nothing is locked"),
+        ] {
+            write(&p, &order).unwrap();
+            dated(
+                &p,
+                std::time::SystemTime::now() + Duration::from_secs(ahead),
+            );
+            b.orders();
+            let a = answer_in(&dir.join(own(1, "answer")));
+            assert!(!a.done && a.text.contains(says), "{ahead}: {}", a.text);
+        }
+        assert_eq!(b.status()["orders_refused"], 3);
+        // What nobody fetches goes at some time, whatever its date.
+        let p = dir.join(own(1, "answer"));
+        dated(&p, std::time::SystemTime::now() + 2 * STALE);
+        b.orders();
+        assert!(!p.exists());
+    }
+
+    /// Somebody's backup, and a folder, lie where the orders do.
+    #[test]
+    fn only_files_of_its_own_are_touched() {
+        let (_d, mut cfg, dir, order) = lab();
+        let others = [
+            "habits.json.bak",
+            "1.answer",
+            "note.order",
+            "x-1.new",
+            "a.b",
+        ];
+        for n in others {
+            std::fs::write(dir.join(n), "keep").unwrap();
+        }
+        let folders = ["old.answer".to_string(), own(9, "answer"), own(8, "order")];
+        for n in &folders {
+            std::fs::create_dir(dir.join(n)).unwrap();
+            std::fs::write(dir.join(n).join("x"), "keep").unwrap();
+        }
+        let all = || {
+            for n in others {
+                assert_eq!(std::fs::read(dir.join(n)).unwrap(), b"keep", "{n}");
+            }
+            for n in &folders {
+                assert!(dir.join(n).join("x").exists(), "{n}");
+            }
+        };
+        for ext in ["answer", "taken", "new"] {
+            std::fs::write(dir.join(own(1, ext)), "x").unwrap();
+        }
+        let b = engine(&cfg);
+        b.orders();
+        all();
+        assert_eq!(files(&dir).len(), others.len() + folders.len());
+        assert_eq!(b.status()["orders_refused"], 0);
+        drop(b);
+        write(&dir.join(own(1, "order")), &order).unwrap();
+        cfg.habits.enabled = false;
+        assert!(open(&cfg, None).unwrap().is_none());
+        all();
+        assert_eq!(files(&dir).len(), others.len() + folders.len());
+    }
+
+    /// The thread that carries out orders also stores what is found.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_a_link_does_not_hold_it_up() {
+        let (d, cfg, dir, order) = lab();
+        let b = engine(&cfg);
+        let pipe = dir.join(own(1, "order"));
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        let real = d.path().join("elsewhere");
+        write(&real, &order).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join(own(2, "order"))).unwrap();
+        let (done, is) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            b.orders();
+            // One that takes its name between the look and the reading.
+            let late = read_order(&pipe).is_err();
+            done.send((b.status(), late)).unwrap();
+        });
+        let (s, late) = is.recv_timeout(Duration::from_secs(20)).expect("it waits");
+        assert!(late);
+        assert_eq!(
+            (&s["orders_done"], &s["orders_refused"]),
+            (&0.into(), &0.into())
+        );
+        assert!(real.exists());
+        assert!(!dir.join(own(2, "answer")).exists());
     }
 }

@@ -680,7 +680,8 @@ fn whoever_is_left_out_later_goes_from_all_files() {
         // Put aside before, and left by somebody who did not wait.
         let old = l.state().join("habits.bad");
         std::fs::write(&old, format!("{{\"{MOVES}")).unwrap();
-        for f in ["1.answer", "2.taken", "3.new"] {
+        for ext in ["answer", "taken", "new"] {
+            let f = format!("{:020}-7.{ext}", 1);
             std::fs::write(l.state().join("habits").join(f), MOVES).unwrap();
         }
         let more = format!("{more}{}", if on { ON } else { "" });
