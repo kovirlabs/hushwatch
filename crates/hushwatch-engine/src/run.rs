@@ -614,7 +614,14 @@ impl Engine {
             let client = Client::new(&cfg.index)?;
             threads.push(std::thread::spawn(move || {
                 if let Some(d) = &s.devices {
-                    page::run(d, &client, || lock(&s.sources).clone(), &s.stop);
+                    let more = || {
+                        let profiles = Value::from("off");
+                        [
+                            ("sources", lock(&s.sources).clone()),
+                            ("profiles", profiles),
+                        ]
+                    };
+                    page::run(d, &client, more, &s.stop);
                 }
             }));
         }

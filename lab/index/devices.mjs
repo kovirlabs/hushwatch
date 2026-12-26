@@ -158,6 +158,16 @@ check(await page.inputValue('#name') === 'half typed' && /more than one/.test(aw
 await page.click('#single');
 await ready(page, 'marked as having no single purpose');
 check((await api('reader', `/${LAMP}`))[1].single === false, 'and it can be taken back');
+check((await page.locator('#kind option').count()) === 13 && await page.inputValue('#kind') === '', 'there are twelve kinds and none to choose from');
+await page.selectOption('#kind', 'plug');
+await page.click('#kinds button');
+await ready(page, 'said what kind of device it is');
+check((await api('reader', `/${LAMP}`))[1].kind === 'plug' && (await text()).includes(': owner said what kind of device it is:') && (await text()).includes('Plug or bulb'), 'a kind is noted, with who said so');
+check(await page.inputValue('#name') === 'half typed' && (await page.textContent('#kinds')).includes('Only a note'), 'the name half typed stays, and it says that nothing uses the kind');
+await page.selectOption('#kind', '');
+await page.click('#kinds button');
+await page.waitForFunction(() => /of no kind/.test(document.getElementById('view').textContent), null, { timeout: 15000 });
+check((await api('reader', `/${LAMP}`))[1].kind === null, 'and it can be taken back');
 await page.fill('#name', 'Hall <b>lamp</b>');
 await shot(page, 'device');
 await page.click('#ask');
@@ -229,7 +239,7 @@ await victim.close();
   const go = (m) => p.evaluate((x) => { location.hash = x; }, m);
   const orders = [];
   let state = 'waiting';
-  await p.route('**/_hushwatch/devices/*/{confirm,single,delete}', (r) => { orders.push(r.request().url().split('/').slice(-2).join(' ')); return r.fulfill({ status: 202, json: { order: 'x' } }); });
+  await p.route('**/_hushwatch/devices/*/{confirm,single,kind,delete}', (r) => { orders.push(r.request().url().split('/').slice(-2).join(' ')); return r.fulfill({ status: 202, json: { order: 'x' } }); });
   await p.route('**/_hushwatch/devices/order/x', (r) => r.fulfill({ json: { state, text: '' } }));
   // Only the first answer about a device is held back, as a slow network would.
   const hold = async (m) => {
@@ -278,7 +288,7 @@ await victim.close();
   check(await soon(async () => (await p.locator('#name').count()) === 1 && (await inForm()).includes(A)), 'going back before the answer came brings the form back');
 
   // Going on while an order runs.
-  for (const [what, id] of [['confirm', '#naming button[type=submit]'], ['single', '#single'], ['delete', '#delete']]) {
+  for (const [what, id] of [['confirm', '#naming button[type=submit]'], ['single', '#single'], ['kind', '#kinds button'], ['delete', '#delete']]) {
     orders.length = 0; state = 'waiting';
     await go(''); await wait(700); await go(A); await device(p, A); await soon(async () => (await p.locator('#name').count()) === 1);
     if (what === 'delete') await click('#ask');

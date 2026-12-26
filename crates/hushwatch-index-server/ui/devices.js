@@ -151,11 +151,14 @@ function part(name, about, ...body) {
   return el('section', {}, el('h2', {}, name), about ? el('p', { class: 'soft' }, about) : null, ...body);
 }
 
-const DONE = { confirmed: 'confirmed', named: 'named and confirmed', single: 'marked as having a single purpose:', several: 'marked as having no single purpose:', deleted: 'deleted a device', missing: 'asked to delete a device that was not there' };
+const DONE = { confirmed: 'confirmed', named: 'named and confirmed', single: 'marked as having a single purpose:', several: 'marked as having no single purpose:', kind: 'said what kind of device it is:', deleted: 'deleted a device', missing: 'asked to delete a device that was not there' };
+// What to call a kind. An engine of another version may know other ones.
+const kindOf = (name) => (page.list.kinds || []).find((k) => k.name === name)?.title ?? name;
 function change(c) {
   const known = Object.hasOwn(DONE, c.what) ? DONE[c.what] : 'changed something';
   const gone = c.what !== 'deleted' && c.what !== 'missing' && c.mac === null;
-  return el('li', {}, `${time(c.at)}: `, said(c.by), ` ${known} `, c.mac ? link(c.mac) : gone ? 'a device that is deleted now' : null);
+  return el('li', {}, `${time(c.at)}: `, said(c.by), ` ${known} `, c.mac ? link(c.mac) : gone ? 'a device that is deleted now' : null,
+    c.what === 'kind' && c.mac ? [' is ', c.kind ? said(kindOf(c.kind)) : 'of no kind'] : null);
 }
 
 function same(s) {
@@ -254,7 +257,8 @@ function drawDevice(d) {
     el('p', {}, el('button', { type: 'button', id: 'to-form', click: () => $('name')?.focus() }, d.confirmed === null ? 'Name or confirm it' : 'Change it'))];
   const facts = [['Hardware address', d.mac + (d.made_up ? ' (made up by the device)' : '')], ['First seen', time(d.first)], ['Last seen', time(d.last)],
     ['Confirmed', d.confirmed === null ? 'not yet' : time(d.confirmed)],
-    ['Single purpose', d.single ? 'yes' : 'no']];
+    ['Single purpose', d.single ? 'yes' : 'no'],
+    ['Kind', d.kind ? said(kindOf(d.kind)) : 'not said']];
   if (d.vlans.length) facts.push(['VLAN', d.vlans.map((v) => v.id).join(', ')]);
   if (d.dhcp) {
     const h = d.dhcp;
@@ -389,16 +393,31 @@ function drawChange(d) {
     const yes = !single;
     run('single', { yes }, () => { single = yes; mark.textContent = label(); tell('Saved.'); load(true); });
   } }, label());
-  box.replaceChildren(el('h2', {}, d.confirmed === null ? 'What is it?' : 'Change'),
+  const kind = el('select', { id: 'kind' }, el('option', { value: '' }, 'none'),
+    (page.list.kinds || []).map((k) => el('option', { value: k.name }, plain(k.title))));
+  // One that this list does not have stays until it is changed.
+  if (d.kind && ![...kind.options].some((o) => o.value === d.kind)) kind.append(el('option', { value: d.kind }, plain(d.kind)));
+  let was = d.kind || '';
+  kind.value = was;
+  const checks = { on: 'Connections that do not fit this kind are reported. Nothing is blocked.',
+    failed: 'Nothing is held against it now: there is a mistake in the file of your own rules. The log of the engine says where.' };
+  // An older engine knows no kinds.
+  const kinds = page.list.kinds ? el('form', { id: 'kinds', submit: (e) => {
+    e.preventDefault();
+    const to = kind.value;
+    run('kind', { kind: to || null }, () => { was = to; tell('Saved.'); load(true); });
+  } }, el('p', {}, el('label', {}, 'Kind of device ', kind), ' ', el('button', { type: 'submit' }, 'Save the kind')),
+  el('p', { class: 'soft' }, Object.hasOwn(checks, page.list.profiles) ? checks[page.list.profiles] : 'Only a note: the engine is not set to hold connections against the kind of a device.')) : null;
+  box.replaceChildren(...[el('h2', {}, d.confirmed === null ? 'What is it?' : 'Change'),
     el('form', { id: 'naming', submit: (e) => {
       e.preventDefault();
       run('confirm', { name: name.value }, () => { tell('Saved.'); load(true); });
     } }, sign, el('p', {}, el('label', {}, 'Name ', name), ' ', el('button', { type: 'submit' }, d.confirmed === null ? 'Confirm' : 'Save')),
     el('p', { class: 'soft' }, 'Such as "Printer in the hall". Confirming means that you know this device. It may be left without a name.')),
     el('p', {}, mark, ' ', el('span', { class: 'soft' }, 'For a camera, a television or a plug: then every name it asks for that it never asked for before is reported.')),
-    ask1, sure);
+    kinds, ask1, sure].filter((x) => x));
   lock();
-  form = { mac: d.mac, touched: () => !sure.hidden || pass.value !== '' || user.value !== user.defaultValue || name.value !== name.defaultValue };
+  form = { mac: d.mac, touched: () => !sure.hidden || pass.value !== '' || user.value !== user.defaultValue || name.value !== name.defaultValue || kind.value !== was };
 }
 
 function dropForm() {

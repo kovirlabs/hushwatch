@@ -113,7 +113,7 @@ pub fn route(app: &App, c: &Call, path: &[&str]) -> Result<Reply> {
         ("GET", ["order", id]) if role == Role::Owner => Ok(outcome(app, id)),
         ("GET", ["order", _]) => Err(refused("only the owner can ask about orders")),
         ("GET", [mac]) => one(app, address(mac)?),
-        ("POST", [mac, what @ ("confirm" | "single" | "delete")]) => {
+        ("POST", [mac, what @ ("confirm" | "single" | "kind" | "delete")]) => {
             if role != Role::Owner {
                 return Err(refused("only a user with the role owner can change this"));
             }
@@ -257,6 +257,18 @@ fn order(app: &App, c: &Call, mac: &str, what: &str) -> Result<Reply> {
             return Err(Error::illegal("say {\"yes\": true} or {\"yes\": false}"));
         };
         json!({"single": {"mac": mac, "yes": yes}})
+    } else if what == "kind" {
+        // Which kinds there are is known to the engine.
+        let kind = match b.get("kind") {
+            Some(Value::Null) => None,
+            Some(Value::String(s)) if s.len() <= NAME => Some(s),
+            _ => {
+                return Err(Error::illegal(
+                    "say {\"kind\": \"camera\"}, or {\"kind\": null} for none",
+                ));
+            }
+        };
+        json!({"kind": {"mac": mac, "kind": kind}})
     } else {
         let name = match &b["name"] {
             Value::Null => None,

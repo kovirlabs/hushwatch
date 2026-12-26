@@ -27,6 +27,9 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
   hushwatch-engine devices CONFIG single ADDRESS [no]
                                     say that it does one thing only, as a camera
                                     does: then new names it asks for are reported
+  hushwatch-engine devices CONFIG kind ADDRESS KIND|none
+                                    say what kind of device it is, such as camera;
+                                    a wrong KIND shows which there are
   hushwatch-engine devices CONFIG delete ADDRESS
                                     forget a device and everything about it
   hushwatch-engine series CONFIG [TEXT]
@@ -65,6 +68,10 @@ fn main() -> ExitCode {
         ["devices", c, "single", mac, "no"] => {
             order(c, mac, |mac| Order::Single { mac, yes: false })
         }
+        ["devices", c, "kind", mac, kind] => order(c, mac, |mac| Order::Kind {
+            mac,
+            kind: (kind != "none").then(|| kind.into()),
+        }),
         ["devices", c, "delete", mac] => order(c, mac, |mac| Order::Delete { mac }),
         ["devices", c, only] => devices(c, only),
         ["series", c] => series(c, ""),

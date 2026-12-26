@@ -33,7 +33,7 @@ type Sent = Option<(Instant, u64)>;
 /// What to say now: the text, the answers in it, and what is sent with it. The
 /// answers only go with a record that shows what was done, so that the page
 /// never has a device that it was told is deleted.
-fn say(book: &Book, sent: Sent, sources: Value, wall: i64) -> (String, Vec<Done>, Sent) {
+fn say(book: &Book, sent: Sent, more: More, wall: i64) -> (String, Vec<Done>, Sent) {
     let (mut done, _) = book.done();
     let due = |(t, v): (Instant, u64)| t.elapsed() >= LIST || v != book.version();
     let list = if !done.is_empty() || sent.is_none_or(due) {
@@ -46,7 +46,9 @@ fn say(book: &Book, sent: Sent, sources: Value, wall: i64) -> (String, Vec<Done>
         return (json!({"done": []}).to_string() + "\n", done, sent);
     };
     let mut v = list.view(wall);
-    v.head["sources"] = sources;
+    for (name, what) in more {
+        v.head[name] = what;
+    }
     let mut text = json!({ "done": done }).to_string();
     for l in std::iter::once(&v.head).chain(&v.devices) {
         text += "\n";
@@ -55,8 +57,12 @@ fn say(book: &Book, sent: Sent, sources: Value, wall: i64) -> (String, Vec<Done>
     (text + "\n", done, Some((Instant::now(), list.version)))
 }
 
-/// Runs until `stop`. `sources` says when each was last heard.
-pub fn run(book: &Book, client: &Client, sources: impl Fn() -> Value, stop: &AtomicBool) {
+/// What the page shows beside the devices, by name.
+pub type More = [(&'static str, Value); 2];
+
+/// Runs until `stop`. `more` says when each source was last heard, and whether kinds of
+/// devices are used.
+pub fn run(book: &Book, client: &Client, more: impl Fn() -> More, stop: &AtomicBool) {
     let mut sent = None;
     let mut next = Instant::now();
     let mut complained = false;
@@ -66,7 +72,7 @@ pub fn run(book: &Book, client: &Client, sources: impl Fn() -> Value, stop: &Ato
             sleep(LOOK);
             continue;
         }
-        let (text, done, now) = say(book, sent, sources(), now_micros());
+        let (text, done, now) = say(book, sent, more(), now_micros());
         let r = client.ask(false, PATH, &text);
         let (wait, why) = match r {
             Ok((200, t)) => match serde_json::from_str::<Reply>(&t) {
@@ -116,6 +122,10 @@ mod tests {
     const A: Mac = Mac([0, 0, 0x5e, 0, 0x53, 1]);
     const B: Mac = Mac([0, 0, 0x5e, 0, 0x53, 2]);
 
+    fn more() -> More {
+        [("sources", json!({})), ("profiles", json!("off"))]
+    }
+
     #[test]
     fn an_answer_only_goes_with_a_list_that_shows_it() {
         let dir = tempfile::tempdir().unwrap();
@@ -153,19 +163,19 @@ mod tests {
 
         // The first is done, but no list can show it without showing the second.
         assert_eq!(book.done().0.len(), 1);
-        let (text, done, sent) = say(&book, None, json!({}), wall);
+        let (text, done, sent) = say(&book, None, more(), wall);
         assert_eq!(text, "{\"done\":[]}\n");
         assert!(done.is_empty() && sent.is_none());
 
         std::fs::remove_dir(&file).unwrap();
         book.work(start, wall, start, true);
-        let (text, done, sent) = say(&book, None, json!({}), wall);
+        let (text, done, sent) = say(&book, None, more(), wall);
         assert_eq!((done.len(), text.lines().count()), (2, 2), "{text}");
         // An answer that got lost is given again, and at once.
-        let (text, done, _) = say(&book, sent, json!({}), wall);
+        let (text, done, _) = say(&book, sent, more(), wall);
         assert_eq!((done.len(), text.lines().count()), (2, 2), "{text}");
         book.told(&done);
-        let (text, ..) = say(&book, sent, json!({}), wall);
+        let (text, ..) = say(&book, sent, more(), wall);
         assert_eq!(text.lines().count(), 1);
     }
 }
