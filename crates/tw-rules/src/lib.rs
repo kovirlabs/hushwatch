@@ -100,6 +100,18 @@ pub struct Detection {
 /// says there why no other evidence is enough, and which names are.
 pub const PROVEN: [i64; 4] = [4002, 8001, 9001, 9002];
 
+/// In the summary of a sweep that counted packets nobody was seen to ask for.
+const UNASKED: &str = "with no question or beginning seen";
+
+impl Detection {
+    /// Whether this is a sweep in which only questions of the host itself were counted.
+    /// The other kind counts what may be answers to questions that nobody saw, and says
+    /// little about what the host does.
+    pub fn is_sweep_of_questions(&self) -> bool {
+        matches!(self.rule, "host_sweep" | "port_sweep") && !self.summary.contains(UNASKED)
+    }
+}
+
 /// What happened to the events, so that nothing goes missing unnoticed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Stats {
@@ -1047,7 +1059,7 @@ impl Rules {
         let who = EntityId::address(src).to_string();
         let unasked = how == Counted::Unasked;
         let from = match r.flow.src_port.filter(|_| unasked) {
-            Some(p) => format!(" from port {p}, with no question or beginning seen,"),
+            Some(p) => format!(" from port {p}, {UNASKED},"),
             None => String::new(),
         };
         let (clock, max) = (self.latest, self.cfg.evidence_max);

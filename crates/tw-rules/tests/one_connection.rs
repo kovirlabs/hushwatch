@@ -252,6 +252,30 @@ fn a_scan_from_a_low_port_is_seen_by_who_saw_it_begin() {
     assert_eq!(r.fired(), [("host_sweep", "addr:10.0.0.5")]);
 }
 
+#[test]
+fn a_sweep_says_whether_questions_or_answers_were_counted() {
+    let to = |i: i64| format!("10.0.1.{i}");
+    let port = |i: i64| 50000 + i as u16;
+    let gw = ("10.0.0.1", 53);
+    let mut asked = Run::new("");
+    for i in 0..40 {
+        asked.see(zeek(i, ("10.0.0.5", 40000), (&to(i), 445), "tcp", "S"));
+    }
+    let mut answers = Run::new("");
+    for i in 0..170 {
+        answers.see(zeek(i / 10, gw, (&to(i), port(i)), "udp", "D"));
+    }
+    answers.finish();
+    for (r, questions) in [(&asked, true), (&answers, false)] {
+        assert_eq!(r.1.len(), 1);
+        assert_eq!(r.1[0].rule, "host_sweep");
+        assert_eq!(r.1[0].is_sweep_of_questions(), questions);
+    }
+    let mut other = asked.1[0].clone();
+    other.rule = "canary";
+    assert!(!other.is_sweep_of_questions());
+}
+
 // ---- canary names ----
 
 const CANARY: &str = "[canary]\ndomains = ['files-old.example']";
