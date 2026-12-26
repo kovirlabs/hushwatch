@@ -61,6 +61,8 @@ signs! {
     RegularContact "regular_contact" Weak,
     /// It sends out a little more every week.
     SlowUpload "slow_upload" Weak,
+    /// It is no longer what it was when its habits were locked.
+    HabitChanged "habit_changed" Weak,
     /// Something that was always there is missing.
     Absence "absence" Weak,
 }
