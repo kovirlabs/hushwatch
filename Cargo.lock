@@ -723,6 +723,7 @@ dependencies = [
  "axum-server",
  "base64",
  "flate2",
+ "fs4 1.1.1",
  "hushwatch-index-server",
  "hushwatch-index-store",
  "ipnet",

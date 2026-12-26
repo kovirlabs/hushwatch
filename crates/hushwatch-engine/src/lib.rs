@@ -17,6 +17,7 @@
 pub mod catalogue;
 pub mod config;
 pub mod days;
+pub mod habits;
 pub mod index;
 pub mod keep;
 pub mod page;

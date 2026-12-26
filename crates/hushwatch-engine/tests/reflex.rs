@@ -483,12 +483,13 @@ fn what_leads_to_watch_does_so_for_a_line_that_comes_an_hour_late() {
 
 // ---- Watch ----
 
-const WEAK: [&str; 5] = [
+const WEAK: [&str; 6] = [
     "stuffing",
     "new_contact",
     "new_destination",
     "regular_contact",
     "slow_upload",
+    "habit_changed",
 ];
 
 #[test]
@@ -576,6 +577,12 @@ fn one_event_does_not_count_twice() {
     for rule in ["slow_upload", "slow_upload_udp"] {
         s.told(rule, &entity(PC));
     }
+    // One change is often found in what is proved and in what is not.
+    for rule in ["habit_changed", "habit_changed_unproved"] {
+        s.told(rule, &entity(DECOY));
+    }
+    assert_eq!(s.level(DECOY), Level::Quiet);
+    assert_eq!(s.status("/events/evidence/habit_changed"), 2);
     // A computer that is switched off is missed in many ways.
     for rule in [
         "agent_silent",
@@ -615,6 +622,29 @@ fn one_event_does_not_count_twice() {
     s.told("a_new_rule", &entity(STRANGER));
     assert_eq!(s.status("/events/not_used/other_rule"), 1);
     assert_eq!(s.level(STRANGER), Level::Quiet);
+}
+
+/// Reports about many devices, about an account and about the places name no host, even if
+/// one is spoken of in the text. With something weak beside them nobody is watched.
+#[test]
+fn a_changed_habit_of_nobody_in_particular_is_no_sign() {
+    let s = Sim::new();
+    s.told("new_contact", &entity(PC));
+    for (rule, who) in [
+        ("habit_changed", "many:habit_changed"),
+        ("habit_changed_unproved", "many:habit_changed_unproved"),
+        ("habit_changed_unproved", "account:192.0.2.10"),
+        ("habits_full", "habits:places"),
+    ] {
+        s.told(rule, who);
+    }
+    assert_eq!(s.status("/events/not_used/no_host"), 4);
+    // Not even if it had an address.
+    s.told("habits_full", &entity(PC));
+    assert_eq!(s.status("/events/not_used/other_rule"), 1);
+    assert_eq!(s.level(PC), Level::Quiet);
+    s.told("habit_changed_unproved", &entity(PC));
+    assert_eq!(s.level(PC), Level::Watch);
 }
 
 /// How much a host does is no business of this.

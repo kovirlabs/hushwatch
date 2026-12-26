@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use hushwatch_engine::config::Config;
+use hushwatch_engine::habits;
 use hushwatch_engine::run::{Engine, once};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,18 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
                                     or only lines with TEXT in them
   hushwatch-engine absence CONFIG   list whose silence would be noticed, and
                                     what is missing now
+  hushwatch-engine habit show CONFIG [DEVICE]
+                                    list what is locked as usual, and who accepted a
+                                    change; for one DEVICE how far off it is. DEVICE
+                                    is an address, or account:NAME
+  hushwatch-engine habit accept CONFIG DEVICE \"REASON\" [RULE]
+                                    what was reported of this device is meant to be
+                                    so: learn it anew. RULE is needed if it was
+                                    reported in two ways
+  hushwatch-engine habit also CONFIG DEVICE [\"REASON\" WHAT ...]
+                                    the same for something that was not reported,
+                                    such as queries; without a reason it only shows
+                                    what there is
   hushwatch-engine once [--rules FILE] FORMAT:FILE ...
                                     read files once and print detections
 
@@ -79,6 +92,17 @@ fn main() -> ExitCode {
         ["rhythms", c] => rhythms(c, ""),
         ["rhythms", c, only] => rhythms(c, only),
         ["absence", c] => absence(c),
+        ["habit", "show", c] => habit(c, |c| habits::show(c, "")),
+        ["habit", "show", c, only] => habit(c, |c| habits::show(c, only)),
+        ["habit", "accept", c, who, why] => habit(c, |c| habits::accept(c, who, why, None)),
+        ["habit", "accept", c, who, why, rule] => {
+            habit(c, |c| habits::accept(c, who, why, Some(rule)))
+        }
+        ["habit", "also", c, who] => habit(c, |c| habits::present(c, who)),
+        ["habit", "also", c, who, why, ref what @ ..] if !what.is_empty() => {
+            habit(c, |c| habits::also(c, who, why, what))
+        }
+        ["habit", ..] => Err("habit needs show, accept or also, the configuration, and for the last two a device and a reason; nothing was done".into()),
         ["once", ref rest @ ..] => replay(rest),
         _ => {
             print!("{HELP}");
@@ -175,6 +199,13 @@ fn absence(c: &str) -> Result<(), String> {
     let site = hushwatch_engine::series::site(&c);
     let list = tw_signal::absent(&c.state, &c.series, &c.absence, &c.slow, &site)?;
     let _ = std::io::stdout().write_all(list.as_bytes());
+    Ok(())
+}
+
+fn habit(c: &str, what: impl FnOnce(&Config) -> Result<String, String>) -> Result<(), String> {
+    use std::io::Write;
+    let text = what(&Config::read(Path::new(c))?)?;
+    let _ = std::io::stdout().write_all(format!("{}\n", text.trim_end()).as_bytes());
     Ok(())
 }
 

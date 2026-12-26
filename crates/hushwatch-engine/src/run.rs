@@ -2,6 +2,7 @@
 
 use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
+use crate::habits;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::page;
 use crate::profiles;
@@ -196,6 +197,7 @@ struct Shared {
     reflex: Option<reflex::Book>,
     profiles: Option<profiles::Book>,
     absence: Option<tw_signal::Watcher>,
+    habits: Option<habits::Book>,
     useful: Mutex<Useful>,
 }
 
@@ -307,6 +309,7 @@ impl Engine {
         let reflex = reflex::open(&cfg)?;
         let profiles = profiles::open(&cfg)?;
         let absence = series::absence(&cfg, series.as_ref())?;
+        let habits = habits::open(&cfg, series.as_ref())?;
         let shared = Arc::new(Shared {
             respond: asker.as_ref().map(Asker::counts),
             names: cfg.inputs.iter().map(name).collect(),
@@ -317,6 +320,7 @@ impl Engine {
             reflex,
             profiles,
             absence,
+            habits,
             recorded: Mutex::new(Recorded {
                 places: places.clone(),
                 ..Recorded::default()
@@ -737,6 +741,7 @@ impl Shared {
             "reflex": self.reflex.as_ref().map(reflex::Book::status),
             "profiles": self.profiles.as_ref().map(profiles::Book::status),
             "absence": self.absence.as_ref().map(tw_signal::Watcher::status),
+            "habits": self.habits.as_ref().map(habits::Book::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
             "detections_stored": self.stored.load(Relaxed),
@@ -788,6 +793,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
     let mut handed: Option<tw_device::Handed> = None;
     let mut regular: Option<rhythms::Handed> = None;
     let mut missed: Option<tw_signal::Handed> = None;
+    let mut other: Option<tw_signal::Changes> = None;
     let mut risen: Option<reflex::Handed> = None;
     let mut unfit: Option<profiles::Handed> = None;
     let mut caught = CaughtUp::default();
@@ -836,25 +842,37 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 handed = Some(h);
             }
         }
-        if let Some(b) = &s.series {
-            b.clock(now_micros(), Instant::now());
+        if let Some(book) = &s.series {
+            book.clock(now_micros(), Instant::now());
             if may_save {
-                b.work(Instant::now(), ended);
+                book.work(Instant::now(), ended);
             }
+            // Once for both, or one would be told that the other was just there.
+            let waits = (!stop && (s.absence.is_some() || s.habits.is_some()))
+                .then(|| caught.check(&lock(&s.behind), Instant::now()));
             // As with the devices.
             if let Some(a) = s.absence.as_ref().filter(|_| may_save && missed.is_none()) {
                 let now = Instant::now();
-                if !stop {
-                    let waits = caught.check(&lock(&s.behind), now);
+                if let Some(waits) = waits {
                     for (name, lines, minutes, why) in lock(&s.useful).bad(a.patience(), now) {
                         a.unusable(&name, lines, minutes, why, now_micros());
                     }
-                    a.look(b, waits, now_micros(), now);
+                    a.look(book, waits, now_micros(), now);
                 }
                 let h = a.reports();
                 batch.found.extend(h.reports.iter().map(Doc::lasting));
                 reflected |= s.reflect(&h.reports);
                 missed = Some(h);
+            }
+            if let Some(b) = s.habits.as_ref().filter(|_| may_save) {
+                // Whoever waits for an answer does not wait for the index.
+                b.work(book, waits.flatten(), waits.is_some() && other.is_none());
+                if other.is_none() {
+                    let h = b.reports();
+                    batch.found.extend(h.reports.iter().map(Doc::lasting));
+                    reflected |= s.reflect(&h.reports);
+                    other = Some(h);
+                }
             }
         }
         if let Some(b) = s.rhythms.as_ref().filter(|_| may_save) {
@@ -966,6 +984,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             if ended {
                 // So that it is in the file, too.
                 a.save();
+            }
+        }
+        if let (Some(b), Some(h)) = (&s.habits, other.take()) {
+            b.stored(&h);
+            if ended {
+                b.save();
             }
         }
         let now = Instant::now();
