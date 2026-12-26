@@ -32,9 +32,9 @@ const NOTES: usize = 2000;
 /// Reports that wait to be stored. More are only counted.
 const WAITING: usize = 500;
 /// Named in one report.
-const ITEMS: usize = 20;
+pub(crate) const ITEMS: usize = 20;
 /// So many at once are one report.
-const TOGETHER: usize = 3;
+pub(crate) const TOGETHER: usize = 3;
 const VERSION: u8 = 1;
 /// Days without a sign of it after which the same upload is news again.
 const NEWS_AGAIN: i64 = 30;
@@ -110,7 +110,7 @@ pub struct Watcher {
     inner: Mutex<Inner>,
 }
 
-fn write_whole(p: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_whole(p: &Path, bytes: &[u8]) -> io::Result<()> {
     let new = p.with_extension("new");
     let mut f = File::create(&new)?;
     f.write_all(bytes)?;
@@ -136,7 +136,7 @@ fn read(p: &Path) -> Result<Option<State>, String> {
 }
 
 /// Whom a report is about, as `tw-key` writes entities.
-fn entity(k: &Key) -> String {
+pub(crate) fn entity(k: &Key) -> String {
     match k {
         Key::Agent(a) => format!("host:{a}"),
         Key::Host(a) => format!("addr:{a}"),
@@ -147,12 +147,12 @@ fn entity(k: &Key) -> String {
 }
 
 /// A name without its kind.
-fn plain(k: &Key) -> String {
+pub(crate) fn plain(k: &Key) -> String {
     let s = k.to_string();
     s.split_once(' ').map_or(s.clone(), |x| x.1.into())
 }
 
-fn list(all: &[Key]) -> String {
+pub(crate) fn list(all: &[Key]) -> String {
     let names: Vec<String> = all.iter().take(ITEMS).map(plain).collect();
     let more = all.len().saturating_sub(ITEMS);
     let more = if more > 0 {

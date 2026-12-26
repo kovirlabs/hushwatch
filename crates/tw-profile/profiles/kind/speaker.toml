@@ -1,0 +1,88 @@
+# Rules for one kind of device. How to write one: crates/tw-profile/README.md
+schema = 1
+layer = "kind"
+kind = "speaker"
+also = ["smart-speaker"]
+title = "Speaker"
+version = 1
+
+[[rule]]
+name = "speaker-no-remote-login"
+says = "never"
+reason = "A speaker plays sound and listens for its name. It has no reason to log in to another machine."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [22, 3389, 5900, 5985, 5986] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 22 },
+  { gives = "full", side = "began", with = "inside", port = 3389 },
+  { gives = "full", side = "began", with = "inside", port = 5900 },
+  { gives = "full", side = "began", with = "inside", port = 5985 },
+  { gives = "full", side = "began", with = "inside", port = 5986 },
+  { gives = "weaker", side = "began", with = "inside", port = 22, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 22, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 443 },
+  { gives = "nothing", side = "began", with = "outside", port = 22 },
+  { gives = "nothing", side = "asked", with = "inside", port = 22 },
+]
+
+[[rule]]
+name = "speaker-no-telnet"
+says = "never"
+reason = "Music does not come over Telnet. Programs that spread among devices look for others that way."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 23 },
+  { gives = "full", side = "began", with = "inside", port = 2323 },
+  { gives = "full", side = "began", with = "outside", port = 23 },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 80 },
+  { gives = "nothing", side = "asked", with = "inside", port = 23 },
+]
+
+[[rule]]
+name = "speaker-no-mail"
+says = "never"
+reason = "It has no letters to send. A device that hands mail straight to servers outside may be sending spam."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "outside", proto = "tcp", ports = [25] }
+samples = [
+  { gives = "full", side = "began", with = "outside", port = 25 },
+  { gives = "weaker", side = "began", with = "outside", port = 25, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "outside", port = 25, answer = "none" },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+  { gives = "nothing", side = "began", with = "inside", port = 25 },
+]
+
+[[rule]]
+name = "speaker-not-from-outside"
+says = "never"
+reason = "Music is chosen inside, or through a service that the speaker calls itself."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp" }
+samples = [
+  { gives = "weaker", side = "asked", with = "outside", port = 80 },
+  { gives = "weaker", side = "asked", with = "outside", port = 443 },
+  { gives = "weaker", side = "asked", with = "outside", port = 443, answer = "accepted" },
+  { gives = "nothing", side = "asked", with = "outside", port = 443, answer = "none" },
+  { gives = "nothing", side = "asked", with = "inside", port = 443 },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+]
+
+[[rule]]
+name = "speaker-may-play-from-a-share"
+says = "may"
+reason = "It can play the music library on a file share."
+status = "provisional"
+source = { from = "maker", link = "https://support.sonos.com/en-us/article/use-a-nas-drive-with-sonos", date = "2026-12-25" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [139, 445] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 139 },
+  { gives = "allowed", side = "began", with = "inside", port = 445 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]

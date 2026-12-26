@@ -1,0 +1,84 @@
+# Rules for one kind of device. How to write one: crates/tw-profile/README.md
+schema = 1
+layer = "kind"
+kind = "switch"
+also = ["access-point"]
+title = "Switch or access point"
+version = 1
+
+[[rule]]
+name = "switch-no-remote-desktop"
+says = "never"
+reason = "It passes on the traffic of others. By itself it opens no file share for Windows and works at no screen."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [139, 445, 3389, 5900, 5985, 5986] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 139 },
+  { gives = "full", side = "began", with = "inside", port = 445 },
+  { gives = "full", side = "began", with = "inside", port = 3389 },
+  { gives = "full", side = "began", with = "inside", port = 5900 },
+  { gives = "full", side = "began", with = "inside", port = 5985 },
+  { gives = "full", side = "began", with = "inside", port = 5986 },
+  { gives = "weaker", side = "began", with = "inside", port = 139, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 139, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 443 },
+  { gives = "nothing", side = "began", with = "outside", port = 139 },
+  { gives = "nothing", side = "asked", with = "inside", port = 139 },
+]
+
+[[rule]]
+name = "switch-no-telnet-to-outside"
+says = "never"
+reason = "Somebody who works at it may go on to a neighbour, but not over Telnet to a machine outside."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "outside", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "full", side = "began", with = "outside", port = 23 },
+  { gives = "full", side = "began", with = "outside", port = 2323 },
+  { gives = "weaker", side = "began", with = "outside", port = 23, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "outside", port = 23, answer = "none" },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+  { gives = "nothing", side = "began", with = "inside", port = 23 },
+]
+
+[[rule]]
+name = "switch-no-telnet-from-outside"
+says = "never"
+reason = "It is managed from inside, or through a service that it calls itself. Telnet sends the password for everybody to read."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "weaker", side = "asked", with = "outside", port = 23 },
+  { gives = "weaker", side = "asked", with = "outside", port = 2323 },
+  { gives = "weaker", side = "asked", with = "outside", port = 23, answer = "accepted" },
+  { gives = "nothing", side = "asked", with = "outside", port = 23, answer = "none" },
+  { gives = "nothing", side = "asked", with = "inside", port = 23 },
+  { gives = "nothing", side = "asked", with = "outside", port = 443 },
+]
+
+[[rule]]
+name = "switch-may-copy-over-ssh"
+says = "may"
+reason = "It copies its settings and new firmware to and from a server over SSH."
+status = "provisional"
+source = { from = "maker", link = "https://www.cisco.com/c/en/us/td/docs/Sanity_test/INC9625337/b_1710_sec_9300_cg1/m9_1710_sec_sftp_cg.html", date = "2026-12-25" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [22] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 22 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "switch-may-send-mail"
+says = "may"
+reason = "It can tell by mail that a line is down."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [25] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 25 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]

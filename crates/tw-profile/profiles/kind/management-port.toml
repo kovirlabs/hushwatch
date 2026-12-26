@@ -1,0 +1,96 @@
+# Rules for one kind of device. How to write one: crates/tw-profile/README.md
+schema = 1
+layer = "kind"
+kind = "management-port"
+also = ["bmc", "idrac", "ilo", "ipmi"]
+title = "Management port of a server"
+version = 1
+
+[[rule]]
+name = "management-port-no-remote-desktop"
+says = "never"
+reason = "It shows the screen of its own server to others. It never works at the screen of another machine."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [3389, 5900, 5985, 5986] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 3389 },
+  { gives = "full", side = "began", with = "inside", port = 5900 },
+  { gives = "full", side = "began", with = "inside", port = 5985 },
+  { gives = "full", side = "began", with = "inside", port = 5986 },
+  { gives = "weaker", side = "began", with = "inside", port = 3389, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 3389, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 445 },
+  { gives = "nothing", side = "began", with = "outside", port = 3389 },
+  { gives = "nothing", side = "asked", with = "inside", port = 3389 },
+]
+
+[[rule]]
+name = "management-port-no-telnet"
+says = "never"
+reason = "It watches one server and reports on it. That takes no Telnet to anybody."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 23 },
+  { gives = "full", side = "began", with = "inside", port = 2323 },
+  { gives = "full", side = "began", with = "outside", port = 23 },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 443 },
+  { gives = "nothing", side = "asked", with = "inside", port = 23 },
+]
+
+[[rule]]
+name = "management-port-not-from-outside"
+says = "never"
+reason = "Whoever reaches it can switch off the server, or start it from a system of his own. It belongs in a network for administrators, never on the internet."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp" }
+samples = [
+  { gives = "weaker", side = "asked", with = "outside", port = 80 },
+  { gives = "weaker", side = "asked", with = "outside", port = 443 },
+  { gives = "weaker", side = "asked", with = "outside", port = 443, answer = "accepted" },
+  { gives = "nothing", side = "asked", with = "outside", port = 443, answer = "none" },
+  { gives = "nothing", side = "asked", with = "inside", port = 443 },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+]
+
+[[rule]]
+name = "management-port-may-use-a-share"
+says = "may"
+reason = "It loads firmware and images from a file share (CIFS, NFS), and stores settings there."
+status = "provisional"
+source = { from = "maker", link = "https://dl.dell.com/topicspdf/idrac9-lifecycle-controller-v34-series_Users-Guide_en-us.pdf", date = "2026-12-25" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [445, 2049] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 445 },
+  { gives = "allowed", side = "began", with = "inside", port = 2049 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "management-port-may-load-over-sftp"
+says = "may"
+reason = "It can load firmware over SFTP, which uses the port of SSH."
+status = "provisional"
+source = { from = "maker", link = "https://pubs.lenovo.com/xcc3/updating_firmware_repository", date = "2026-12-25" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [22] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 22 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "management-port-may-send-mail"
+says = "may"
+reason = "It sends warnings about the server as mail."
+status = "provisional"
+source = { from = "maker", link = "https://dl.dell.com/topicspdf/idrac9-lifecycle-controller-v34-series_Users-Guide_en-us.pdf", date = "2026-12-25" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [25] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 25 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]

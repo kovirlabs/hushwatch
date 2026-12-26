@@ -71,9 +71,13 @@ crates/
   tw-window/    sliding-window counters, per-entity baselines        (D3)
   tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
-  tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2)
+  tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2);
+                habits that are locked (S8, library only)
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    level per host from named signs that expire; the engine only logs it
+  tw-marks/     lists of known bad marks (abuse.ch, the owner's own), kept on the disk; which of them an
+                event hits; fetches nothing, not wired in
+  tw-profile/   what a kind of device should do and never does, as rules in files; not wired in
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
@@ -242,6 +246,14 @@ cargo run --release -p hushwatch-engine --example rare -- MACHINE   # settings f
 hushwatch-engine templates CONFIG [TEXT]              # what was learned
 ```
 
+S8 (locked habits; a library, not called by the engine):
+
+```
+cargo test --release -p tw-signal --test habits       # SEEDS=40 for more homes
+cargo run --release -p tw-signal --example habits -- MACHINE 400    # false reports, slow growth, work by night
+cargo run --release -p tw-signal --example habits -- MACHINE cost   # time and memory; also `tune`
+```
+
 R2 (record of devices):
 
 ```
@@ -266,6 +278,23 @@ Reflex (Quiet, Watch or Act per host; log only, off by default):
 cargo test -p tw-reflex                               # the table, end times, forged evidence, wrong clocks
 cargo test -p hushwatch-engine --test reflex --test reflex_run   # what may vote and what not, restarts, kill -9
 cargo test -p tw-rules --test single                  # what the rules say about one event to reflex
+```
+
+Threat lists (fetched where hushwatch runs, never put into this repo; nothing calls it yet):
+
+```
+cargo test -p tw-marks                                # formats, strength, a week against 1,000,000 entries, kill -9
+ROUNDS=400 cargo test -p tw-marks --test store killed # more kills
+cargo run --release -p tw-marks --example cost -- MACHINE     # time of an event, memory
+cargo run -p tw-marks                                 # look at a list, take one, change the own list
+```
+
+Device profiles (nothing calls them yet; format in `crates/tw-profile/README.md`):
+
+```
+cargo run -p tw-profile -- check crates/tw-profile/profiles   # the checker; also `own FILE` and `list`
+cargo test -p tw-profile                              # layers, refusals, forged connections, generated weeks
+cargo run --release -p tw-profile --example cost -- MACHINE   # time for an event with 1,000 devices
 ```
 
 D6 (contacts at regular times):

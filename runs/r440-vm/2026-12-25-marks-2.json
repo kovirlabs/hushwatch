@@ -1,0 +1,66 @@
+{
+  "what": "cost of the lists of known bad marks: generated list, generated events",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-marks --example cost -- MACHINE 1000000 300000",
+  "load_average_at_start": "29.13 24.87 22.46 11/2746 2382750",
+  "entries": 1000000,
+  "marks": 1700000,
+  "list_bytes": 168016685,
+  "events": 300000,
+  "rounds": 9,
+  "nanoseconds_per_event": {
+    "ordinary_event_no_list": {
+      "median": 12.0,
+      "least": 12.0,
+      "most": 12.0
+    },
+    "ordinary_event": {
+      "median": 1748.0,
+      "least": 1727.0,
+      "most": 2209.0
+    },
+    "listed_connection": {
+      "median": 2436.0,
+      "least": 2365.0,
+      "most": 2517.0
+    }
+  },
+  "memory_bytes": {
+    "index": 83466086,
+    "of_the_program_grown_by": 111046656
+  },
+  "hostile_answers": {
+    "one_entry_with_many_small_values": {
+      "answer_bytes": 100000047,
+      "peak_more_bytes": 100036608,
+      "read": true
+    },
+    "one_entry_with_many_fields": {
+      "answer_bytes": 96888932,
+      "peak_more_bytes": 96768000,
+      "read": true
+    },
+    "one_field_with_a_long_value": {
+      "answer_bytes": 100000045,
+      "peak_more_bytes": 99946496,
+      "read": true
+    },
+    "one_field_with_a_long_value_and_an_escape": {
+      "answer_bytes": 100000047,
+      "peak_more_bytes": 199823360,
+      "read": true
+    },
+    "one_entry_nested_deeply": {
+      "answer_bytes": 100000034,
+      "peak_more_bytes": 149884928,
+      "read": true
+    }
+  },
+  "seconds": {
+    "take_and_write": 9.302492512,
+    "load": 3.307341241,
+    "refresh_without_news": 0.000037952
+  }
+}
