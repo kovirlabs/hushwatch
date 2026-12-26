@@ -2109,6 +2109,7 @@ dependencies = [
  "fs4 1.1.1",
  "ipnet",
  "jiff",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",

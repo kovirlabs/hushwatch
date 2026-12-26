@@ -17,6 +17,7 @@ tw-rules.workspace = true
 fs4.workspace = true
 ipnet.workspace = true
 jiff.workspace = true
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
