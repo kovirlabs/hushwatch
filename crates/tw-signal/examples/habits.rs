@@ -1,6 +1,7 @@
 //! How often ordinary life is reported, and what is found of slow changes, on
 //! generated homes. Prints a run file. With `tune`, on the homes with which the
-//! settings were chosen; with `cost`, what a day costs (Linux only, as it reads /proc).
+//! settings were chosen; with `cost`, what a day costs (Linux only, as it reads /proc);
+//! with `wait`, how long an event waits while days are judged.
 
 #[path = "../tests/life/mod.rs"]
 mod life;
@@ -8,11 +9,12 @@ mod life;
 use life::*;
 use serde_json::{Value, json};
 use std::process::Command;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tw_event::{Event, Source};
 use tw_rules::Detection;
-use tw_signal::{Baseline, Counts, Feature, Habits, moving};
+use tw_signal::{Baseline, Book, Counts, Feature, Habits, Memory, Settings, Site, Witness, moving};
 
 const THREADS: usize = 6;
 /// The homes on which the settings were chosen begin at 0, these at another number, or
@@ -189,11 +191,8 @@ fn resident(what: &str) -> u64 {
     n.and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
-/// What a day costs, with the series of a store and not with made-up ones.
-fn cost(what: &str, hosts: u32) -> Value {
-    use tw_event::{Event, Source};
-    use tw_signal::{Book, Memory, Settings, Site, Witness};
-    let dir = tempfile::tempdir().unwrap();
+/// A store with 90 days of so many devices. On the last two each asks `wide` addresses.
+fn filled(dir: &std::path::Path, hosts: u32, wide: u32) -> Book {
     let now = Instant::now();
     let set = Settings {
         enabled: true,
@@ -208,18 +207,8 @@ fn cost(what: &str, hosts: u32) -> Value {
         }],
         ..Site::default()
     };
-    let book = Book::open(dir.path(), set, site, now).unwrap();
+    let book = Book::open(dir, set, site, now).unwrap();
     let mut line = 0;
-    let mut e = {
-        let v = json!({"ts": 1.0, "uid": "C", "id.orig_h": "10.0.0.1", "id.orig_p": 5000,
-            "id.resp_h": "198.18.0.1", "id.resp_p": 443, "proto": "tcp",
-            "history": "ShADadFf", "orig_ip_bytes": 50_000, "resp_ip_bytes": 5000});
-        tw_ingest::read_line(tw_ingest::Format::ZeekConn, &v.to_string()).unwrap()
-    };
-    let mut see = |e: &Event, t: i64| {
-        line += 1;
-        book.see(("conn", line), "zeek", e, t, now);
-    };
     for h in 0..90 * 24 + 2 {
         let t = START + h * HOUR + 1000;
         // Each minute of the day has a sign of the sensor.
@@ -232,14 +221,99 @@ fn cost(what: &str, hosts: u32) -> Value {
                 now,
             );
         }
-        for a in 0..hosts {
-            (e.ts_micros, e.end_micros) = (Some(t), Some(t));
-            if let Some(f) = &mut e.flow {
-                f.src_ip = std::net::Ipv4Addr::from(0x0a00_0001 + a).into();
-            }
-            see(&e, t + HOUR);
+        let to = if h >= 88 * 24 { wide } else { 1 };
+        for (a, to) in (0..hosts).flat_map(|a| (0..to).map(move |to| (a, to))) {
+            line += 1;
+            book.see(("conn", line), "zeek", &conn(a, to, t), t + HOUR, now);
         }
     }
+    book
+}
+
+fn conn(from: u32, to: u32, t: i64) -> Event {
+    static ONE: OnceLock<Event> = OnceLock::new();
+    let one = || {
+        let v = json!({"ts": 1.0, "uid": "C", "id.orig_h": "10.0.0.1", "id.orig_p": 5000,
+            "id.resp_h": "198.18.0.1", "id.resp_p": 443, "proto": "tcp",
+            "history": "ShADadFf", "orig_ip_bytes": 50_000, "resp_ip_bytes": 5000});
+        tw_ingest::read_line(tw_ingest::Format::ZeekConn, &v.to_string()).unwrap()
+    };
+    let mut e = ONE.get_or_init(one).clone();
+    (e.ts_micros, e.end_micros) = (Some(t), Some(t));
+    if let Some(f) = &mut e.flow {
+        f.src_ip = std::net::Ipv4Addr::from(0x0a00_0001 + from).into();
+        f.dst_ip = std::net::Ipv4Addr::from(0xc612_0001 + to).into();
+    }
+    e
+}
+
+/// How long events wait for the series, one every millisecond, while `f` runs. In
+/// milliseconds: the longest wait, and how many of so many took over 10.
+fn waits(book: &Book, input: &str, hosts: u32, f: impl FnOnce()) -> Value {
+    let stop = AtomicBool::new(false);
+    let wall = START + 90 * DAY + 2 * HOUR;
+    let mut all = std::thread::scope(|s| {
+        let h = s.spawn(|| {
+            let mut all = vec![];
+            while !stop.load(Ordering::Relaxed) {
+                let n = all.len() as u32;
+                let e = conn(n % hosts, n / hosts % 8, wall);
+                let start = Instant::now();
+                book.see((input, u64::from(n) + 1), "zeek", &e, wall, start);
+                all.push(start.elapsed().as_secs_f64() * 1e3);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            all
+        });
+        f();
+        stop.store(true, Ordering::Relaxed);
+        h.join().unwrap()
+    });
+    all.sort_by(f64::total_cmp);
+    let round = |x: f64| (x * 1000.0).round() / 1000.0;
+    json!({
+        "events": all.len(),
+        "ms_longest": round(all[all.len() - 1]),
+        "ms_median": round(all[all.len() / 2]),
+        "over_10_ms": all.iter().filter(|x| **x > 10.0).count(),
+    })
+}
+
+/// How long an event waits while days are judged, and for comparison while nothing is.
+fn wait(what: &str, hosts: u32) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let book = filled(dir.path(), hosts, 8);
+    let wall = START + 90 * DAY + 2 * HOUR;
+    let idle = waits(&book, "idle", hosts, || {
+        std::thread::sleep(Duration::from_secs(5));
+    });
+    let m = Memory::open(dir.path(), Habits::default(), &book).unwrap();
+    let mut each = vec![];
+    let judging = waits(&book, "judging", hosts, || {
+        // Each day costs the same, and after two weeks the references are there.
+        for _ in 0..25 {
+            let start = Instant::now();
+            assert!(m.look(&book, None, wall, start));
+            each.push(start.elapsed().as_secs_f64() * 1e3);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    json!({
+        "what": what,
+        "devices": hosts,
+        "locked": m.status()["locked"],
+        "days_judged": each.len(),
+        "ms_for_a_day_at_most": each.iter().copied().fold(0.0, f64::max).round(),
+        "an_event_waits_while_days_are_judged": judging,
+        "an_event_waits_while_nothing_is": idle,
+    })
+}
+
+/// What a day costs, with the series of a store and not with made-up ones.
+fn cost(what: &str, hosts: u32) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let book = filled(dir.path(), hosts, 1);
     let series = resident("VmRSS");
     let m = Memory::open(dir.path(), Habits::default(), &book).unwrap();
     let wall = START + 90 * DAY + 2 * HOUR;
@@ -280,6 +354,8 @@ fn main() {
     let n: usize = arg(2).and_then(|s| s.parse().ok()).unwrap_or(400);
     let results = if arg(2).as_deref() == Some("cost") {
         json!([cost("a home", 30), cost("every place taken", 500)])
+    } else if arg(2).as_deref() == Some("wait") {
+        json!([wait("a home", 30), wait("every place taken", 500)])
     } else if arg(2).as_deref() == Some("tune") {
         // The homes on which the settings were chosen.
         let mut out = vec![];
@@ -373,6 +449,7 @@ fn main() {
         "rust": says("rustc", "--version"),
         "command": format!("cargo run --release -p tw-signal --example habits -- {}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")),
         "load_average_at_start": load.trim(),
+        "load_average_at_end": std::fs::read_to_string("/proc/loadavg").unwrap_or_default().trim(),
         "settings": format!("{set:?}"),
         "results": results,
     });

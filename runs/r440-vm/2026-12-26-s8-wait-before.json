@@ -1,0 +1,50 @@
+{
+  "what": "a locked reference of habits, on generated homes",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example habits -- r440-vm wait",
+  "load_average_at_start": "3.12 1.85 3.19 2/3132 777847",
+  "load_average_at_end": "2.94 2.06 3.19 1/3145 778628",
+  "settings": "Settings { enabled: true, learn_days: 14, known_days: 8, beyond_percent: 75.0, hours: 60, fit: 0.5, less: false, least_events: 5, least_failures: 1, least_mb: 0.1, places: 1000, established_days: 3, settle_minutes: 60 }",
+  "results": [
+    {
+      "what": "a home",
+      "devices": 30,
+      "locked": 30,
+      "days_judged": 25,
+      "ms_for_a_day_at_most": 82.0,
+      "an_event_waits_while_days_are_judged": {
+        "events": 473,
+        "ms_longest": 81.489,
+        "ms_median": 0.012,
+        "over_10_ms": 25
+      },
+      "an_event_waits_while_nothing_is": {
+        "events": 4536,
+        "ms_longest": 0.058,
+        "ms_median": 0.011,
+        "over_10_ms": 0
+      }
+    },
+    {
+      "what": "every place taken",
+      "devices": 500,
+      "locked": 500,
+      "days_judged": 25,
+      "ms_for_a_day_at_most": 1257.0,
+      "an_event_waits_while_days_are_judged": {
+        "events": 470,
+        "ms_longest": 1255.866,
+        "ms_median": 0.012,
+        "over_10_ms": 25
+      },
+      "an_event_waits_while_nothing_is": {
+        "events": 4537,
+        "ms_longest": 0.052,
+        "ms_median": 0.012,
+        "over_10_ms": 0
+      }
+    }
+  ]
+}
