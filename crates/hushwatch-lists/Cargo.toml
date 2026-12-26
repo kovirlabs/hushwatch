@@ -1,0 +1,20 @@
+[package]
+name = "hushwatch-lists"
+description = "Fetches lists of known bad marks into a folder that hushwatch-engine reads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+tw-marks.workspace = true
+rustls.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+tempfile.workspace = true

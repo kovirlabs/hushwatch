@@ -10,6 +10,7 @@ members = [
     "crates/hushwatch-engine",
     "crates/hushwatch-feed",
     "crates/hushwatch-index-store",
+    "crates/hushwatch-lists",
     "crates/hushwatch-index-server",
     "crates/hushwatch-index-bench",
     "crates/tw-template",

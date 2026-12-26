@@ -814,6 +814,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hushwatch-lists"
+version = "0.1.0"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "tempfile",
+ "tw-marks",
+ "ureq",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
