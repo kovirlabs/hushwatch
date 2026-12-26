@@ -18,6 +18,7 @@ members = [
     "crates/tw-respond",
     "crates/tw-reflex",
     "crates/tw-rhythm",
+    "crates/tw-marks",
 ]
 
 [workspace.package]
@@ -90,4 +91,8 @@ unsafe_code = "forbid"
 
 # Looking for rhythms is arithmetic only, and far too slow without this.
 [profile.dev.package.tw-rhythm]
+opt-level = 3
+
+# Its tests read lists with a million entries.
+[profile.dev.package.tw-marks]
 opt-level = 3
