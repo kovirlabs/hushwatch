@@ -1,0 +1,28 @@
+{
+  "what": "a locked reference of habits, on generated homes",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example habits -- r440-vm off",
+  "load_average_at_start": "3.38 3.02 3.17 2/3027 1011013",
+  "load_average_at_end": "2.50 2.84 3.11 1/3017 1012101",
+  "settings": "Settings { enabled: true, learn_days: 14, known_days: 8, beyond_percent: 75.0, hours: 60, fit: 0.5, less: false, least_events: 5, least_failures: 1, least_mb: 0.1, places: 1000, established_days: 3, settle_minutes: 60 }",
+  "results": [
+    {
+      "what": "a home",
+      "devices": 30,
+      "locked": 30,
+      "ms_reading_the_series_median_of_5": 32.2,
+      "ms_with_nobody_new_to_leave_out_median_of_5": 1.5,
+      "ms_when_a_guest_was_named": 35.1
+    },
+    {
+      "what": "every place taken",
+      "devices": 500,
+      "locked": 500,
+      "ms_reading_the_series_median_of_5": 489.8,
+      "ms_with_nobody_new_to_leave_out_median_of_5": 25.9,
+      "ms_when_a_guest_was_named": 576.9
+    }
+  ]
+}

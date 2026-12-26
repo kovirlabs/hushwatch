@@ -1,7 +1,8 @@
 //! How often ordinary life is reported, and what is found of slow changes, on
 //! generated homes. Prints a run file. With `tune`, on the homes with which the
 //! settings were chosen; with `cost`, what a day costs (Linux only, as it reads /proc);
-//! with `wait`, how long an event waits while days are judged.
+//! with `wait`, how long an event waits while days are judged; with `off`, how long a
+//! start takes for the files that are left when this is switched off.
 
 #[path = "../tests/life/mod.rs"]
 mod life;
@@ -309,6 +310,65 @@ fn wait(what: &str, hosts: u32) -> Value {
     })
 }
 
+/// What is left is looked through at each start, while this is switched off.
+fn off(what: &str, hosts: u32) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let book = filled(dir.path(), hosts, 1);
+    let m = Memory::open(dir.path(), Habits::default(), &book).unwrap();
+    while m.look(&book, None, START + 90 * DAY + 2 * HOUR, now) {}
+    assert!(m.save());
+    let locked = m.status()["locked"].clone();
+    // The first one may write many files.
+    (0..3).for_each(|_| book.work(now, true));
+    drop((m, book));
+    let series = Settings {
+        enabled: true,
+        ..Settings::default()
+    };
+    let inside: Vec<_> = vec!["10.0.0.0/8".parse().unwrap()];
+    let site = |guests: &[&str]| {
+        let d = tw_device::Settings {
+            guest_networks: guests.iter().map(|g| g.parse().unwrap()).collect(),
+            ..tw_device::Settings::default()
+        };
+        Site {
+            guests: tw_device::Guests::new(&d, &inside),
+            internal: inside.clone(),
+            ..Site::default()
+        }
+    };
+    let ms = |f: &dyn Fn()| {
+        let one = || {
+            let start = Instant::now();
+            f();
+            start.elapsed().as_secs_f64() * 1e3
+        };
+        let mut all: Vec<f64> = (0..5).map(|_| one()).collect();
+        all.sort_by(f64::total_cmp);
+        (all[2] * 10.0).round() / 10.0
+    };
+    let nobody = site(&[]);
+    let always = ms(&|| {
+        Memory::without_book(dir.path(), Habits::default(), &series, &nobody).unwrap();
+    });
+    let nothing = ms(&|| {
+        Memory::leave_out(dir.path(), Habits::default(), &series, &nobody).unwrap();
+    });
+    let start = Instant::now();
+    let guest = site(&["10.0.0.1/32"]);
+    Memory::leave_out(dir.path(), Habits::default(), &series, &guest).unwrap();
+    let once = (start.elapsed().as_secs_f64() * 1e4).round() / 10.0;
+    json!({
+        "what": what,
+        "devices": hosts,
+        "locked": locked,
+        "ms_reading_the_series_median_of_5": always,
+        "ms_with_nobody_new_to_leave_out_median_of_5": nothing,
+        "ms_when_a_guest_was_named": once,
+    })
+}
+
 /// What a day costs, with the series of a store and not with made-up ones.
 fn cost(what: &str, hosts: u32) -> Value {
     let dir = tempfile::tempdir().unwrap();
@@ -354,6 +414,8 @@ fn main() {
     let n: usize = arg(2).and_then(|s| s.parse().ok()).unwrap_or(400);
     let results = if arg(2).as_deref() == Some("cost") {
         json!([cost("a home", 30), cost("every place taken", 500)])
+    } else if arg(2).as_deref() == Some("off") {
+        json!([off("a home", 30), off("every place taken", 500)])
     } else if arg(2).as_deref() == Some("wait") {
         json!([wait("a home", 30), wait("every place taken", 500)])
     } else if arg(2).as_deref() == Some("tune") {
