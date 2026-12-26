@@ -6,8 +6,8 @@ fingerprint (JA3, JA4) or a file. There are two origins and one mechanism: lists
 abuse.ch (ThreatFox, URLhaus, Feodo Tracker, SSLBL), and the owner's own list of marks
 from attacks he has confirmed.
 
-**It fetches nothing, takes no action, and nothing in hushwatch calls it yet.** Lists are
-fetched where hushwatch runs. They never go into this repo.
+**It fetches nothing and takes no action.** `hushwatch-lists` fetches the lists where hushwatch
+runs, and `hushwatch-engine` only reads them (`[lists]`, log only). They never go into this repo.
 
 ```rust
 let store = Store::open(dir, settings)?;          // a folder of its own
@@ -106,7 +106,8 @@ A list is untrusted input. It is refused, and the last good one stays, if
 - it is larger than `max_bytes`, makes more than `max_marks`, or has not the format or the
   columns it should have, or not one entry that can be read;
 - more than a tenth of its entries cannot be read;
-- nothing in it can be used, and before there was;
+- nothing in it can be used, and before there was. Only Feodo Tracker's may be empty, with its
+  heading and no entry: it has been so for long, and says so;
 - it has less than half or more than three times the marks of the last good one. Lists
   with no more than 100 marks may change as they like.
 
@@ -116,6 +117,11 @@ are needed are kept, each no longer than `max_line`; the rest is skipped, whatev
 
 The list and its checksum are one file, replaced in one step. A damaged one is not used and
 is named in `missing`; who runs already keeps what he has in memory.
+
+A reader with more rights than the writer opens the folder with `Store::reading`. It makes
+nothing there, takes in no file but a plain one, and no more of it than `max_bytes`, whatever the
+file says of itself. `Matcher::lists` and `take` hand lists from one matcher to another, so that a
+long one is read beside the one in use. What the last fetch gave is in `NAME.fetch`.
 
 ## Commands
 

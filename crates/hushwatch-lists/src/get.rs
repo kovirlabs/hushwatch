@@ -269,7 +269,7 @@ fn said(e: &Error) -> Problem {
             ErrorKind::TimedOut | ErrorKind::WouldBlock => "no whole answer in time",
             ErrorKind::InvalidData => tls,
             ErrorKind::ConnectionRefused => "its server takes no connection",
-            _ => "the connection broke",
+            _ => "it could not be reached, or the connection broke",
         },
         Error::Protocol(_) | Error::Http(_) | Error::LargeResponseHeader(..) => {
             "the answer cannot be understood"
