@@ -1,0 +1,117 @@
+{
+  "what": "lists of known bad marks in the engine: cost of an event, and how long one waits while a list is replaced",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p hushwatch-engine --example lists -- MACHINE 200000",
+  "load_average_at_start": "17.16 12.38 9.12 7/3072 1143516",
+  "load_average_at_end": "14.84 12.10 9.08 6/3071 1143741",
+  "entries": 200000,
+  "events": 300000,
+  "rounds": 9,
+  "nanoseconds_per_event": {
+    "switched_on_and_no_list": {
+      "median": 63.0,
+      "least": 62.0,
+      "most": 64.0
+    },
+    "with_the_list": {
+      "median": 1543.0,
+      "least": 1523.0,
+      "most": 1583.0
+    }
+  },
+  "an_event_waits": {
+    "while_nothing_changes": {
+      "events": 10481,
+      "ms_median": 0.0048,
+      "ms_longest": 0.035,
+      "over_1_ms": 0,
+      "over_10_ms": 0
+    },
+    "before_read_in_place_under_the_lock": [
+      {
+        "events": 1,
+        "ms_median": 280.2672,
+        "ms_longest": 280.267,
+        "over_1_ms": 1,
+        "over_10_ms": 1,
+        "ms_the_change_took": 280.0
+      },
+      {
+        "events": 1,
+        "ms_median": 292.9922,
+        "ms_longest": 292.992,
+        "over_1_ms": 1,
+        "over_10_ms": 1,
+        "ms_the_change_took": 293.0
+      },
+      {
+        "events": 1,
+        "ms_median": 257.2507,
+        "ms_longest": 257.251,
+        "over_1_ms": 1,
+        "over_10_ms": 1,
+        "ms_the_change_took": 257.0
+      },
+      {
+        "events": 1,
+        "ms_median": 266.2069,
+        "ms_longest": 266.207,
+        "over_1_ms": 1,
+        "over_10_ms": 1,
+        "ms_the_change_took": 266.0
+      },
+      {
+        "events": 1,
+        "ms_median": 260.2083,
+        "ms_longest": 260.208,
+        "over_1_ms": 1,
+        "over_10_ms": 1,
+        "ms_the_change_took": 260.0
+      }
+    ],
+    "after_read_beside_and_exchanged": [
+      {
+        "events": 948,
+        "ms_median": 0.0049,
+        "ms_longest": 0.024,
+        "over_1_ms": 0,
+        "over_10_ms": 0,
+        "ms_the_change_took": 269.0
+      },
+      {
+        "events": 948,
+        "ms_median": 0.005,
+        "ms_longest": 0.082,
+        "over_1_ms": 0,
+        "over_10_ms": 0,
+        "ms_the_change_took": 271.0
+      },
+      {
+        "events": 971,
+        "ms_median": 0.0049,
+        "ms_longest": 0.025,
+        "over_1_ms": 0,
+        "over_10_ms": 0,
+        "ms_the_change_took": 277.0
+      },
+      {
+        "events": 959,
+        "ms_median": 0.005,
+        "ms_longest": 0.023,
+        "over_1_ms": 0,
+        "over_10_ms": 0,
+        "ms_the_change_took": 273.0
+      },
+      {
+        "events": 956,
+        "ms_median": 0.0049,
+        "ms_longest": 0.026,
+        "over_1_ms": 0,
+        "over_10_ms": 0,
+        "ms_the_change_took": 272.0
+      }
+    ]
+  }
+}
