@@ -227,6 +227,44 @@ pub struct Alert {
     pub began: Option<IpAddr>,
 }
 
+/// A hit, for others than the rules.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignatureHit {
+    /// Number and name, safe to show.
+    pub label: String,
+    pub category: String,
+    /// 1 is the worst.
+    pub severity: u8,
+    /// Suricata followed a TCP connection and knew what was spoken in it. So both
+    /// ends took part, unless somebody has forged both sides.
+    pub completed: bool,
+    /// The ends that are inside, and if none is, who began it.
+    pub about: Vec<IpAddr>,
+}
+
+impl Alert {
+    pub fn hit(self, inside: impl Fn(IpAddr) -> bool) -> SignatureHit {
+        let address = |s: End| match s {
+            Some(Subject::Address(a)) => Some(a),
+            _ => None,
+        };
+        let ends = [address(self.from), address(self.to)];
+        let mut about: Vec<IpAddr> = ends.into_iter().flatten().filter(|a| inside(*a)).collect();
+        about.dedup();
+        if about.is_empty() {
+            let began = self.began.and_then(Subject::address);
+            about.extend(address(began));
+        }
+        SignatureHit {
+            label: self.label,
+            category: self.category,
+            severity: self.severity,
+            completed: self.followed,
+            about,
+        }
+    }
+}
+
 fn hash(x: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     x.hash(&mut h);
@@ -796,6 +834,17 @@ impl Signatures {
         self.often.insert(a.id, (label, before + 1));
     }
 
+    /// Why a hit is no evidence about anybody, if so.
+    pub fn no_evidence(&self, a: &Alert) -> Option<&'static str> {
+        let among = |list: &[String]| list.iter().any(|c| c.eq_ignore_ascii_case(&a.category));
+        match a.id {
+            Id::Suricata(_, sid) if self.set.ignore.contains(&sid) => Some("ignored_signature"),
+            Id::Suricata(..) if among(&self.set.ignore_categories) => Some("ignored_category"),
+            _ if a.from.is_none() && a.to.is_none() => Some("no_host"),
+            _ => None,
+        }
+    }
+
     /// Takes in a hit at the time `ts`; `latest` is the latest time known.
     pub fn alert(
         &mut self,
@@ -808,13 +857,7 @@ impl Signatures {
     ) -> Vec<Detection> {
         self.count(a);
         let among = |list: &[String]| list.iter().any(|c| c.eq_ignore_ascii_case(&a.category));
-        let why = match a.id {
-            Id::Suricata(_, sid) if self.set.ignore.contains(&sid) => Some("ignored_signature"),
-            Id::Suricata(..) if among(&self.set.ignore_categories) => Some("ignored_category"),
-            _ if a.from.is_none() && a.to.is_none() => Some("no_host"),
-            _ => None,
-        };
-        if let Some(why) = why {
+        if let Some(why) = self.no_evidence(a) {
             *self.stats.not_evidence.entry(why).or_default() += 1;
             return vec![];
         }

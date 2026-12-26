@@ -1,40 +1,39 @@
 //! Reflex: whether a host is [`Level::Quiet`], worth a [`Level::Watch`], or at
 //! [`Level::Act`]. Nothing here acts.
 //!
-//! **What leads to Watch.** Everything. Evidence becomes charge, charge drains within
-//! minutes, and its height decides.
+//! **What there is on a host** is a set of named things, each of which stands for a
+//! fixed time after it was last seen: a [`Sign`], a vote of a [`Channel`], or a planted
+//! login. Seen again, it stands longer. It never counts for more, so one thing cannot be
+//! made to count twice, and what led to a level can be listed.
+//!
+//! **A table says what they lead to:**
+//!
+//! | What stands | Level |
+//! | --- | --- |
+//! | votes of two different channels, or a planted login | Act |
+//! | one vote, or one strong sign, or two different weak signs | Watch |
+//! | anything less | Quiet |
+//!
+//! Signs, which anybody could forge, are not in the first row: they can neither
+//! hasten, delay nor end Act. Which signs are strong is in the [`Settings`].
 //!
 //! A pure state machine: no input or output, no clock, no dependencies. The same
 //! calls give the same answers.
 //!
-//! **What leads to Act.** A vote: two independent channels
-//! ([`Channel`]) have proven something, or somebody logged in at a decoy with a
-//! planted account name. [`Votes`] says when it begins and ends. Unusual traffic
-//! ([`HostReflex::tick`]) and whatever could be sent in another's name have no vote,
-//! however much of it there is, and can neither hasten, delay nor end Act.
-//!
 //! **What time it is** the caller says, from the machine's clock ([`Now`]). The
 //! time in an event only tells how old the event is, within limits. No event
 //! moves the time on, for its host or for anyone.
-//!
-//! The README says where these two promises end.
 #![forbid(unsafe_code)]
 
+mod clock;
 mod config;
-mod detect;
-mod evidence;
 mod host;
-mod pending;
-mod samples;
-mod track;
+mod sign;
 mod votes;
 
 pub use config::{BadSetting, Config, Settings};
-pub use detect::{Baseline, Cusum};
-pub use evidence::Evidence;
-pub use host::{HostReflex, OddTimes, Transition};
-pub use pending::{Counters, FirstPacket, How, Opened, Pending, Settled, Weights};
-pub use track::Level;
+pub use host::{HostReflex, Level, OddTimes, Standing, Transition};
+pub use sign::{Evidence, Sign, Strength};
 pub use votes::{Channel, Votes};
 
 /// Microseconds in a second. All times here are in microseconds, as in `tw-event`.

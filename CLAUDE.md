@@ -74,7 +74,7 @@ crates/
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2);
                 habits that are locked (S8, library only)
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
-  tw-reflex/    fast score per host, in memory; takes no action, not wired in
+  tw-reflex/    level per host from named signs that expire; the engine only logs it
   tw-marks/     lists of known bad marks (abuse.ch, the owner's own), kept on the disk; which of them an
                 event hits; fetches nothing, not wired in
   tw-profile/   what a kind of device should do and never does, as rules in files; not wired in
@@ -272,10 +272,12 @@ cargo test -p hushwatch-engine --test page            # engine and index togethe
 UI_BROWSER=firefox lab/index/devices.sh               # in a real browser, with hostile names; also chromium, webkit
 ```
 
-Reflex (fast score per host; nothing calls it yet):
+Reflex (Quiet, Watch or Act per host; log only, off by default):
 
 ```
-cargo test -p tw-reflex                               # forged evidence, wrong clocks, behaviour
+cargo test -p tw-reflex                               # the table, end times, forged evidence, wrong clocks
+cargo test -p hushwatch-engine --test reflex --test reflex_run   # what may vote and what not, restarts, kill -9
+cargo test -p tw-rules --test single                  # what the rules say about one event to reflex
 ```
 
 Threat lists (fetched where hushwatch runs, never put into this repo; nothing calls it yet):

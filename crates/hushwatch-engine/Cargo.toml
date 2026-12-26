@@ -16,6 +16,7 @@ tw-device.workspace = true
 tw-ingest.workspace = true
 tw-rules.workspace = true
 tw-rhythm.workspace = true
+tw-reflex.workspace = true
 tw-key.workspace = true
 ipnet.workspace = true
 tw-template.workspace = true

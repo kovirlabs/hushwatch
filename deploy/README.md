@@ -370,6 +370,72 @@ changes its time server; put the networks of those under `ignore`. The latest 12
 times of each group, with addresses, are in `/data/rhythms.json`. To delete them,
 stop the engine and remove that file; it then learns anew.
 
+## Reflex: Watch and Act
+
+The engine can keep a level for each host, from everything it reads. **It is log only.
+It says what it would have called for, and nothing is blocked because of it.**
+`tw-respond` does not know of it. It is off; to switch it on, uncomment `[reflex]` in
+`engine.toml` and name the networks of guests under `[devices]`.
+
+- **Watch** takes one strong sign, two different weak signs at the same time, or one vote.
+- **Act** needs votes of two different kinds within 24 hours, or a login at a decoy
+  with a planted name. One kind alone never leads to it, however often.
+
+| Vote | What casts it |
+| --- | --- |
+| decoy | somebody used a service of a decoy over TCP, or tried to log in |
+| signature | a signature in a completed connection, in one of the categories in `vote_categories` |
+| log | a machine with a Wazuh agent reported failed logins to 8 accounts within 10 minutes from one source |
+
+What can be forged casts none: lone packets, port scans, UDP, and logs that reach the
+manager over syslog. It is a sign at most.
+
+| Sign | |
+| --- | --- |
+| strong | `host_sweep`, `port_sweep`, `decoy_touched`, `spraying`, `canary`, `device_returned`, `device_conflict` |
+| weak | `signature_seen`, `stuffing`, `late_events`, `new_device`, `new_contact`, `new_service`, `new_destination`, `regular_contact`, `slow_upload`, `absence` |
+
+Most are the reports of the same name. `signature_seen` is any signature without a vote,
+`decoy_touched` a decoy that was only sent packets, `absence` anything that is missing
+(`agent_silent`, `lookups_silent`, `sensor_deaf`, `events_missing`, `job_missed`, `fading`).
+
+A sign stands for an hour after it was last seen, `device_returned` and votes for a day.
+Seen again, it stands longer, but it never counts for more: **a thousand signatures
+without a vote are one weak sign, and no Watch.** `strong`, `hold_minutes` and `holds` in
+the settings change this.
+
+| `rule` | Meaning |
+| --- | --- |
+| `reflex_act` | a host came to Act, with the votes and why. Never repeated while it lasts |
+| `reflex_watch` | a host came to Watch, once for a host and day, with the signs that stand, since when, until when, and who told of them |
+| `reflex_watches` | how many more there were after 20 in a day |
+| `reflex_lost` | more hosts had a vote than there is room for, so some were lost: once a day. Somebody may be doing that on purpose |
+
+How much a host does is not looked at. `reflex` in
+`/data/status.json` has numbers for the whole network only: for each day `act` with
+`act_by`, `watch`, and `one_vote`, which is how often a rule that is content with one
+vote would have acted. `votes_too_old` counts votes that were read more than a day
+after they were cast, and so counted for Watch only, `votes_lost` those without room.
+
+To let it see the decoy kit, mount the kit's folder `events/` read-only into the engine
+and add its files as inputs with `format = "decoys"`, as shown in `engine.toml`.
+
+Keep in mind:
+
+- **Who takes over a decoy or a machine with an agent, or the address of a host on the
+  local network, can bring an innocent host to Act.** So do not connect it to anything
+  that blocks.
+- A signature is about the host inside, also if that one was attacked. An agent that
+  passes on the logs of others is taken at its word.
+- There is room for 2,000 hosts inside and 2,000 outside (`inside`, `outside`), and 16 of
+  one /64 outside. Nobody at Act is pushed out, and nobody with a vote by what can be forged.
+  But whoever gets votes from more addresses than that pushes out the votes of others.
+- Name the IPv6 network of guests, too, if they have one. Until then devices with
+  IPv6 cannot be told from them in many events, and are left out there.
+- `/data/reflex.json` has the addresses of hosts with a sign or vote, what stands, and salted
+  hashes of accounts they failed to log in to. All of that goes after a day, when the
+  file is written next. To delete it, stop the engine and remove the file.
+
 ## Signature hits
 
 Suricata's alerts, and UniFi's own threat events, are evidence. Most mean

@@ -5,6 +5,8 @@ use std::sync::Arc;
 use tw_reflex::*;
 
 pub const T0: i64 = 1_800_000_000 * SECOND;
+pub const HOUR: f64 = 3600.0;
+pub const DAY: f64 = 86_400.0;
 
 /// Seeded, so that every run is the same.
 #[derive(Clone)]
@@ -18,15 +20,11 @@ impl Rng {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-    pub fn unit(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64
-    }
     pub fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
-    pub fn gauss(&mut self) -> f64 {
-        let u = 1.0 - self.unit();
-        (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * self.unit()).cos()
+    pub fn sign(&mut self) -> Evidence {
+        Evidence::Sign(Sign::ALL[self.below(Sign::ALL.len() as u64) as usize])
     }
     /// A time in an event: mostly right, sometimes anything at all.
     pub fn stamp(&mut self, now: i64) -> i64 {
@@ -40,15 +38,13 @@ impl Rng {
     }
 }
 
-pub fn config<const N: usize>() -> Arc<Config<N>> {
-    Arc::new(Config::new(Settings::new([0.1; N])).unwrap())
+pub fn config() -> Arc<Config> {
+    Arc::new(Config::new(Settings::default()).unwrap())
 }
 
-pub fn host<const N: usize>() -> HostReflex<N> {
+pub fn host() -> HostReflex {
     HostReflex::new(config(), Now(T0))
 }
-
-pub const CHANNELS: [Channel; 3] = [Channel::Decoy, Channel::Signature, Channel::Log];
 
 /// `T0` and so many seconds.
 pub fn at(secs: f64) -> i64 {
@@ -56,7 +52,11 @@ pub fn at(secs: f64) -> i64 {
 }
 
 /// An event whose time is right.
-pub fn hit<const N: usize>(h: &mut HostReflex<N>, secs: f64, e: Evidence) -> Level {
+pub fn hit(h: &mut HostReflex, secs: f64, e: Evidence) -> Level {
     h.event(Now(at(secs)), at(secs), e);
     h.level(Now(at(secs)))
+}
+
+pub fn strong(s: Sign) -> bool {
+    Settings::default().strength(s) == Strength::Strong
 }

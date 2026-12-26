@@ -47,7 +47,10 @@ fn usual_silence(f: Format) -> Option<u64> {
         | Format::ZeekSsh
         | Format::ZeekX509
         | Format::ZeekDhcp
-        | Format::Opencanary => None,
+        | Format::Opencanary
+        // A decoy that nobody touches is silent. The kit tells itself when one is
+        // gone.
+        | Format::Decoys => None,
     }
 }
 
@@ -127,6 +130,9 @@ pub struct Config {
     /// Regular contacts with somebody outside; see [`crate::rhythms`].
     #[serde(default)]
     pub rhythms: crate::rhythms::Settings,
+    /// A level for each host, Quiet, Watch or Act; see [`crate::reflex`]. Log only.
+    #[serde(default)]
+    pub reflex: crate::reflex::Settings,
     /// What was expected and did not come; see [`tw_signal::Absence`]. It needs
     /// the series.
     #[serde(default)]
@@ -159,6 +165,7 @@ impl Config {
         c.devices.check().map_err(|e| format!("[devices] {e}"))?;
         c.series.check().map_err(|e| format!("[series] {e}"))?;
         c.rhythms.check().map_err(|e| format!("[rhythms] {e}"))?;
+        c.reflex.check().map_err(|e| format!("[reflex] {e}"))?;
         c.absence.check().map_err(|e| format!("[absence] {e}"))?;
         c.slow.check().map_err(|e| format!("[slow] {e}"))?;
         for i in &c.inputs {

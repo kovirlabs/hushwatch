@@ -16,6 +16,8 @@
 //! - flowlanes JSON output: `flow` events; its other event kinds
 //!   (`template`, `counters`, `collector_*`) are counted as skipped.
 //! - OpenCanary JSON log.
+//! - Events of the decoy kit (`deploy/decoys`), `events/*.jsonl`; what it says about
+//!   itself is counted as skipped.
 //!
 //! What the capture tools say about themselves is read by [`capture`].
 //!
@@ -25,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 mod capture;
+mod decoys;
 mod eve;
 mod flowlanes;
 mod opencanary;
@@ -58,10 +61,11 @@ pub enum Format {
     WazuhAlerts,
     Flowlanes,
     Opencanary,
+    Decoys,
 }
 
 impl Format {
-    pub const ALL: [Format; 13] = [
+    pub const ALL: [Format; 14] = [
         Format::ZeekConn,
         Format::ZeekDns,
         Format::ZeekSsl,
@@ -75,6 +79,7 @@ impl Format {
         Format::WazuhAlerts,
         Format::Flowlanes,
         Format::Opencanary,
+        Format::Decoys,
     ];
 
     pub fn name(self) -> &'static str {
@@ -92,6 +97,7 @@ impl Format {
             Format::WazuhAlerts => "wazuh-alerts",
             Format::Flowlanes => "flowlanes",
             Format::Opencanary => "opencanary",
+            Format::Decoys => "decoys",
         }
     }
 
@@ -103,6 +109,8 @@ impl Format {
     /// The format a file's name implies: Zeek's `conn.log`, `dns.log`, ...
     /// (also with a rotation suffix such as `conn.10:00:00-11:00:00.log`),
     /// `eve.json`, `alerts.json`, `flowlanes*.json`, `opencanary*.json`.
+    /// The files of the decoy kit are called like the decoys, so their names
+    /// imply nothing.
     pub fn for_path(path: &Path) -> Option<Format> {
         let name = path.file_name()?.to_str()?.to_ascii_lowercase();
         let stem = name.split('.').next()?;
@@ -139,6 +147,7 @@ impl Format {
             Format::WazuhAlerts => Source::Wazuh,
             Format::Flowlanes => Source::Flowlanes,
             Format::Opencanary => Source::Opencanary,
+            Format::Decoys => Source::Decoys,
         }
     }
 }
@@ -297,6 +306,7 @@ pub fn read_line(format: Format, line: &str) -> Result<Event, Reject> {
         Format::WazuhAlerts => wazuh::read(v),
         Format::Flowlanes => flowlanes::read(v),
         Format::Opencanary => opencanary::read(v),
+        Format::Decoys => decoys::read(v),
     }
 }
 

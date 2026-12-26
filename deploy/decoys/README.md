@@ -11,8 +11,8 @@ them, so any contact is worth a look.
 
 Each is [OpenCanary](https://github.com/thinkst/opencanary) behind a small
 sentry, which installs the decoy's firewall and sees first packets. The watcher
-writes what happened to files in `events/`. It blocks nobody, and hushwatch does
-not read these files.
+writes what happened to files in `events/`. It blocks nobody. The engine
+reads these files only if they are added to it, for `[reflex]`; see `deploy/README.md`.
 
 Use it only on a network that is yours or that you are allowed to watch.
 
