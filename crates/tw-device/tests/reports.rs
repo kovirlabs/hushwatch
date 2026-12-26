@@ -694,11 +694,630 @@ fn a_device_back_after_months_is_learned_again() {
     // Its destinations were forgotten after 30 days, so they are not new.
     s.conn(dev(TV), dev(NAS), 445, 20);
     s.pass(HOUR);
-    quiet(&s);
+    only(&s, "device_returned");
+    s.index.clear();
     // What it offers is not forgotten.
     s.conn(dev(PC), dev(TV), 8009, 20);
     s.pass(HOUR);
     assert_eq!(s.found("new_service").len(), 1);
+}
+
+/// Everybody but the television goes on for so many days.
+fn without_tv(s: &mut Sim, days: u64) {
+    for _ in 0..4 * days {
+        for x in [NAS, CAMERA, PC] {
+            let (m, ip) = dev(x);
+            s.dhcp(m, ip, "x");
+            s.conn((m, ip), (router(), "203.0.113.7"), 443, 20);
+        }
+        // So that what tells of names is heard all the time, too.
+        s.tls(PC.1, "pc.example");
+        s.pass(6 * HOUR);
+    }
+}
+
+fn tv_is_back(s: &mut Sim) {
+    for _ in 0..3 {
+        s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
+        s.pass(HOUR);
+    }
+}
+
+#[test]
+fn a_device_that_was_away_for_long_is_told_once() {
+    for (away, gone, told) in [
+        (30, 28, false),
+        (30, 31, true),
+        (7, 8, true),
+        (7, 5, false),
+        (0, 40, false),
+    ] {
+        let mut s = home(Settings {
+            back_days: away,
+            ..Settings::default()
+        });
+        without_tv(&mut s, gone);
+        s.index.clear();
+        tv_is_back(&mut s);
+        let what = format!("{away} {gone}: {:#?}", s.index);
+        assert_eq!(
+            s.found("device_returned").len(),
+            usize::from(told),
+            "{what}"
+        );
+        if told {
+            let d = only(&s, "device_returned");
+            assert_eq!(d.entity, format!("mac:{}", dev(TV).0));
+            assert!(d.summary.contains(&format!("{gone} days")), "{}", d.summary);
+            assert!(d.summary.contains(TV.1), "{}", d.summary);
+            assert!(d.summary.contains("completed TCP connection"));
+            assert_eq!((d.observed, d.confidence), (1, Confidence::Low));
+        }
+        // It goes on, and is told again only after another absence. The phone was
+        // away, too, but its address is made up: it was forgotten, and is never
+        // back, but new.
+        s.index.clear();
+        days(&mut s, 3);
+        let back = s.found("device_returned");
+        assert!(back.is_empty(), "{back:#?}");
+    }
+}
+
+/// A sensor that was off has not seen that anybody was away.
+#[test]
+fn a_silent_source_brings_nobody_back() {
+    let mut s = plain();
+    s.pass(40 * DAY);
+    days(&mut s, 3);
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+}
+
+/// A connection is told when it ends. Its device was there all the time.
+#[test]
+fn a_connection_of_many_weeks_is_no_absence() {
+    let mut s = plain();
+    tv_is_back(&mut s);
+    let mut v = conn(s.ts(), dev(TV), (router(), "203.0.113.7"), 443, 20);
+    v["duration"] = (35 * DAY).into();
+    without_tv(&mut s, 35);
+    s.index.clear();
+    s.say(Format::ZeekConn, v);
+    s.pass(HOUR);
+    quiet(&s);
+}
+
+/// A connection as another tool tells it.
+fn by_suricata(s: &mut Sim, a: (Mac, &str)) {
+    suricata(s, a, "TCP");
+}
+
+fn suricata(s: &mut Sim, a: (Mac, &str), proto: &str) {
+    let now = tw_time(s.wall());
+    let flow = json!({"timestamp": now, "event_type": "flow",
+        "src_ip": a.1, "src_port": 50000, "dest_ip": "203.0.113.7", "dest_port": 443, "proto": proto,
+        "ether": {"src_macs": [a.0], "dest_macs": [router()]},
+        "flow": {"pkts_toserver": 5, "pkts_toclient": 5, "start": now, "end": now},
+        "tcp": {"tcp_flags_ts": "1b", "tcp_flags_tc": "1b"}});
+    s.say(Format::SuricataEve, flow);
+}
+
+/// A new tool, which is still being learned, may be the first to see it, and for
+/// days the only one.
+#[test]
+fn a_new_source_does_not_use_up_that_a_device_is_back() {
+    for later in [0, 3] {
+        let mut s = plain();
+        without_tv(&mut s, 35);
+        s.index.clear();
+        by_suricata(&mut s, dev(TV));
+        s.pass(60);
+        quiet(&s);
+        without_tv(&mut s, later);
+        tv_is_back(&mut s);
+        let d = only(&s, "device_returned");
+        assert!(d.summary.contains("35 days"), "{}", d.summary);
+    }
+}
+
+/// It was silent, and tells nothing of who was away. Nobody else can say it then.
+#[test]
+fn what_only_a_silent_source_knew_was_not_away() {
+    let mut s = Sim::new(Settings::default());
+    let other = (mac(false, 78), "10.20.0.78");
+    for _ in 0..4 * 20 {
+        usual(&mut s);
+        by_suricata(&mut s, other);
+        s.pass(6 * HOUR);
+    }
+    days(&mut s, 35);
+    s.index.clear();
+    by_suricata(&mut s, other);
+    s.pass(60);
+    s.conn(other, (router(), "203.0.113.7"), 443, 20);
+    s.pass(HOUR);
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+}
+
+/// The one that was silent is the first to see it, and uses nothing up: the other
+/// one listened all the time and knew the device.
+#[test]
+fn a_silent_source_does_not_hide_a_return_from_the_others() {
+    for (forged, proto) in [(false, "TCP"), (true, "TCP"), (false, "UDP")] {
+        let mut s = Sim::new(Settings::default());
+        for _ in 0..4 * 20 {
+            usual(&mut s);
+            by_suricata(&mut s, dev(TV));
+            s.pass(6 * HOUR);
+        }
+        for _ in 0..35 {
+            without_tv(&mut s, 1);
+            if forged {
+                packet(&mut s, dev(TV), (router(), "203.0.113.7"), 443);
+            }
+        }
+        s.index.clear();
+        suricata(&mut s, dev(TV), proto);
+        s.pass(60);
+        quiet(&s);
+        if proto == "UDP" {
+            let (m, ip) = dev(TV);
+            s.dhcp(m, ip, "tv");
+        } else {
+            tv_is_back(&mut s);
+        }
+        s.pass(HOUR);
+        let d = only(&s, "device_returned");
+        assert!(d.summary.contains("35 days"), "{}", d.summary);
+        assert_eq!(d.summary.contains("in between"), forged, "{}", d.summary);
+    }
+}
+
+/// A third tool, which has listened all the time and hardly ever sees the television.
+struct Third(u64);
+
+impl Third {
+    fn sees(&mut self, s: &Sim, a: (Mac, &str), how: &str) {
+        let mut v = conn(s.ts(), a, (router(), "203.0.113.7"), 443, 20);
+        match how {
+            "packet" => {
+                v["history"] = "S".into();
+                v["conn_state"] = "S0".into();
+                v["resp_pkts"] = 0.into();
+            }
+            "UDP" => {
+                v["proto"] = "udp".into();
+                v["history"] = "Dd".into();
+            }
+            _ => {}
+        }
+        self.0 += 1;
+        let e = tw_ingest::read_line(Format::ZeekConn, &v.to_string()).unwrap();
+        s.b().see(("third", self.0), &e, s.wall(), s.now());
+    }
+}
+
+fn without_tv_once(s: &mut Sim) {
+    for x in [NAS, CAMERA, PC] {
+        let (m, ip) = dev(x);
+        s.dhcp(m, ip, "x");
+        s.conn((m, ip), (router(), "203.0.113.7"), 443, 20);
+    }
+}
+
+/// Suricata and Zeek know the television, the third tool does not. Suricata is silent
+/// for as long as the television is away.
+fn away_with_a_third(third: &mut Third) -> Sim {
+    let mut s = Sim::new(Settings::default());
+    for _ in 0..4 * 20 {
+        usual(&mut s);
+        by_suricata(&mut s, dev(TV));
+        third.sees(&s, dev(PC), "connection");
+        s.pass(6 * HOUR);
+    }
+    for _ in 0..4 * 35 {
+        without_tv_once(&mut s);
+        third.sees(&s, dev(PC), "connection");
+        s.pass(6 * HOUR);
+    }
+    s.index.clear();
+    s
+}
+
+const HOW: [&str; 3] = ["connection", "packet", "UDP"];
+
+fn silent_one_sees(s: &mut Sim, how: &str) {
+    match how {
+        "connection" => suricata(s, dev(TV), "TCP"),
+        "UDP" => suricata(s, dev(TV), "UDP"),
+        _ => {
+            let now = tw_time(s.wall());
+            let flow = json!({"timestamp": now, "event_type": "flow",
+                "src_ip": TV.1, "src_port": 50000, "dest_ip": "203.0.113.7", "dest_port": 443, "proto": "TCP",
+                "ether": {"src_macs": [dev(TV).0], "dest_macs": [router()]},
+                "flow": {"pkts_toserver": 1, "pkts_toclient": 0, "start": now, "end": now},
+                "tcp": {"tcp_flags_ts": "02", "tcp_flags_tc": "00"}});
+            s.say(Format::SuricataEve, flow);
+        }
+    }
+}
+
+/// The silent one shows it first, then one that did not know it, and only then one
+/// that knew it and has listened: that one tells it, whatever the others saw, how
+/// often, and over a restart.
+#[test]
+fn a_source_that_did_not_know_it_does_not_use_up_a_return() {
+    for first in HOW {
+        for second in HOW {
+            let mut third = Third(0);
+            let mut s = away_with_a_third(&mut third);
+            silent_one_sees(&mut s, first);
+            s.pass(60);
+            quiet(&s);
+            for n in 0..4 {
+                third.sees(&s, dev(TV), second);
+                s.pass(HOUR);
+                assert!(
+                    s.found("device_returned").is_empty(),
+                    "{first} {second} {n}"
+                );
+                if n == 1 {
+                    s.work(true);
+                    s.restart();
+                }
+            }
+            s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
+            s.pass(HOUR);
+            let d = &s.found("device_returned");
+            assert_eq!(d.len(), 1, "{first} {second}: {:#?}", s.index);
+            assert!(d[0].summary.contains("35 days"), "{}", d[0].summary);
+        }
+    }
+}
+
+/// Nobody who listened knew it. That the others see it, for weeks, says nothing about
+/// an absence, and neither does the silent one when it has been heard again for long.
+#[test]
+fn neither_the_silent_source_nor_a_stranger_tells_it_later() {
+    for (days, stranger) in [(1, true), (10, true), (1, false), (10, false)] {
+        let mut s = Sim::new(Settings {
+            back_days: days,
+            ..Settings::default()
+        });
+        let mut third = Third(0);
+        let other = (mac(false, 78), "10.20.0.78");
+        for _ in 0..4 * 20 {
+            usual(&mut s);
+            by_suricata(&mut s, other);
+            third.sees(&s, dev(PC), "connection");
+            s.pass(6 * HOUR);
+        }
+        let silent = u64::from(days) + 2;
+        for n in 0..4 * (silent + 25) {
+            usual(&mut s);
+            third.sees(&s, dev(PC), "connection");
+            if n >= 4 * silent {
+                by_suricata(&mut s, other);
+                if stranger {
+                    third.sees(&s, other, "connection");
+                }
+            }
+            s.pass(6 * HOUR);
+        }
+        assert!(
+            s.found("device_returned").is_empty(),
+            "{days}: {:#?}",
+            s.index
+        );
+    }
+}
+
+/// Somebody forges packets while it is away, and the third tool sees only those. So it
+/// did not know it from before, either.
+#[test]
+fn who_knows_it_only_from_forged_packets_did_not_know_it() {
+    let mut s = Sim::new(Settings::default());
+    let mut third = Third(0);
+    let other = (mac(false, 78), "10.20.0.78");
+    for _ in 0..4 * 20 {
+        usual(&mut s);
+        by_suricata(&mut s, other);
+        third.sees(&s, dev(PC), "connection");
+        s.pass(6 * HOUR);
+    }
+    for _ in 0..4 * 35 {
+        usual(&mut s);
+        third.sees(&s, dev(PC), "connection");
+        third.sees(&s, other, "packet");
+        s.pass(6 * HOUR);
+    }
+    s.index.clear();
+    by_suricata(&mut s, other);
+    s.pass(60);
+    third.sees(&s, other, "connection");
+    s.pass(HOUR);
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+}
+
+/// A tool that is new knows nothing of an absence, so it does not cast doubt on one:
+/// whoever has listened for long and never saw the device may tell it.
+#[test]
+fn a_new_source_casts_no_doubt_on_a_return() {
+    let mut s = Sim::new(Settings::default());
+    let mut third = Third(0);
+    for n in 0..4 * 55 {
+        if n < 4 * 20 {
+            usual(&mut s);
+        } else {
+            without_tv_once(&mut s);
+        }
+        third.sees(&s, dev(PC), "connection");
+        s.pass(6 * HOUR);
+    }
+    s.index.clear();
+    by_suricata(&mut s, dev(TV));
+    s.pass(60);
+    quiet(&s);
+    third.sees(&s, dev(TV), "connection");
+    s.pass(HOUR);
+    let d = only(&s, "device_returned");
+    assert!(d.summary.contains("35 days"), "{}", d.summary);
+}
+
+fn tls_by_suricata(s: &mut Sim, a: (Mac, &str)) {
+    let v = json!({"timestamp": tw_time(s.wall()), "event_type": "tls",
+        "src_ip": a.1, "src_port": 50000, "dest_ip": "203.0.113.7", "dest_port": 443, "proto": "TCP",
+        "ether": {"src_mac": a.0, "dest_mac": router()},
+        "tls": {"sni": "a.example", "version": "TLS 1.3"}});
+    s.say(Format::SuricataEve, v);
+}
+
+/// Suricata is all there is, with names and connections in one file. While the
+/// television is away for 20 days, only one of the two goes on. It keeps its address, or
+/// a name would not be laid to it.
+fn away_with_one_file(names_go_on: bool) -> Sim {
+    let mut s = Sim::new(ten_days());
+    for n in 0..4 * 40 {
+        let here = n < 4 * 20;
+        if n == 4 * 20 - 1 {
+            long_lease(&mut s);
+        }
+        for x in [NAS, CAMERA, PC, TV] {
+            if x == TV && !here {
+                continue;
+            }
+            if here || !names_go_on {
+                by_suricata(&mut s, dev(x));
+            }
+            if here || names_go_on {
+                tls_by_suricata(&mut s, dev(x));
+            }
+        }
+        s.pass(6 * HOUR);
+    }
+    s.index.clear();
+    s
+}
+
+/// That a file was silent about names says nothing about its connections, whichever
+/// of the two comes first.
+#[test]
+fn one_kind_of_line_that_was_silent_does_not_silence_the_other() {
+    for names_first in [true, false] {
+        let mut s = away_with_one_file(false);
+        for names in [names_first, !names_first] {
+            if names {
+                tls_by_suricata(&mut s, dev(TV));
+            } else {
+                by_suricata(&mut s, dev(TV));
+            }
+            s.pass(60);
+            s.work(true);
+            s.restart();
+        }
+        s.pass(HOUR);
+        by_suricata(&mut s, dev(TV));
+        s.pass(HOUR);
+        let all = s.found("device_returned");
+        assert_eq!(all.len(), 1, "{names_first}: {:#?}", s.index);
+        assert!(all[0].summary.contains("20 days"), "{}", all[0].summary);
+    }
+}
+
+#[test]
+fn a_file_that_was_silent_about_connections_tells_nothing_by_one() {
+    let mut s = away_with_one_file(true);
+    for _ in 0..3 {
+        by_suricata(&mut s, dev(TV));
+        s.pass(HOUR);
+    }
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+}
+
+/// The file knew it by one kind of line only, and has been silent about that. The
+/// other kind goes on, but never had anything to do with it.
+#[test]
+fn who_knew_it_by_another_kind_of_line_did_not_know_it() {
+    for by_name in [true, false] {
+        let own = if by_name {
+            tls_by_suricata
+        } else {
+            by_suricata
+        };
+        let other = if by_name {
+            by_suricata
+        } else {
+            tls_by_suricata
+        };
+        let mut s = Sim::new(ten_days());
+        for n in 0..4 * 40 {
+            let before = n < 4 * 20;
+            if before || by_name {
+                by_suricata(&mut s, dev(PC));
+            }
+            if before || !by_name {
+                tls_by_suricata(&mut s, dev(PC));
+            }
+            if before {
+                if by_name {
+                    long_lease(&mut s);
+                }
+                own(&mut s, dev(TV));
+                long_lease(&mut s);
+            }
+            s.pass(6 * HOUR);
+        }
+        s.index.clear();
+        own(&mut s, dev(TV));
+        s.pass(60);
+        for _ in 0..3 {
+            other(&mut s, dev(TV));
+            s.pass(HOUR);
+        }
+        assert!(
+            s.found("device_returned").is_empty(),
+            "{by_name}: {:#?}",
+            s.index
+        );
+    }
+}
+
+/// Files from before it was noted who showed a device first: all of them knew it.
+#[test]
+fn a_record_from_before_knows_its_sources() {
+    let mut third = Third(0);
+    let mut s = away_with_a_third(&mut third);
+    s.work(true);
+    let mut changed = 0;
+    let mut dirs = vec![s.dir.path().to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for f in std::fs::read_dir(d).unwrap() {
+            let f = f.unwrap().path();
+            if f.is_dir() {
+                dirs.push(f);
+                continue;
+            }
+            // The lock is empty.
+            let Ok(mut v) = serde_json::from_slice::<Value>(&std::fs::read(&f).unwrap()) else {
+                continue;
+            };
+            if let Some(n) = v.get_mut("news").and_then(Value::as_object_mut) {
+                changed += usize::from(n.remove("first").is_some());
+                std::fs::write(&f, v.to_string()).unwrap();
+            }
+        }
+    }
+    assert_eq!(changed, 5);
+    s.restart();
+    silent_one_sees(&mut s, "connection");
+    s.pass(60);
+    third.sees(&s, dev(TV), "connection");
+    s.pass(HOUR);
+    quiet(&s);
+    s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
+    s.pass(HOUR);
+    let d = only(&s, "device_returned");
+    assert!(d.summary.contains("35 days"), "{}", d.summary);
+}
+
+/// What was seen a week ago is no news.
+#[test]
+fn a_return_that_nobody_could_tell_is_forgotten_after_a_week() {
+    for (days, told) in [(6, 1), (8, 0)] {
+        let mut s = away_with_a_third(&mut Third(0));
+        silent_one_sees(&mut s, "connection");
+        without_tv(&mut s, days);
+        s.index.clear();
+        s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
+        s.pass(HOUR);
+        assert_eq!(s.found("device_returned").len(), told, "{days}");
+    }
+}
+
+/// A line without a hardware address is laid to whoever had the address last. So
+/// somebody who takes the address of a device that is away is not its return, and
+/// does not hide it.
+#[test]
+fn who_takes_the_address_of_an_absent_device_is_not_its_return() {
+    let mut s = home(ten_days());
+    long_lease(&mut s);
+    for _ in 0..20 {
+        without_tv(&mut s, 1);
+        s.tls(TV.1, "tv.example");
+    }
+    s.pass(HOUR);
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+    s.tls(TV.1, "tv.example");
+    s.pass(HOUR);
+    assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+    s.index.clear();
+    tv_is_back(&mut s);
+    let all = s.found("device_returned");
+    assert_eq!(all.len(), 1, "{:#?}", s.index);
+    assert!(all[0].summary.contains("20 days"), "{}", all[0].summary);
+}
+
+/// As every day: the line about TLS comes before the one about the connection.
+#[test]
+fn the_name_comes_before_the_connection() {
+    let mut s = home(ten_days());
+    long_lease(&mut s);
+    without_tv(&mut s, 20);
+    s.index.clear();
+    s.tls(TV.1, "tv.example");
+    s.pass(HOUR);
+    quiet(&s);
+    s.conn(dev(TV), (router(), "203.0.113.7"), 443, 20);
+    s.pass(HOUR);
+    let d = only(&s, "device_returned");
+    assert_eq!(d.weight[0], 1);
+    assert!(!d.summary.contains("in between"), "{}", d.summary);
+}
+
+/// The television keeps its address for 30 days, also while it is away.
+fn long_lease(s: &mut Sim) {
+    let (m, ip) = dev(TV);
+    let v = json!({"ts": s.ts(), "uids": ["C"], "mac": m, "host_name": "tv",
+        "assigned_addr": ip, "requested_addr": ip, "server_addr": "10.20.0.1",
+        "lease_time": 2_592_000.0, "msg_types": ["REQUEST", "ACK"]});
+    s.say(Format::ZeekDhcp, v);
+}
+
+fn ten_days() -> Settings {
+    Settings {
+        back_days: 10,
+        ..Settings::default()
+    }
+}
+
+/// Packets that anybody can send come first, then a connection: one report, and
+/// it says the better of the two. After a day it is no news any more.
+#[test]
+fn a_connection_makes_the_return_certain() {
+    let mut s = plain();
+    without_tv(&mut s, 35);
+    s.index.clear();
+    let (m, ip) = dev(TV);
+    s.dhcp(m, ip, "tv");
+    s.pass(HOUR);
+    let d = only(&s, "device_returned");
+    assert_eq!(d.weight[0], 0, "{d:#?}");
+    s.conn((m, ip), (router(), "203.0.113.7"), 443, 20);
+    s.pass(HOUR);
+    let d = only(&s, "device_returned");
+    assert_eq!(d.weight[0], 1, "{d:#?}");
+    assert!(d.summary.contains("35 days"), "{}", d.summary);
+    assert!(!d.summary.contains("in between"), "{}", d.summary);
+    s.index.clear();
+    for _ in 0..4 {
+        s.dhcp(m, ip, "tv");
+        s.pass(DAY);
+    }
+    quiet(&s);
+}
+
+fn tw_time(micros: i64) -> String {
+    let t = jiff::Timestamp::from_microsecond(micros).unwrap();
+    t.strftime("%Y-%m-%dT%H:%M:%S.000000+0000").to_string()
 }
 
 /// Killed at any moment, with lines read again: the same reports under the same

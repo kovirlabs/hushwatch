@@ -573,6 +573,42 @@ fn a_router_that_is_not_listed_is_quiet() {
     assert!(s.index.is_empty(), "{:#?}", s.index);
 }
 
+/// Whoever wants to use the address of a device that is away could first send
+/// lone packets in its name, day by day, so that it never seems to be back.
+#[test]
+fn forged_packets_do_not_hide_that_a_device_is_back() {
+    let sends: [fn(&mut Sim, Dev); 3] = [
+        |s, d| lone(s, d, web()),
+        |s, d| both_ways(s, d, web(), 53, 20),
+        |s, d| s.dhcp(d.0, d.1, "tv"),
+    ];
+    for forge in sends {
+        let mut s = home(|_| ());
+        for i in 0..4 * 35 {
+            for n in [NAS, CAMERA, PC] {
+                s.conn(dev(n), web(), 443, 20);
+            }
+            s.dhcp(mac(false, 20), "10.20.0.20", "printer");
+            if i % 4 == 1 {
+                forge(&mut s, dev(TV));
+            }
+            s.pass(6 * HOUR);
+        }
+        assert!(s.found("device_returned").is_empty(), "{:#?}", s.index);
+        s.conn(dev(TV), web(), 443, 20);
+        s.pass(HOUR);
+        let all = s.found("device_returned");
+        assert_eq!(all.len(), 1, "{:#?}", s.index);
+        assert_eq!(all[0].weight[0], 1, "it rests on a connection");
+        assert!(all[0].summary.contains("35 days"), "{}", all[0].summary);
+        assert!(
+            all[0].summary.contains("can be forged"),
+            "{}",
+            all[0].summary
+        );
+    }
+}
+
 /// What somebody would be told: who, and what about it.
 fn told(s: &Sim) -> BTreeSet<String> {
     let mut all = BTreeSet::new();
