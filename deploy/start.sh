@@ -69,6 +69,12 @@ if [ -n "$sensor" ]; then
   chmod 700 local
 fi
 
+case $(get HW_LISTS) in
+  yes) profile="$profile --profile lists" ;;
+  ""|no) ;;
+  *) echo "HW_LISTS in .env must be yes, no or empty" >&2; exit 1 ;;
+esac
+
 ca=local/certs/ca
 if [ ! -s $ca.pem ]; then
   openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=hushwatch local CA" \

@@ -215,6 +215,23 @@ consume = true
 # reports_per_day = 50          # of all devices, also for "is not checked", and
 # reports_per_device = 10       # of one; more are only counted
 
+# Holds what the machines of the home do against lists of known bad addresses, names and
+# certificates, and against your own. LOG ONLY: a hit is a report, and evidence for [reflex].
+# Off unless switched on. `lists` (HW_LISTS in .env) fetches them; without it only your own
+# list counts. Read "Lists of known bad marks" in deploy/README.md first. All settings are in
+# crates/hushwatch-engine/src/lists.rs and crates/tw-marks/src/config.rs.
+# [lists]
+# enabled = true
+# old_after_hours = 48          # a list that was not fetched for so long is reported
+# reports_per_day = 50          # of all machines and lists, and as many for weak hits
+# feeds = [{ name = "feodo", format = "feodo-csv" }]   # default: the three without a key
+# [lists.marks]                 # what is never a hit
+# never_networks = ["198.51.100.7/32"]   # put your own public address here. This REPLACES the
+#   default, which has the public resolvers: copy it from crates/tw-marks/src/config.rs
+# never_names = ["example.org"]          # besides the popular names it knows
+# [lists.marks.feed]            # what a hit is worth: vote, watch or off
+# domain = "watch"
+
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
 wazuh_rules = ["100102"]
