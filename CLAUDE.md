@@ -71,7 +71,8 @@ crates/
   tw-window/    sliding-window counters, per-entity baselines        (D3)
   tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
-  tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2)
+  tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2);
+                habits that are locked (S8, library only)
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    fast score per host, in memory; takes no action, not wired in
   tw-marks/     lists of known bad marks (abuse.ch, the owner's own), kept on the disk; which of them an
@@ -242,6 +243,14 @@ T3 (new and rare messages):
 cargo test -p hushwatch-engine                        # catalogue: simulated weeks; delivery: the real program, killed
 cargo run --release -p hushwatch-engine --example rare -- MACHINE   # settings for rare messages, on generated sources
 hushwatch-engine templates CONFIG [TEXT]              # what was learned
+```
+
+S8 (locked habits; a library, not called by the engine):
+
+```
+cargo test --release -p tw-signal --test habits       # SEEDS=40 for more homes
+cargo run --release -p tw-signal --example habits -- MACHINE 400    # false reports, slow growth, work by night
+cargo run --release -p tw-signal --example habits -- MACHINE cost   # time and memory; also `tune`
 ```
 
 R2 (record of devices):

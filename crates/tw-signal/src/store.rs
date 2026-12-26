@@ -471,11 +471,16 @@ impl Store {
     /// Counts by hour, from the first hour in which it was seen to the last one
     /// that is over. `None` if it is not known or has no such feature.
     pub fn hours(&self, k: &Key, f: Feature) -> Option<Series> {
+        self.hours_from(k, f, None)
+    }
+
+    /// The same from a given time on, also if there is nothing of it, or not yet.
+    pub(crate) fn hours_from(&self, k: &Key, f: Feature, start: Option<i64>) -> Option<Series> {
         let i = k.kind().features().iter().position(|x| *x == f)?;
         let width = 24;
         let uploads = matches!(f, Feature::Uploaded | Feature::UploadedLoosely);
         let counted = |s: &Slot| !uploads || s.day.has_uploads();
-        self.read(k, HOUR, width, counted, |r, out| {
+        self.read(k, start, HOUR, width, counted, |r, out| {
             for (h, n) in r.hours(k.kind()) {
                 out[h as usize] = if f == Feature::Destinations {
                     different(n[i])
@@ -495,6 +500,7 @@ impl Store {
         }
         let all = self.read(
             k,
+            None,
             MINUTE,
             1440,
             |_| true,
@@ -511,10 +517,13 @@ impl Store {
         Some(all.between(first * DAY, i64::MAX - all.step))
     }
 
-    /// `width` values a day, which `put` takes from a record.
+    /// `width` values a day, which `put` takes from a record. From `start` on, or from
+    /// when it was first seen.
+    #[allow(clippy::too_many_arguments)]
     fn read(
         &self,
         k: &Key,
+        start: Option<i64>,
         step: i64,
         width: usize,
         counted: impl Fn(&Slot) -> bool,
@@ -524,7 +533,7 @@ impl Store {
             let r = s.day.records.get(k)?;
             Some(d * DAY + r.hours.first().map_or(0, |h| *h as i64) * HOUR)
         };
-        let start = self.days.iter().find_map(first)?;
+        let start = start.or_else(|| self.days.iter().find_map(first))?;
         let end = self.end().div_euclid(step) * step;
         let cover = self.cover(k);
         let mut values = Vec::new();
