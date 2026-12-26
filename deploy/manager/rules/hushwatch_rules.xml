@@ -45,4 +45,19 @@
     <if_sid>100620, 100621</if_sid>
     <description>UniFi: Firewall entry $(unifi_firewall_rule), $(srcip) to $(dstip)</description>
   </rule>
+
+  <!-- What Wazuh's own decoder for netfilter has taken. The tag is in "action". -->
+  <rule id="100625" level="3">
+    <if_sid>4100</if_sid>
+    <action type="pcre2">^\[[A-Z][A-Z0-9_]*-(?:(?:[A-Z]+-)?(?:\d+|default)-)?A(?:-\d+)?\]</action>
+    <description>UniFi: Firewall allowed $(srcip) to $(dstip):$(dstport)</description>
+    <group>unifi_firewall_allowed,</group>
+  </rule>
+
+  <rule id="100626" level="3">
+    <if_sid>4100</if_sid>
+    <action type="pcre2">^\[[A-Z][A-Z0-9_]*-(?:(?:[A-Z]+-)?(?:\d+|default)-)?[DBR](?:-\d+)?\]</action>
+    <description>UniFi: Firewall blocked $(srcip) to $(dstip):$(dstport)</description>
+    <group>unifi_firewall_blocked,</group>
+  </rule>
 </group>

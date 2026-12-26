@@ -12,6 +12,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 UNIFI = ROOT / "third_party" / "wazuh-unifi-decoder"
+# Seconds until a manager has to answer.
+READY = 300
 failed = []
 
 
@@ -54,12 +56,18 @@ def start(name, work):
         args += ["-v", f"{a}:{b}:ro"]
     docker("run", "-d", "--name", name, "--hostname", "wazuh.manager", "--network", "none",
            "--memory", "2500m", *args, image)
-    for _ in range(100):
+    until = time.monotonic() + READY
+    waiting = "analysisd and remoted do not run"
+    while time.monotonic() < until:
         status = docker("exec", name, "/var/ossec/bin/wazuh-control", "status", ok=False)
         if all(f"wazuh-{p} is running" in status for p in ("analysisd", "remoted")):
-            return
+            # It runs a while before it answers.
+            waiting = "wazuh-logtest gives no answer"
+            if logtest(name, ["Dec 26 09:12:00 server test: ready"]):
+                return
         time.sleep(3)
-    raise RuntimeError("the manager did not start\n" + docker("logs", "--tail", "30", name, ok=False))
+    raise RuntimeError(f"the manager was not ready after {READY} s: {waiting}\n"
+                       + docker("logs", "--tail", "30", name, ok=False))
 
 
 def samples():
@@ -91,10 +99,32 @@ def logtest(name, lines):
 def judge(expect, got):
     wrong = []
     for k, want in expect.items():
+        if k == "stored":
+            continue
         have = got.get(k, "")
         if (have == want[1:]) if want.startswith("!") else (have != want):
             wrong.append(f"{k} is {have!r}, not {want!r}")
     return wrong
+
+
+# Loaded after ours, as a decoder that is added later would be.
+LATER = """<decoder name="later-kernel">
+  <parent>kernel</parent>
+  <prematch type="pcre2">^(?:\\[\\S+\\] ?)?later: </prematch>
+  <regex type="pcre2">later: (\\w+)</regex>
+  <order>later_field</order>
+</decoder>
+"""
+
+
+def later_decoder(name):
+    """What a kernel decoder that is loaded after ours still gets to see."""
+    path = "/var/ossec/etc/decoders/zz_later_decoders.xml"
+    docker("exec", "-i", name, "sh", "-c", f"cat > {path} && chmod 644 {path}", data=LATER)
+    starts = ["", "[x] ", "[LAN_LAN-A-1] ", "[LAN_LAN-A-1]", "[WAN_LOCAL-default-D]", "[LAN-1] "]
+    got = logtest(name, [f"Dec 26 09:14:00 GW-Name kernel: {s}later: word" for s in starts])
+    docker("exec", name, "rm", path)
+    return [s for s, g in zip(starts, got) if g.get("later_field") != "word" or "unifi_firewall_rule" in g]
 
 
 def over_udp(name, lines):
@@ -127,18 +157,20 @@ def main():
             for (line, expect), g in zip(all, got):
                 wrong = judge(expect, g)
                 check(line[16:80], not wrong, "; ".join(wrong))
-            ours = [l for l, e in all if e["rule"].startswith("1006")]
+            hidden = later_decoder(args.name)
+            check("a kernel decoder loaded later is not hidden by ours", not hidden, f"hidden behind {hidden}" if hidden else "")
             stored = over_udp(args.name, [l for l, _ in all])
             rules = sorted(a["rule"]["id"] for a in stored if a["rule"]["id"].startswith("1006"))
-            want = sorted(e["rule"] for _, e in all if e["rule"].startswith("1006"))
+            want = sorted(e["rule"] for _, e in all if e["rule"].startswith("1006") and e.get("stored") != "no")
             check("over UDP each entry is stored once, at the default HW_ALERT_LEVEL", rules == want,
-                  f"{len(rules)} of {len(ours)}")
+                  f"{len(rules)} of {len(want)}")
             # Stock rules raise the alarm when one source is dropped 18 times in 45 seconds.
-            drops = [l for l, e in all if e["rule"] == "100623"][0]
-            more = over_udp(args.name, [drops] * 200)[len(stored):]
-            check("a burst makes no alert of a higher level",
-                  len(more) == 200 and {a["rule"]["id"] for a in more} == {"100623"},
-                  f"{len(more)} alerts, rules {sorted({a['rule']['id'] for a in more})}")
+            for rule in ("100623", "100626"):
+                drops = [l for l, e in all if e["rule"] == rule][0]
+                before = len(over_udp(args.name, []))
+                more = [a["rule"]["id"] for a in over_udp(args.name, [drops] * 200)[before:]]
+                check(f"a burst of {rule} makes no alert of a higher level", more == [rule] * 200,
+                      f"{len(more)} alerts, rules {sorted(set(more))}")
             if args.alerts:
                 keep = [a for a in stored if a["rule"]["id"].startswith("1006")]
                 args.alerts.write_text("".join(json.dumps(a, separators=(",", ":")) + "\n" for a in keep))
