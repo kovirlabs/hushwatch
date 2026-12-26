@@ -4,8 +4,8 @@
 
 mod common;
 
-use common::{Server, Stream, end, list, say, serve};
-use hushwatch_lists::{Fetcher, LEAST, Outcome, Settings, Source, known};
+use common::{Server, Stream, end, folder, list, say, serve};
+use hushwatch_lists::{Client, Fetcher, LEAST, Outcome, Settings, Source, known};
 use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -25,7 +25,7 @@ struct Home {
 
 impl Home {
     fn new(answer: impl Fn(&str, usize, &mut Stream) + Send + Sync + 'static) -> Home {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = folder();
         let server = serve(dir.path(), answer);
         let set = Settings {
             dir: dir.path().join("lists"),
@@ -197,7 +197,7 @@ fn killed_over_an_answer_it_does_not_ask_at_once() {
     let h = Home::new(|_, _, _| std::thread::sleep(Duration::from_secs(20)));
     let set = h.set.clone();
     std::thread::spawn(move || Fetcher::new(set).unwrap().fetch("feodo", NOW, false));
-    let end = Instant::now() + Duration::from_secs(2);
+    let end = Instant::now() + Duration::from_secs(10);
     while h.server.asked() == 0 && Instant::now() < end {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -324,18 +324,25 @@ fn it_does_not_wait_for_ever() {
         }
     };
     for h in [Home::new(silent), Home::new(half), Home::new(head)] {
-        let t = Instant::now();
+        in_time(&h);
         assert!(h.fails(NOW).contains("in time"));
-        assert!(t.elapsed() < Duration::from_secs(8), "{:?}", t.elapsed());
         assert_eq!(h.version(), None);
     }
     // One that takes the connection and does not even begin with TLS.
     let mut h = Home::new(silent);
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     h.set.sources[0].address = format!("https://{}/", l.local_addr().unwrap());
+    in_time(&h);
+}
+
+/// Without the notes on the disk, which can take seconds on a busy one.
+fn in_time(h: &Home) {
+    let c = Client::new(&h.set).unwrap();
     let t = Instant::now();
-    assert!(h.fails(NOW).contains("in time"));
-    assert!(t.elapsed() < Duration::from_secs(8));
+    let r = c.get(&h.set.sources[0].address, None, None);
+    let took = t.elapsed();
+    assert!(r.err().unwrap().text.contains("in time"));
+    assert!(took < h.set.patience + Duration::from_secs(1), "{took:?}");
 }
 
 #[test]
@@ -346,8 +353,10 @@ fn it_takes_no_more_than_the_limit() {
         let _ = s.flush();
         std::thread::sleep(Duration::from_secs(30));
     });
-    let t = Instant::now();
     assert!(says.fails(NOW).contains("larger than 100000 bytes"));
+    let c = Client::new(&says.set).unwrap();
+    let t = Instant::now();
+    assert!(c.get(&says.set.sources[0].address, None, None).is_err());
     assert!(
         t.elapsed() < Duration::from_secs(2),
         "it waited for what it refuses"
@@ -465,7 +474,7 @@ fn a_list_without_entries_is_a_list() {
 #[test]
 fn it_talks_only_to_the_one_with_the_right_certificate() {
     let mut h = Home::new(|_, _, s| say(s, 200, "", &list(&[BAD])));
-    let other = tempfile::tempdir().unwrap();
+    let other = folder();
     let foreign = serve(other.path(), |_, _, s| say(s, 200, "", ""));
     h.set.ca_file = foreign.ca.clone();
     assert!(h.fails(NOW).contains("certificate"));

@@ -11,6 +11,13 @@ use std::sync::{Arc, Mutex};
 
 pub type Stream = StreamOwned<ServerConnection, TcpStream>;
 
+/// In memory where that is possible: each note is forced to the disk, and a busy one can take
+/// longer for that than a test has.
+pub fn folder() -> tempfile::TempDir {
+    let d = tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir());
+    d.unwrap()
+}
+
 pub struct Server {
     /// Such as `127.0.0.1:4711`.
     pub at: String,

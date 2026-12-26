@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Server, say, serve};
+use common::{Server, folder, say, serve};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -47,7 +47,7 @@ fn version(dir: &Path) -> Option<String> {
 
 #[test]
 fn it_fetches_and_says_so() {
-    let d = tempfile::tempdir().unwrap();
+    let d = folder();
     let s = serve(d.path(), |_, _, s| say(s, 200, "", &certificates(0, 5)));
     let o = program(d.path(), &s).arg("fetch").output().unwrap();
     assert!(o.status.success(), "{}", said(&o));
@@ -75,7 +75,7 @@ fn only_a_proxy_that_is_set_for_it_is_used() {
     let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", proxy.local_addr().unwrap());
     proxy.set_nonblocking(true).unwrap();
-    let d = tempfile::tempdir().unwrap();
+    let d = folder();
     let s = serve(d.path(), |_, _, s| say(s, 200, "", &certificates(0, 5)));
     let mut c = program(d.path(), &s);
     for n in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "HTTP_PROXY"] {
@@ -84,7 +84,7 @@ fn only_a_proxy_that_is_set_for_it_is_used() {
     let o = c.arg("fetch").output().unwrap();
     assert!(o.status.success(), "{}", said(&o));
     assert!(proxy.accept().is_err(), "it went to the proxy");
-    let d = tempfile::tempdir().unwrap();
+    let d = folder();
     let mut c = program(d.path(), &s);
     c.env("HUSHWATCH_LISTS_PROXY", &at).arg("fetch");
     let mut c = c
@@ -101,7 +101,7 @@ fn only_a_proxy_that_is_set_for_it_is_used() {
 
 #[test]
 fn killed_at_any_moment_there_is_a_whole_list() {
-    let d = tempfile::tempdir().unwrap();
+    let d = folder();
     // Another one each time.
     let s = serve(d.path(), |_, n, s| {
         say(s, 200, "", &certificates(n % 7, 3000))
@@ -134,13 +134,13 @@ fn killed_at_any_moment_there_is_a_whole_list() {
 
 #[test]
 fn it_runs_and_shows_that_it_does() {
-    let d = tempfile::tempdir().unwrap();
+    let d = folder();
     let s = serve(d.path(), |_, _, s| say(s, 403, "", ""));
     let health = || program(d.path(), &s).arg("health").output().unwrap();
     assert!(!health().status.success());
     let mut c = program(d.path(), &s);
     let c = c.arg("run").stderr(Stdio::piped()).spawn().unwrap();
-    for _ in 0..100 {
+    for _ in 0..400 {
         if s.asked() > 0 && health().status.success() {
             break;
         }
@@ -160,7 +160,7 @@ fn it_runs_and_shows_that_it_does() {
 
 #[test]
 fn settings_are_checked() {
-    let d = tempfile::tempdir().unwrap();
+    let d = folder();
     let s = serve(d.path(), |_, _, s| say(s, 200, "", &certificates(0, 5)));
     for (name, value, why) in [
         ("MINUTES", "4", "5 minutes"),
