@@ -1,0 +1,90 @@
+# Rules for one kind of device. How to write one: crates/tw-profile/README.md
+schema = 1
+layer = "kind"
+kind = "thermostat"
+also = ["heating"]
+title = "Thermostat"
+version = 1
+
+[[rule]]
+name = "thermostat-no-remote-login"
+says = "never"
+reason = "A thermostat measures and switches the heating. Nothing in that needs a login or a file share on another machine of the network."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [22, 139, 445, 3389, 5900, 5985, 5986] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 22 },
+  { gives = "full", side = "began", with = "inside", port = 139 },
+  { gives = "full", side = "began", with = "inside", port = 445 },
+  { gives = "full", side = "began", with = "inside", port = 3389 },
+  { gives = "full", side = "began", with = "inside", port = 5900 },
+  { gives = "full", side = "began", with = "inside", port = 5985 },
+  { gives = "full", side = "began", with = "inside", port = 5986 },
+  { gives = "weaker", side = "began", with = "inside", port = 22, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 22, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 443 },
+  { gives = "nothing", side = "began", with = "outside", port = 22 },
+  { gives = "nothing", side = "asked", with = "inside", port = 22 },
+]
+
+[[rule]]
+name = "thermostat-no-telnet"
+says = "never"
+reason = "The heating is not controlled over Telnet from here. Programs that spread among small devices look for others that way."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "full", side = "began", with = "inside", port = 23 },
+  { gives = "full", side = "began", with = "inside", port = 2323 },
+  { gives = "full", side = "began", with = "outside", port = 23 },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "inside", port = 23, answer = "none" },
+  { gives = "nothing", side = "began", with = "inside", port = 80 },
+  { gives = "nothing", side = "asked", with = "inside", port = 23 },
+]
+
+[[rule]]
+name = "thermostat-no-mail"
+says = "never"
+reason = "News about the heating go through the service of the maker. A device that hands mail straight to servers outside may be sending spam."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "outside", proto = "tcp", ports = [25] }
+samples = [
+  { gives = "full", side = "began", with = "outside", port = 25 },
+  { gives = "weaker", side = "began", with = "outside", port = 25, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "outside", port = 25, answer = "none" },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+  { gives = "nothing", side = "began", with = "inside", port = 25 },
+]
+
+[[rule]]
+name = "thermostat-not-from-outside"
+says = "never"
+reason = "It is set at the wall, inside, or through the service of its maker, which it calls itself."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp" }
+samples = [
+  { gives = "weaker", side = "asked", with = "outside", port = 80 },
+  { gives = "weaker", side = "asked", with = "outside", port = 443 },
+  { gives = "weaker", side = "asked", with = "outside", port = 443, answer = "accepted" },
+  { gives = "nothing", side = "asked", with = "outside", port = 443, answer = "none" },
+  { gives = "nothing", side = "asked", with = "inside", port = 443 },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+]
+
+[[rule]]
+name = "thermostat-no-search-of-the-network"
+says = "never"
+reason = "It knows its sensors and its boiler. It has no reason to try many machines one by one."
+status = "provisional"
+source = { from = "job" }
+when = { finding = "host_sweep", with = "inside" }
+samples = [
+  { gives = "weaker", with = "inside", finding = "host_sweep" },
+  { gives = "nothing", with = "outside", finding = "host_sweep" },
+  { gives = "nothing", with = "inside", finding = "port_sweep" },
+]

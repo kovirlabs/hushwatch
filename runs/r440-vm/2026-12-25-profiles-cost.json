@@ -1,0 +1,24 @@
+{
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic",
+  "arch": "x86_64",
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "commit": "f95d388",
+  "command": "cargo run --release -p tw-profile --example cost -- MACHINE",
+  "data": "generated",
+  "load_average": "20.64",
+  "devices": 1000,
+  "events": 100000,
+  "rounds": 200,
+  "rules": 67,
+  "what": "read one event, find the devices of both sides, hold it against their rules",
+  "ns_per_event": {
+    "fastest": 1094.0,
+    "median": 1144.0,
+    "slowest": 1674.0
+  },
+  "looked_at": 29963400,
+  "noticed": 3322800,
+  "us_to_load_all_profiles": 24651,
+  "us_to_make_all_plans": 1473
+}

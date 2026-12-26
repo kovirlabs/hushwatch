@@ -2162,6 +2162,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tw-profile"
+version = "0.1.0"
+dependencies = [
+ "ipnet",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "tw-event",
+ "tw-ingest",
+ "tw-rules",
+ "tw-testgen",
+]
+
+[[package]]
 name = "tw-reflex"
 version = "0.1.0"
 

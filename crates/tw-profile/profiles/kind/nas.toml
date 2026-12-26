@@ -1,0 +1,96 @@
+# Rules for one kind of device. How to write one: crates/tw-profile/README.md
+schema = 1
+layer = "kind"
+kind = "nas"
+also = ["file-server"]
+title = "NAS"
+version = 1
+
+[[rule]]
+name = "nas-no-telnet-to-outside"
+says = "never"
+reason = "It stores files. Backups go to other places in many ways, and never over Telnet."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "outside", proto = "tcp", ports = [23, 2323] }
+samples = [
+  { gives = "full", side = "began", with = "outside", port = 23 },
+  { gives = "full", side = "began", with = "outside", port = 2323 },
+  { gives = "weaker", side = "began", with = "outside", port = 23, answer = "accepted" },
+  { gives = "weaker", side = "began", with = "outside", port = 23, answer = "none" },
+  { gives = "nothing", side = "began", with = "outside", port = 443 },
+  { gives = "nothing", side = "began", with = "inside", port = 23 },
+]
+
+[[rule]]
+name = "nas-no-file-share-to-outside"
+says = "never"
+reason = "File shares for Windows, Apple and NFS are made for the own network. From outside one takes its web page, or a VPN."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp", ports = [139, 445, 548, 2049] }
+samples = [
+  { gives = "weaker", side = "asked", with = "outside", port = 139 },
+  { gives = "weaker", side = "asked", with = "outside", port = 445 },
+  { gives = "weaker", side = "asked", with = "outside", port = 548 },
+  { gives = "weaker", side = "asked", with = "outside", port = 2049 },
+  { gives = "weaker", side = "asked", with = "outside", port = 139, answer = "accepted" },
+  { gives = "nothing", side = "asked", with = "outside", port = 139, answer = "none" },
+  { gives = "nothing", side = "asked", with = "inside", port = 139 },
+  { gives = "nothing", side = "began", with = "outside", port = 139 },
+  { gives = "nothing", side = "asked", with = "outside", port = 443 },
+]
+
+[[rule]]
+name = "nas-may-back-up"
+says = "may"
+reason = "It copies its files to another machine with rsync, also over SSH."
+status = "provisional"
+source = { from = "maker", link = "https://kb.synology.com/en-ca/DSM/tutorial/What_network_ports_are_used_by_Synology_services", date = "2026-12-25" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [22, 873] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 22 },
+  { gives = "allowed", side = "began", with = "inside", port = 873 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "nas-may-use-other-shares"
+says = "may"
+reason = "It fetches files from the shares of other machines, or stores them there."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "inside", proto = "tcp", ports = [139, 445, 2049] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 139 },
+  { gives = "allowed", side = "began", with = "inside", port = 445 },
+  { gives = "allowed", side = "began", with = "inside", port = 2049 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "nas-may-send-mail"
+says = "may"
+reason = "It tells by mail that a disk is failing."
+status = "provisional"
+source = { from = "job" }
+when = { side = "began", with = "anywhere", proto = "tcp", ports = [25] }
+samples = [
+  { gives = "allowed", side = "began", with = "inside", port = 25 },
+  { gives = "nothing", side = "began", with = "inside", port = 6000 },
+]
+
+[[rule]]
+name = "nas-may-show-pages-to-outside"
+says = "may"
+reason = "Its owner can open its web page to the outside, to share files."
+status = "provisional"
+source = { from = "job" }
+when = { side = "asked", with = "outside", proto = "tcp", ports = [80, 443, 5000, 5001] }
+samples = [
+  { gives = "allowed", side = "asked", with = "outside", port = 80 },
+  { gives = "allowed", side = "asked", with = "outside", port = 443 },
+  { gives = "allowed", side = "asked", with = "outside", port = 5000 },
+  { gives = "allowed", side = "asked", with = "outside", port = 5001 },
+  { gives = "nothing", side = "asked", with = "outside", port = 6000 },
+]

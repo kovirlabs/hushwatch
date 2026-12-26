@@ -77,6 +77,7 @@ crates/
   tw-reflex/    fast score per host, in memory; takes no action, not wired in
   tw-marks/     lists of known bad marks (abuse.ch, the owner's own), kept on the disk; which of them an
                 event hits; fetches nothing, not wired in
+  tw-profile/   what a kind of device should do and never does, as rules in files; not wired in
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
@@ -284,6 +285,14 @@ cargo test -p tw-marks                                # formats, strength, a wee
 ROUNDS=400 cargo test -p tw-marks --test store killed # more kills
 cargo run --release -p tw-marks --example cost -- MACHINE     # time of an event, memory
 cargo run -p tw-marks                                 # look at a list, take one, change the own list
+```
+
+Device profiles (nothing calls them yet; format in `crates/tw-profile/README.md`):
+
+```
+cargo run -p tw-profile -- check crates/tw-profile/profiles   # the checker; also `own FILE` and `list`
+cargo test -p tw-profile                              # layers, refusals, forged connections, generated weeks
+cargo run --release -p tw-profile --example cost -- MACHINE   # time for an event with 1,000 devices
 ```
 
 D6 (contacts at regular times):
