@@ -17,6 +17,7 @@ use std::net::TcpListener;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -34,8 +35,8 @@ const STAYS: &str = "10.0.0.12";
 type Stored = Arc<Mutex<BTreeMap<String, Value>>>;
 
 /// Keeps what it is given by id. Of each three writes it refuses the first with an error and
-/// takes only one detection of the second, if `bad`.
-fn index(bad: bool) -> (String, Stored) {
+/// takes only one detection of the second, if `bad`. It takes none while `closed`.
+fn index(bad: bool, closed: Arc<AtomicBool>) -> (String, Stored) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     let stored = Stored::default();
@@ -66,10 +67,10 @@ fn index(bad: bool) -> (String, Stored) {
                 .filter(|p| p[0]["index"]["_id"].is_string())
                 .collect();
             writes += usize::from(!given.is_empty());
-            let turn = if bad && !given.is_empty() {
-                writes % 3
-            } else {
-                0
+            let turn = match given.is_empty() {
+                false if closed.load(Ordering::Relaxed) => 1,
+                false if bad => writes % 3,
+                _ => 0,
             };
             if turn == 1 {
                 let none = "HTTP/1.1 503 X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
@@ -98,19 +99,22 @@ struct Lab {
     dir: tempfile::TempDir,
     url: String,
     stored: Stored,
+    closed: Arc<AtomicBool>,
 }
 
 const ON: &str = "[habits]\nenabled = true\n";
 
 impl Lab {
     fn new(bad: bool) -> Lab {
-        let (url, stored) = index(bad);
+        let closed = Arc::default();
+        let (url, stored) = index(bad, Arc::clone(&closed));
         // In memory where that is possible: a shared disk can stand still.
         let dir = tempfile::tempdir_in("/dev/shm").or_else(|_| tempfile::tempdir());
         let lab = Lab {
             dir: dir.unwrap(),
             url,
             stored,
+            closed,
         };
         for f in ["conn", "stats"] {
             std::fs::write(lab.file(f), "").unwrap();
@@ -240,7 +244,7 @@ fn conn(who: &str, t: i64, bytes: u64) -> String {
     format!("{v}\n")
 }
 
-fn until(e: &Engine, done: impl Fn(&Value) -> bool) -> Value {
+fn until(e: &Engine, mut done: impl FnMut(&Value) -> bool) -> Value {
     let t = Instant::now();
     loop {
         let s = e.status();
@@ -250,6 +254,11 @@ fn until(e: &Engine, done: impl Fn(&Value) -> bool) -> Value {
         assert!(t.elapsed() < Duration::from_secs(600), "{s}");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn all_read(s: &Value) -> bool {
+    let left = s["bytes_not_read_yet"].as_object().unwrap();
+    left.len() == 2 && left.values().all(|n| *n == 0)
 }
 
 /// The last day that is over, an hour after its end, is judged, and its reports are stored.
@@ -384,6 +393,35 @@ fn ordinary_homes_are_not_reported() {
     assert_eq!(l.told(), BTreeMap::new());
 }
 
+/// What the sensor counts can be read long before its connections are. A day of which only half
+/// is read must not pass for a quiet one, so nothing is judged before all is read, and has had
+/// five seconds to go through the engine.
+#[test]
+fn no_day_is_judged_before_everything_is_read() {
+    let l = Lab::new(false);
+    // There are series when it begins, and days that came while it was off.
+    l.weeks(-30..-5, changes);
+    let e = Engine::start(Config::read(&l.config("")).unwrap()).unwrap();
+    until(&e, all_read);
+    std::thread::sleep(Duration::from_secs(3));
+    e.stop();
+    l.weeks(-5..1, changes);
+    let e = Engine::start(Config::read(&l.config(ON)).unwrap()).unwrap();
+    let mut read = None;
+    until(&e, |s| {
+        if all_read(s) {
+            read.get_or_insert_with(Instant::now);
+        }
+        s["habits"]["judged_to"].is_string()
+    });
+    // It notices the end up to a second before this does.
+    let after = read.map(|t| t.elapsed());
+    assert!(after > Some(Duration::from_secs(3)), "{after:?}");
+    until(&e, judged);
+    assert_eq!(e.status()["habits"]["waits_for"], Value::Null);
+    e.stop();
+}
+
 /// Everything was off for three weeks. What is locked is still there, the time between is
 /// unknown, and what is different since is found.
 #[test]
@@ -431,10 +469,7 @@ fn it_begins_with_what_there_is_and_can_be_switched_off_and_on() {
     let files = |l: &Lab| (l.state().join("habits.json"), l.state().join("habits"));
     for more in ["", "[habits]\nhours = 60\n", "[habits]\nenabled = false\n"] {
         let e = Engine::start(Config::read(&l.config(more)).unwrap()).unwrap();
-        until(&e, |s| {
-            let read = s["bytes_not_read_yet"].as_object().unwrap();
-            read.len() == 2 && read.values().all(|n| *n == 0)
-        });
+        until(&e, all_read);
         std::thread::sleep(Duration::from_secs(3));
         assert_eq!(e.status()["habits"], Value::Null, "{more}");
         e.stop();
@@ -593,6 +628,37 @@ fn a_change_is_accepted_with_and_without_an_engine() {
     l.config("");
     let (ok, text) = l.command(&["accept", MOVES, "x"]);
     assert!(!ok && text.contains("switched off"), "{text}");
+}
+
+/// The index takes nothing, somebody accepts something about another device, which writes the file, and
+/// then the machine goes down. The report that was waiting is still told.
+#[test]
+fn an_order_while_a_report_waits_does_not_cost_the_report() {
+    let l = Lab::new(false);
+    seen_by_night(&l);
+    l.closed.store(true, Ordering::Relaxed);
+    let e = Running::start(&l.config(ON));
+    let begin = Instant::now();
+    let waiting = || {
+        let f = l.state().join("habits.json");
+        f.exists() && l.habits()["reports"] != json!([])
+    };
+    while !waiting() {
+        assert!(begin.elapsed() < Duration::from_secs(600));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // It has them in its hands, and tries.
+    std::thread::sleep(Duration::from_secs(2));
+    let (ok, text) = l.command(&["also", STAYS, "for the test", "queries"]);
+    assert!(ok, "{text}");
+    e.kill();
+    assert_eq!(l.habits()["accepted"].as_array().unwrap().len(), 1);
+    assert!(l.told().is_empty());
+    l.closed.store(false, Ordering::Relaxed);
+    l.run(ON);
+    let told = l.of("habit_changed");
+    assert_eq!(who(&told), BTreeSet::from(["addr:10.0.0.10"]));
+    assert_eq!(told.len(), 1);
 }
 
 /// Guests, and networks to leave out, that are named after everything was learned, reported
