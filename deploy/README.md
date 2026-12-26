@@ -263,7 +263,7 @@ again, they begin with 14 days of learning.
 The page `http://127.0.0.1:5680/_ui/devices` shows it to the user `reader`: first
 the devices that nobody has confirmed, then the rest, and for each one its names,
 addresses, services and destinations. To name, confirm or delete one there, or to
-say that it has a single purpose, type
+say that it has a single purpose or what kind of device it is, type
 the password of the user `owner` (`deploy/local/secrets/owner_password`) when it
 asks. The browser stays signed in as `reader`. Who changed what and when is at the
 end of the page.
@@ -285,6 +285,9 @@ end of the page.
   roles `owner` and `engine`, and does not start with them. Run the older
   `start.sh`, which writes the older list of users. For the same reason, do not
   use `--no-build` for the first start with the page.
+- **Going back to a version before kinds of devices** loses the kinds and who set them.
+  Everything else in the record stays. Take `[profiles]` out of `engine.toml` as well: an
+  older engine does not start with it.
 
 The same by command:
 
@@ -295,10 +298,11 @@ $e printer                                # everything about those with this in 
 $e :                                      # everything about all
 $e confirm 00:00:5e:00:53:01 "Printer"    # this one is known, and called so
 $e single 00:00:5e:00:53:01               # it does one thing only, as a camera does; `no` after it takes that back
+$e kind 00:00:5e:00:53:01 printer         # what kind of device it is; `none` takes that back
 $e delete 00:00:5e:00:53:01               # forget it and everything about it
 ```
 
-The last three work while the engine runs, and answer when it is on the disk. The
+The last four work while the engine runs, and answer when it is on the disk. The
 lists of the command are up to five minutes behind, the page up to one. What a device calls itself is its own
 choice and proves nothing.
 
@@ -437,6 +441,88 @@ Keep in mind:
 - `/data/reflex.json` has the addresses of hosts with a sign or vote, what stands, and salted
   hashes of accounts they failed to log in to. All of that goes after a day, when the
   file is written next. To delete it, stop the engine and remove the file.
+
+## Kinds of devices
+
+A camera has no reason to log in at another machine over Telnet, and nobody from outside
+should reach a printer. Say on the page about devices what kind of device each one is
+(or `$e kind`), and the engine reports what does not fit that kind. **It is only a note:
+nothing is blocked, reflex does not count it, and no other report changes because of
+it.** It is off; to switch it on, uncomment `[profiles]` in `engine.toml` and
+name the networks of guests under `[devices]`.
+
+There are twelve kinds: camera, camera recorder, hypervisor, management port, NAS, plug or
+bulb, printer, speaker, switch or access point, television, thermostat, UPS. A device has one
+of them or none. Only you set it; the engine never guesses. That a device has a kind
+does not confirm it, and one with a made-up address that is not confirmed is dropped after
+7 days, with its kind.
+
+| `rule` | Meaning |
+| --- | --- |
+| `profile_notice` | a device did what its kind never does: which device, which kind, what was seen, which rule, why, and where the rule comes from. Once for a device, rule and day, with how many times. `medium` if the device began it, data came back, and the record shows the device's own hardware address; otherwise `low` |
+| `profile_unchecked` | a device that has a kind **is not checked**: which device, why, and since when. Once for a device, reason and day, always `low` |
+| `profile_unchecked_more` | how many times there was no room for such a report on a day |
+| `profile_notices` | how many times there was no room for a report of its own on a day |
+| `profile_file` | there is a mistake in your own file, so **nothing** is checked: once a day until it is right |
+
+A report is told again when there are twice as many, when there is more behind it, and
+once after the day (in UTC) is over.
+
+**Many devices are left out unless something tells whose address it is.** Only an address that a
+DHCP server or the gateway gave to a device counts as its own. **A NAS, hypervisor, switch,
+management port or UPS with a fixed address that was typed in at the device is only `seen`
+with it, and nothing it does is checked, even if it has a kind.** Give it a reservation in the
+DHCP server instead, and let the device ask for its address. `left_out.address_only_seen` under
+`profiles` in `/data/status.json` counts such connections; the page shows for each address
+whether it was given.
+
+**Do not count on IPv6 being checked.** The leases that the engine reads are for IPv4, so an IPv6 address is only ever `seen`
+with a device, unless the gateway names it in an event about the device. If only the IPv4 network of
+guests is named, as above, nobody can even tell a device's IPv6 address from a guest's. Both are
+counted (`ipv6_not_told_from_guests`, `ipv6_address_only_seen`) and reported for a device with a
+kind. Naming the IPv6 network of guests, too, usually changes only the reason. If it matters for a device, switch off IPv6
+in its network, or block IPv6 from there to the outside at the gateway.
+
+Also left out, and counted there: guests at either end, addresses that more than one device may
+be using, devices that pass on the traffic of others, `routers`, and `ignore_sources`.
+
+**One forged packet can stop the check of a device.** A packet with the device's hardware address and an
+address from outside makes it look like a router, for 7 days. One with its address and another hardware address makes
+the address disputed, for about a day. Anybody on the same network can send these, also the device
+itself, again and again. The engine cannot tell this from a real router or a real dispute, and rather
+says nothing than blames a device for what others did. What you get is `profile_unchecked`. **Take it seriously
+for a device that was checked before.** If you know that the device is no router, name it in `not_routers` under `[devices]`.
+
+**A notice with `low` may be about the wrong device.** A lease can be forged too. So where the record does not show the device's own
+hardware address, the notice is `low` and says so: behind a router in `routers`, and
+for every rule about names, because records of TLS, HTTP and DNS have no hardware address. `medium` is no proof either:
+who uses both the hardware address and the address of a device looks like the device.
+
+**Your own rules and exceptions** go into a file of your own; how to write it is in
+`crates/tw-profile/README.md`, "Your own file". It names your devices, so keep it out
+of Git:
+
+1. Write `deploy/local/profiles.toml`, and `chmod 644` it: the engine runs as another user.
+2. Add `- ./local/profiles.toml:/etc/hushwatch/profiles.toml:ro` to the `volumes` of
+   `engine` in `compose.yml`, and set `file` under `[profiles]`.
+3. Check it: `docker compose --project-directory deploy run --rm engine hushwatch-engine check /etc/hushwatch/engine.toml`.
+4. Start the engine again. It reads the file only then.
+
+- **One mistake, and no device is checked, not by the shipped rules either.** Without your file,
+  everything that you allowed in it would come back as a report. The log says what is wrong
+  and where, `profiles.state` in the status is `failed`, `not_checked` counts what went by, the
+  page says so where the kind is chosen, and `profile_file` is reported. The rest of the
+  engine goes on.
+- **A rule for a device goes by its name on the page**, and only holds if the device has a kind. After you
+  give the device another name, the rule does nothing. The log then names the rule, and
+  `rules_for_nobody` counts it.
+- `leave_out` takes out all rules of a source. `job` leaves none of the shipped rules that
+  forbid something; `maker` only takes away exceptions, so there may be more reports.
+- Two devices that talk directly within one network do not pass the mirror port, so that is
+  not checked.
+- `/data/profiles.json` has the devices that did not fit, with up to 10 of the other sides for each rule, and which devices were not checked, for 9
+  days. Deleting a device deletes that, too, but not the reports in the index. If `[profiles]` is
+  switched off, the file is removed at the next start.
 
 ## Signature hits
 

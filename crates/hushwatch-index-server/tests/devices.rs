@@ -87,6 +87,8 @@ fn who_may_see_change_and_report() {
         assert_eq!(s.change(who, &confirm, "{}", &PAGE).0, changes, "{who}");
         let single = s.change(who, &format!("{MAC}/single"), r#"{"yes":true}"#, &PAGE);
         assert_eq!(single.0, changes, "{who}");
+        let kind = s.change(who, &format!("{MAC}/kind"), r#"{"kind":"nas"}"#, &PAGE);
+        assert_eq!(kind.0, changes, "{who}");
         let gone = s.change(who, &format!("{MAC}/delete"), "", &PAGE);
         assert_eq!(gone.0, changes, "{who}");
         let r = s.send(who, "POST", "/_hushwatch/devices/report", NONE, None);
@@ -103,6 +105,8 @@ fn who_may_see_change_and_report() {
         ("DELETE", of.clone()),
         ("GET", format!("{of}/confirm")),
         ("GET", format!("{of}/delete")),
+        ("GET", format!("{of}/kind")),
+        ("PUT", format!("{of}/kind")),
         ("POST", format!("{of}/_search")),
         ("POST", "/_hushwatch/devices/_search".into()),
         ("GET", "/_hushwatch/devices/report".into()),
@@ -111,7 +115,7 @@ fn who_may_see_change_and_report() {
         let (c, v) = s.send(READER, m, &p, "{}", None);
         assert!((400..500).contains(&c), "{m} {p}: {c} {v}");
     }
-    assert_eq!(s.tell(NONE)["orders"].as_array().unwrap().len(), 3);
+    assert_eq!(s.tell(NONE)["orders"].as_array().unwrap().len(), 4);
     s.stop();
 }
 
@@ -122,6 +126,7 @@ fn another_site_changes_nothing() {
     s.tell(&report(json!([]), &[MAC]));
     let own = ("origin", s.url.as_str());
     let p = format!("{MAC}/delete");
+    let kind = format!("{MAC}/kind");
     for headers in [
         &[][..],
         &[JSON],
@@ -134,6 +139,8 @@ fn another_site_changes_nothing() {
         &[MARK, JSON, ("sec-fetch-site", "same-site")],
     ] {
         let (c, v) = s.change(OWNER, &p, "{}", headers);
+        assert_eq!(c, 403, "{headers:?}: {v}");
+        let (c, v) = s.change(OWNER, &kind, r#"{"kind":null}"#, headers);
         assert_eq!(c, 403, "{headers:?}: {v}");
     }
     assert_eq!(s.tell(NONE)["orders"], json!([]));
@@ -184,6 +191,18 @@ fn an_order_goes_to_the_engine_and_its_outcome_back() {
     assert_eq!(s.tell(NONE)["orders"], want);
     let done = json!([{"id": id, "done": true, "text": ""}]);
     assert_eq!(s.tell(&report(done, &[MAC]))["orders"], json!([]));
+    let kind = format!("{MAC}/kind");
+    for (body, want) in [
+        (r#"{"kind":"camera"}"#, json!("camera")),
+        (r#"{"kind":null}"#, Value::Null),
+    ] {
+        let id = s.change(OWNER, &kind, body, &PAGE).1["order"].clone();
+        let order = json!({"kind": {"mac": MAC, "kind": want}});
+        let want = json!([{"id": id, "by": "owner", "order": order}]);
+        assert_eq!(s.tell(NONE)["orders"], want);
+        let done = json!([{"id": id, "done": true, "text": ""}]);
+        s.tell(&report(done, &[MAC]));
+    }
     // Orders that make no sense get no further.
     for (p, b) in [
         ("nonsense/confirm", "{}".to_string()),
@@ -194,6 +213,10 @@ fn an_order_goes_to_the_engine_and_its_outcome_back() {
         (&confirm, "{".into()),
         (&single, "{}".into()),
         (&single, json!({"yes": "true"}).to_string()),
+        (&kind, "{}".into()),
+        (&kind, json!({"kind": 5}).to_string()),
+        (&kind, json!({"kind": ["camera"]}).to_string()),
+        (&kind, json!({"kind": "x".repeat(65)}).to_string()),
     ] {
         assert_eq!(s.change(OWNER, p, &b, &PAGE).0, 400, "{p} {b}");
     }

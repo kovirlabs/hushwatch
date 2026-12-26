@@ -192,3 +192,26 @@ fn the_readme_is_right() {
     assert!(get("", "camera", "192.0.2.4", 23).is_empty());
     assert_eq!(get("", "camera", INSIDE, 23), ["camera-no-telnet"]);
 }
+
+#[test]
+fn the_kinds_to_choose_from() {
+    let all = tw_profile::kinds();
+    assert_eq!(all.len(), 12);
+    assert!(all.windows(2).all(|k| k[0].title < k[1].title));
+    let p = Profiles::shipped(None, &Settings::default()).unwrap();
+    for k in all {
+        // Each of them, and each other name, has rules.
+        for n in [&k.name, &k.title].into_iter().chain(&k.also) {
+            let found = tw_profile::kind(n);
+            assert!(n == &k.title || found == Some(k), "{n}");
+        }
+        let plan = p.plan(&common::device("", &[&k.name]));
+        assert!(plan.unknown_kinds.is_empty() && plan.rules().count() > 0);
+    }
+    let name = |n| tw_profile::kind(n).map(|k| k.name.as_str());
+    assert_eq!(name(" iDRAC "), Some("management-port"));
+    assert_eq!(name("Smart Speaker"), Some("speaker"));
+    for no in ["", "boat", "camera2", "job", "kind/camera"] {
+        assert_eq!(name(no), None, "{no}");
+    }
+}

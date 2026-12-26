@@ -598,3 +598,18 @@ fn no_orders_to_the_terminal() {
     let e = folder(d.path(), &set).unwrap_err();
     assert!(!e.0.iter().any(|l| odd(l)), "{e:?}");
 }
+
+#[test]
+fn an_owners_file_that_cannot_be_read() {
+    let d = tempfile::tempdir().unwrap();
+    let set = Settings::default();
+    let of = |p: &std::path::Path| tw_profile::owner_file(p, &set);
+    let p = d.path().join("own.toml");
+    assert!(of(&p).is_err() && of(d.path()).unwrap_err().to_string().contains("is no file"));
+    std::fs::write(&p, "x".repeat(set.file_bytes)).unwrap();
+    assert_eq!(of(&p).unwrap().len(), set.file_bytes);
+    std::fs::write(&p, "x".repeat(set.file_bytes + 1)).unwrap();
+    assert!(of(&p).unwrap_err().to_string().contains("larger than"));
+    std::fs::write(&p, [0xff, 0xfe]).unwrap();
+    assert!(of(&p).unwrap_err().to_string().contains("UTF-8"));
+}

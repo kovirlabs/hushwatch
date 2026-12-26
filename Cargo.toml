@@ -34,6 +34,7 @@ tw-event = { path = "crates/tw-event" }
 tw-device = { path = "crates/tw-device" }
 tw-key = { path = "crates/tw-key" }
 tw-signal = { path = "crates/tw-signal" }
+tw-profile = { path = "crates/tw-profile" }
 tw-rhythm = { path = "crates/tw-rhythm" }
 tw-reflex = { path = "crates/tw-reflex" }
 tw-window = { path = "crates/tw-window" }

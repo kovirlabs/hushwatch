@@ -42,7 +42,7 @@ fn ms(micros: i64) -> i64 {
 }
 
 fn change(c: &Change) -> Value {
-    json!({"at": ms(c.at), "by": c.by, "what": c.what, "mac": c.mac})
+    json!({"at": ms(c.at), "by": c.by, "what": c.what, "mac": c.mac, "kind": c.kind})
 }
 
 struct All<'a> {
@@ -69,6 +69,7 @@ impl All<'_> {
             "label": d.label,
             "confirmed": d.confirmed.map(ms),
             "single": d.single,
+            "kind": d.kind,
             "first": ms(d.first),
             "last": ms(d.last),
             "calls_itself": latest(d, NamedBy::Itself),
@@ -196,6 +197,7 @@ impl Snapshot {
             "devices": self.devices.iter().map(|d| all.short(d)).collect::<Vec<_>>(),
             "may_be": may.iter().map(suggestion).collect::<Vec<_>>(),
             "status": self.status,
+            "kinds": tw_profile::kinds(),
             "guests_known": !set.guest_networks.is_empty(),
             "destination_days": set.destination_days,
             "made_up_days": set.made_up_days,

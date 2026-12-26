@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 tw-event.workspace = true
+tw-profile.workspace = true
 tw-rules.workspace = true
 fs4.workspace = true
 ipnet.workspace = true

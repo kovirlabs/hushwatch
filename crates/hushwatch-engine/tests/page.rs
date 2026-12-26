@@ -157,6 +157,15 @@ fn the_page_shows_the_record_and_its_orders_change_it() {
     assert_eq!(one["label"], "Hall", "{one}");
     assert_eq!(one["changes"][0]["by"], "owner", "{one}");
 
+    // What kind of device it is. Only the engine knows which there are.
+    assert_eq!(v["list"]["kinds"].as_array().unwrap().len(), 12, "{v}");
+    assert_eq!(v["list"]["profiles"], "off");
+    let r = i.order(&format!("{LAMP}/kind"), r#"{"kind":"boat"}"#);
+    assert_eq!(r["state"], "failed", "{r}");
+    let r = i.order(&format!("{LAMP}/kind"), r#"{"kind":"light"}"#);
+    assert_eq!(r["state"], "done", "{r}");
+    assert_eq!(i.see(&format!("/{LAMP}")).1["kind"], "plug");
+
     // The index starts again and knows nothing: it is told all of it anew.
     let at = i.at;
     i.stop();

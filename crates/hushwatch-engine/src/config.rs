@@ -133,6 +133,9 @@ pub struct Config {
     /// A level for each host, Quiet, Watch or Act; see [`crate::reflex`]. Log only.
     #[serde(default)]
     pub reflex: crate::reflex::Settings,
+    /// What a kind of device does not do; see [`crate::profiles`]. Log only.
+    #[serde(default)]
+    pub profiles: crate::profiles::Settings,
     /// What was expected and did not come; see [`tw_signal::Absence`]. It needs
     /// the series.
     #[serde(default)]
@@ -166,6 +169,7 @@ impl Config {
         c.series.check().map_err(|e| format!("[series] {e}"))?;
         c.rhythms.check().map_err(|e| format!("[rhythms] {e}"))?;
         c.reflex.check().map_err(|e| format!("[reflex] {e}"))?;
+        c.profiles.check().map_err(|e| format!("[profiles] {e}"))?;
         c.absence.check().map_err(|e| format!("[absence] {e}"))?;
         c.slow.check().map_err(|e| format!("[slow] {e}"))?;
         for i in &c.inputs {
@@ -173,6 +177,10 @@ impl Config {
                 return Err(format!("unknown input format {:?}", i.format));
             }
         }
+        let formats: Vec<Format> = (c.inputs.iter())
+            .filter_map(|i| Format::from_name(&i.format))
+            .collect();
+        (c.profiles.fits(c.devices.enabled, &formats)).map_err(|e| format!("[profiles] {e}"))?;
         Ok(c)
     }
 }

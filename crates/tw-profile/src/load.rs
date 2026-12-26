@@ -9,7 +9,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Name and content of a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -123,6 +123,57 @@ pub fn folder(path: &Path, set: &Settings) -> Result<Vec<Text>, Problems> {
     Problems::from(wrong)?;
     out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
+}
+
+/// Reads the owner's file. What is no plain file, or too large, is a problem like a
+/// mistake in it.
+pub fn owner_file(path: &Path, set: &Settings) -> Result<String, Problems> {
+    let bad = |e: String| Problems(vec![format!("{}: {e}", shown(path))]);
+    // First, because opening a pipe would wait for ever.
+    let is = std::fs::metadata(path).map_err(|e| bad(e.to_string()))?;
+    if !is.is_file() {
+        return Err(bad("is no file".into()));
+    }
+    read(path, set.file_bytes).map_err(bad)
+}
+
+/// A kind for which there is a shipped profile.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Kind {
+    pub name: String,
+    /// What to call it on a page.
+    pub title: String,
+    /// Other names for it.
+    #[serde(skip)]
+    pub also: Vec<String>,
+}
+
+/// The kinds that come with this version, by title. A device can be labelled as one of
+/// them.
+pub fn kinds() -> &'static [Kind] {
+    static ALL: OnceLock<Vec<Kind>> = OnceLock::new();
+    ALL.get_or_init(|| {
+        // The shipped files are tested, so there is nothing to tell here.
+        let files = Profiles::shipped(None, &Settings::default()).map(|p| p.files);
+        let files = files.unwrap_or_default().into_iter();
+        let kinds = files.filter(|f| f.layer == Layer::Kind);
+        let mut all: Vec<Kind> = kinds
+            .map(|f| Kind {
+                name: f.kind,
+                title: f.title,
+                also: f.also,
+            })
+            .collect();
+        all.sort_by(|a, b| a.title.cmp(&b.title));
+        all
+    })
+}
+
+/// The shipped kind that somebody means, by its name or another one for it, in any case.
+pub fn kind(text: &str) -> Option<&'static Kind> {
+    let text = crate::text::plain(text);
+    let is = |k: &&Kind| k.name == text || k.also.contains(&text);
+    kinds().iter().find(is)
 }
 
 fn shown(path: &Path) -> String {
@@ -464,6 +515,22 @@ impl Profiles {
             .filter(|(_, f)| is(f))
             .map(|(r, _)| r.clone());
         Plan::new(shipped.collect(), own.collect(), unknown)
+    }
+
+    /// The rules in the owner's file, his own and those he turned off, that are for a
+    /// device with a name that none of these has. After a device got another name, what he
+    /// allowed for it no longer holds; he has to be told.
+    pub fn for_nobody<'a>(&'a self, labels: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        let labels: BTreeSet<String> = labels.into_iter().map(crate::text::plain).collect();
+        let own = self.owner.iter().map(|(r, f)| (r.name.as_str(), f));
+        let off = self.off.iter().map(|(n, f)| (n.as_str(), f));
+        let nobody = |f: &For| f.device.as_ref().is_some_and(|d| !labels.contains(d));
+        let all: BTreeSet<&str> = own
+            .chain(off)
+            .filter(|(_, f)| nobody(f))
+            .map(|(n, _)| n)
+            .collect();
+        all.into_iter().collect()
     }
 
     pub(crate) fn samples(&self) -> impl Iterator<Item = (&Shipped, &Rule, &[Sample])> {

@@ -741,6 +741,7 @@ dependencies = [
  "tw-event",
  "tw-ingest",
  "tw-key",
+ "tw-profile",
  "tw-reflex",
  "tw-rhythm",
  "tw-rules",
@@ -2113,6 +2114,7 @@ dependencies = [
  "tempfile",
  "tw-event",
  "tw-ingest",
+ "tw-profile",
  "tw-rules",
  "tw-testgen",
 ]

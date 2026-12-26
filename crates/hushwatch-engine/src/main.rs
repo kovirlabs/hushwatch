@@ -27,6 +27,9 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
   hushwatch-engine devices CONFIG single ADDRESS [no]
                                     say that it does one thing only, as a camera
                                     does: then new names it asks for are reported
+  hushwatch-engine devices CONFIG kind ADDRESS KIND|none
+                                    say what kind of device it is, such as camera;
+                                    a wrong KIND shows which there are
   hushwatch-engine devices CONFIG delete ADDRESS
                                     forget a device and everything about it
   hushwatch-engine series CONFIG [TEXT]
@@ -51,7 +54,7 @@ fn main() -> ExitCode {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let r = match args[..] {
         ["run", c] => run(Path::new(c)),
-        ["check", c] => Config::read(Path::new(c)).map(|_| println!("the configuration is right")),
+        ["check", c] => check(Path::new(c)),
         ["health", c] => health(Path::new(c)),
         ["templates", c] => templates(c, ""),
         ["templates", c, only] => templates(c, only),
@@ -65,6 +68,10 @@ fn main() -> ExitCode {
         ["devices", c, "single", mac, "no"] => {
             order(c, mac, |mac| Order::Single { mac, yes: false })
         }
+        ["devices", c, "kind", mac, kind] => order(c, mac, |mac| Order::Kind {
+            mac,
+            kind: (kind != "none").then(|| kind.into()),
+        }),
         ["devices", c, "delete", mac] => order(c, mac, |mac| Order::Delete { mac }),
         ["devices", c, only] => devices(c, only),
         ["series", c] => series(c, ""),
@@ -96,6 +103,19 @@ fn run(c: &Path) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(600));
         eprintln!("hushwatch-engine: {}", e.status());
     }
+}
+
+/// Also the owner's file of profiles, with which the engine itself would go on.
+fn check(config: &Path) -> Result<(), String> {
+    let c = Config::read(config)?;
+    if c.profiles.enabled {
+        let p = c.profiles.load().map_err(|e| format!("[profiles] {e}"))?;
+        for w in &p.warnings {
+            println!("[profiles] {w}");
+        }
+    }
+    println!("the configuration is right");
+    Ok(())
 }
 
 fn health(c: &Path) -> Result<(), String> {

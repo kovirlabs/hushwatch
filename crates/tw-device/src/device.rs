@@ -230,6 +230,9 @@ pub struct Device {
     /// The owner says that it does one thing only, as a camera does.
     #[serde(default)]
     pub single: bool,
+    /// What kind of device it is, one of [`tw_profile::kinds`]. Only the owner says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// What has to be told about it.
     #[serde(default, skip_serializing_if = "News::is_default")]
     pub(crate) news: News,
@@ -302,6 +305,7 @@ impl Device {
             talks: vec![],
             not_kept: 0,
             single: false,
+            kind: None,
             news: News::default(),
             watched,
             lines: BTreeMap::new(),

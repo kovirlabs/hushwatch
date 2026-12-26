@@ -191,6 +191,19 @@ consume = true
 # strong = ["host_sweep", "port_sweep", "decoy_touched", "spraying", "canary",
 #   "device_returned", "device_conflict"]   # Watch alone; of others it takes two
 
+# Holds devices against what their kind is for, such as a camera that calls Telnet. LOG
+# ONLY, and nothing else hears of it. Off unless switched on. The owner sets the kind of a
+# device on the page about devices; without one nothing is looked at. It needs the record of
+# devices, and only counts an address that a DHCP server or the gateway gave the device.
+# See "Kinds of devices" in deploy/README.md and crates/hushwatch-engine/src/profiles.rs.
+# [profiles]
+# enabled = true
+# tool = "zeek"                 # or "suricata": whose records are read, never both
+# file = "/etc/hushwatch/profiles.toml"   # your own rules and exceptions; mount it first
+# leave_out = ["maker"]         # job, maker, owner, seen-here: no rules from this source
+# reports_per_day = 50          # of all devices, also for "is not checked", and
+# reports_per_device = 10       # of one; more are only counted
+
 [rules.canary]
 # The UniFi gateway's honeypot, as evangress/wazuh-unifi-rules names it.
 wazuh_rules = ["100102"]

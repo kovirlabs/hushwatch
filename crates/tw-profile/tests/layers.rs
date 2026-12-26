@@ -426,3 +426,15 @@ fn an_amount_for_one_connection() {
     assert!(get(5_000).is_empty());
     assert_eq!(get(4_999), ["cam-little"]);
 }
+
+#[test]
+fn rules_for_a_device_that_has_another_name_now() {
+    let own = "schema = 1\nlayer = \"owner\"\n\
+        [[off]]\nrule = \"cam-no-login\"\nreason = \"an old one\"\nfor = { device = \"Front Door\" }\n\
+        [[off]]\nrule = \"cam-no-login\"\nreason = \"all\"\nfor = { kind = \"cam\" }\n";
+    let p = load(vec![cam()], Some(own)).unwrap();
+    assert!(p.for_nobody(["front door", "hall"]).is_empty());
+    assert_eq!(p.for_nobody(["hall"]), ["cam-no-login"]);
+    assert_eq!(p.for_nobody([]), ["cam-no-login"]);
+    assert!(load(vec![cam()], None).unwrap().for_nobody([]).is_empty());
+}

@@ -16,7 +16,8 @@
 //! **A notice is all there is.** [`Notice`] says which rule and why. It has no place for
 //! a vote, an action or a limit of something else.
 //!
-//! Nothing calls this crate yet. It writes no file, and never the owner's.
+//! `hushwatch-engine` holds connections against it if `[profiles]` is switched on. This
+//! crate writes no file, and never the owner's.
 
 #![forbid(unsafe_code)]
 
@@ -30,7 +31,7 @@ mod text;
 
 pub use check::check;
 pub use contact::{Contact, Place, Proof, Side, Site};
-pub use load::{Profiles, SHIPPED, Status, Text, folder};
+pub use load::{Kind, Profiles, SHIPPED, Status, Text, folder, kind, kinds, owner_file};
 pub use plan::{Counts, Device, Notice, Plan, Role, Strength};
 pub use rule::{Layer, Origin, Rule, Says, Source, State, When};
 

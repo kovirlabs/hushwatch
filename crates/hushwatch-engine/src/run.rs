@@ -4,6 +4,7 @@ use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::index::{Client, Doc, Stored, now_micros};
 use crate::page;
+use crate::profiles;
 use crate::reflex;
 use crate::respond::{self, Asker};
 use crate::rhythms;
@@ -193,6 +194,7 @@ struct Shared {
     respond: Option<Arc<respond::Counts>>,
     rhythms: Option<rhythms::Book>,
     reflex: Option<reflex::Book>,
+    profiles: Option<profiles::Book>,
     absence: Option<tw_signal::Watcher>,
     useful: Mutex<Useful>,
 }
@@ -303,6 +305,7 @@ impl Engine {
         };
         let rhythms = rhythms::open(&cfg)?;
         let reflex = reflex::open(&cfg)?;
+        let profiles = profiles::open(&cfg)?;
         let absence = series::absence(&cfg, series.as_ref())?;
         let shared = Arc::new(Shared {
             respond: asker.as_ref().map(Asker::counts),
@@ -312,6 +315,7 @@ impl Engine {
             series,
             rhythms,
             reflex,
+            profiles,
             absence,
             recorded: Mutex::new(Recorded {
                 places: places.clone(),
@@ -330,11 +334,13 @@ impl Engine {
             let counted = shared.series.as_ref().map_or(0, |b| b.last_line(&name));
             let regular = shared.rhythms.as_ref().map_or(0, |b| b.last_line(&name));
             let judged = shared.reflex.as_ref().map_or(0, |b| b.last_line(&name));
+            let held = shared.profiles.as_ref().map_or(0, |b| b.last_line(&name));
+            let known = [learned, recorded, counted, regular, judged, held];
             // Only Wazuh has a file for each day. The others are one that grows.
             let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
             let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
                 .max_line(i.max_line_bytes.unwrap_or(MAX_LINE))
-                .number_after(learned.max(recorded).max(counted).max(regular).max(judged))
+                .number_after(known.into_iter().max().unwrap_or(0))
                 .tell_start();
             if t.lost_place {
                 shared.lost_places.fetch_add(1, Relaxed);
@@ -550,6 +556,16 @@ impl Engine {
                             };
                             b.see(line, &rules, wall, began);
                         }
+                        // Only for its own reports: they go to nobody else here.
+                        if let (Some(b), Some(d)) = (&s.profiles, &s.devices) {
+                            let line = profiles::Line {
+                                input: &s.names[p.input],
+                                number: p.place.line,
+                                event: e,
+                                found: &found,
+                            };
+                            b.see(line, d, now, began);
+                        }
                         if let Some(a) = &mut asker {
                             a.offer(rules.proven(e), e, &found, now);
                         }
@@ -628,7 +644,14 @@ impl Engine {
             let client = Client::new(&cfg.index)?;
             threads.push(std::thread::spawn(move || {
                 if let Some(d) = &s.devices {
-                    page::run(d, &client, || lock(&s.sources).clone(), &s.stop);
+                    let more = || {
+                        let profiles = s.profiles.as_ref().map_or("off", profiles::Book::state);
+                        [
+                            ("sources", lock(&s.sources).clone()),
+                            ("profiles", profiles.into()),
+                        ]
+                    };
+                    page::run(d, &client, more, &s.stop);
                 }
             }));
         }
@@ -712,6 +735,7 @@ impl Shared {
             "respond": self.respond.as_ref().map(|c| c.status()),
             "rhythms": self.rhythms.as_ref().map(rhythms::Book::status),
             "reflex": self.reflex.as_ref().map(reflex::Book::status),
+            "profiles": self.profiles.as_ref().map(profiles::Book::status),
             "absence": self.absence.as_ref().map(tw_signal::Watcher::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
             "bytes_not_read_yet": *lock(&self.behind),
@@ -765,6 +789,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
     let mut regular: Option<rhythms::Handed> = None;
     let mut missed: Option<tw_signal::Handed> = None;
     let mut risen: Option<reflex::Handed> = None;
+    let mut unfit: Option<profiles::Handed> = None;
     let mut caught = CaughtUp::default();
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
@@ -839,6 +864,15 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 batch.found.extend(h.reports.iter().map(Doc::lasting));
                 reflected |= s.reflect(&h.reports);
                 regular = Some(h);
+            }
+        }
+        // Not told to reflex: these are only notes.
+        if let (Some(b), Some(d), true) = (&s.profiles, &s.devices, may_save) {
+            b.work(d, now_micros(), Instant::now(), ended);
+            if unfit.is_none() {
+                let h = b.reports(now_micros());
+                batch.found.extend(h.reports.iter().map(Doc::lasting));
+                unfit = Some(h);
             }
         }
         // After the others, whose reports it has just been told.
@@ -921,6 +955,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 b.work(Instant::now(), true);
             }
         }
+        if let (Some(b), Some(d), Some(h)) = (&s.profiles, &s.devices, unfit.take()) {
+            b.stored(h, Instant::now());
+            if ended && lock(&s.recorded).may_save() {
+                b.work(d, now_micros(), Instant::now(), true);
+            }
+        }
         if let (Some(a), Some(h)) = (&s.absence, missed.take()) {
             a.stored(&h);
             if ended {
@@ -956,6 +996,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 && s.series.as_ref().is_none_or(|b| b.saved_up_to(*t))
                 && s.rhythms.as_ref().is_none_or(|b| b.saved_up_to(*t))
                 && s.reflex.as_ref().is_none_or(|b| b.saved_up_to(*t))
+                && s.profiles.as_ref().is_none_or(|b| b.saved_up_to(*t))
             {
                 saved.insert(name, *p);
                 changed = true;
