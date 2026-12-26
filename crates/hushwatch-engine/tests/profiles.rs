@@ -282,6 +282,16 @@ fn what_can_be_forged_is_said_to_be() {
     let d = s.one();
     assert_eq!((d.confidence, d.observed), (Confidence::Medium, 2));
     assert!(d.summary.contains("data came back"), "{}", d.summary);
+
+    // Also if there are not twice as many.
+    let mut s = Sim::new();
+    for _ in 0..4 {
+        s.event(Format::ZeekConn, &v);
+    }
+    assert_eq!(s.one().observed, 4);
+    s.calls(CAMERA, &ip(9), 23);
+    let d = s.one();
+    assert_eq!((d.confidence, d.observed), (Confidence::Medium, 5));
 }
 
 #[test]
@@ -368,6 +378,44 @@ fn beyond_the_limits_it_is_counted_and_that_is_told() {
         (&v["reports"], &v["did_not_fit"], &v["more"]),
         (&json!(3), &json!(7), &json!(2))
     );
+}
+
+#[test]
+fn one_device_does_not_use_up_the_room_of_others() {
+    let set = Settings {
+        reports_per_device: 1,
+        ..Settings::default()
+    };
+    let mut s = Sim::with(set, tw_device::Settings::default(), |_| ());
+    s.lease(20);
+    s.kind(20, Some("camera"));
+    for n in [CAMERA, 20] {
+        s.calls(n, &ip(9), 23);
+        s.calls(n, &ip(9), 3389);
+    }
+    s.tell();
+    assert_eq!(s.of("profile_notice").len(), 2);
+    assert_eq!(s.of("profile_notices")[0].observed, 2);
+}
+
+#[test]
+fn forged_packets_take_no_room_from_what_is_sure() {
+    let set = Settings {
+        reports_per_day: 1,
+        reports_per_device: 1,
+        ..Settings::default()
+    };
+    let mut s = Sim::with(set, tw_device::Settings::default(), |_| ());
+    for port in [3389, 23] {
+        let v = s.conn(CAMERA, &ip(9), port, "S");
+        s.event(Format::ZeekConn, &v);
+    }
+    s.calls(CAMERA, &ip(9), 23);
+    s.tell();
+    let sure = |d: &&&Detection| d.confidence == Confidence::Medium;
+    let all = s.of("profile_notice");
+    assert_eq!((all.len(), all.iter().filter(sure).count()), (2, 1));
+    assert_eq!(s.of("profile_notices")[0].observed, 1);
 }
 
 #[test]
@@ -647,6 +695,10 @@ fn another_kind_and_none_take_effect_at_once() {
     s.kind(CAMERA, Some("camera"));
     s.calls(CAMERA, &ip(9), 23);
     s.one();
+    // A hypervisor may do that inside.
+    s.kind(CAMERA, Some("hypervisor"));
+    s.calls(CAMERA, &ip(9), 23);
+    assert_eq!(s.status()["events"]["noticed"], 1);
 }
 
 #[test]

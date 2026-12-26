@@ -9,7 +9,8 @@
 //! **One report** for a device, a rule and a day, by the time of the event. More of the
 //! same are counted in it; it is told again when there are twice as many, when there is
 //! more behind it, and once the day is over. There is a limit for a device and for all
-//! together; what is beyond it is counted, and that number is reported.
+//! together, and what can be forged has its own; what is beyond it is counted, and that
+//! number is reported.
 //!
 //! **Who is left out:** guests, also at the other end; an address that was only seen with
 //! a device, or that more than one is using; and what passes on the traffic of others.
@@ -96,7 +97,8 @@ pub struct Settings {
     /// Sources whose rules are all left out: `job`, `maker`, `owner`, `seen-here`.
     pub leave_out: Vec<Origin>,
     pub tool: Tool,
-    /// Reports in a day, of all devices and of one. What is beyond is only counted.
+    /// Reports in a day, of all devices and of one. What is beyond is only counted. Those
+    /// that somebody else can forge have as much room of their own.
     pub reports_per_day: usize,
     pub reports_per_device: usize,
 }
@@ -649,9 +651,11 @@ impl Book {
             }
             return;
         }
-        let its = |x: &&Key| x.0 == day && x.1 == d.mac;
-        let room = today.reports < self.set.reports_per_day
-            && i.found.keys().filter(its).count() < self.set.reports_per_device;
+        // Apart, so that nobody can use up the room for what is sure with forged packets.
+        let like = |f: &&Found| f.day == day && f.full == full;
+        let all = i.found.values().filter(like).count();
+        let its = i.found.values().filter(like).filter(|f| f.mac == d.mac);
+        let room = all < self.set.reports_per_day && its.count() < self.set.reports_per_device;
         if !room {
             today.more += 1;
             while i.kept.days.len() > DAYS {
