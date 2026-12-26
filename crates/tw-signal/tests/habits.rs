@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tw_event::{Event, Source};
 use tw_rules::Detection;
-use tw_signal::{Book, Habits, Key, Memory, Settings, Site, Witness, moving};
+use tw_signal::{Book, Feature, Habits, Key, Memory, Settings, Site, Witness, moving};
 
 type Told = Vec<(usize, Detection)>;
 
@@ -2119,4 +2119,80 @@ fn what_comes_in_meanwhile_changes_no_day_that_is_over() {
     let (told, kept) = play(true);
     assert_eq!(told.len(), 1, "{told:#?}");
     assert_eq!((told, kept), play(false));
+}
+
+/// The sensor and this machine share a clock that is ahead for a few hours, by 40 days or by
+/// more than series are kept. What is locked stays, days that never were say nothing, and
+/// what changes later is found on its day.
+#[test]
+fn a_clock_that_jumps_ahead_and_back() {
+    for ahead in [40, 400] {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let (book, m) = open(dir.path(), &[]);
+        let at = |d: i64| start + Duration::from_secs(d as u64 * 86_400);
+        let mut told = vec![];
+        let mut look = |d: i64, wall: i64, now: Instant| {
+            book.clock(wall, now);
+            for _ in 0..1000 {
+                if !m.look(&book, None, wall, now) {
+                    break;
+                }
+            }
+            let c = m.reports();
+            m.stored(&c);
+            told.extend(c.reports.into_iter().map(|r| (d, r)));
+        };
+        let day = |d: i64| {
+            // The engine tells it the time twice a second.
+            book.clock(START + d * DAY, at(d));
+            see(&book, d, at(d));
+            next(&book, d + 1, at(d + 1))
+        };
+        for d in 0..20 {
+            let wall = day(d);
+            look(d, wall, at(d + 1));
+        }
+        let first = |f: Value| f["habits"][0]["locked"][0]["first"].clone();
+        assert!(m.save());
+        let before = first(file(dir.path()));
+        assert!(before.is_object());
+        // For an hour and a half, on a day by which the last ones are over.
+        let wall = next(&book, 20 + ahead, at(20));
+        look(20, wall, at(20) + Duration::from_secs(300));
+        for d in 20..45 {
+            let wall = day(d);
+            look(d, wall, at(d + 1));
+            let judged = tw_signal_date(START + (d + 1) * DAY);
+            assert_eq!(m.status()["judged_to"], judged.as_str(), "{ahead}");
+        }
+        assert!(m.save());
+        assert_eq!(first(file(dir.path())), before, "{ahead}");
+        assert_eq!(told.len(), 1, "{ahead}: {told:#?}");
+        assert!((32..=37).contains(&told[0].0), "{ahead}: {}", told[0].0);
+        assert_eq!(told[0].1.entity, "addr:10.0.0.10");
+    }
+}
+
+/// What a person writes who has a report before him.
+#[test]
+fn devices_and_features_by_name() {
+    for s in ["10.0.0.10", "addr:10.0.0.10", "::ffff:10.0.0.10"] {
+        assert_eq!(Key::from_entity(s), Some(host(10)), "{s}");
+    }
+    assert_eq!(Key::from_entity("account:Ann"), Some(account("ann")));
+    for s in [
+        "",
+        "ann",
+        "account:",
+        "10.0.0",
+        "many:habit_changed",
+        "habits:places",
+    ] {
+        assert_eq!(Key::from_entity(s), None, "{s}");
+    }
+    for f in life::FEATURES {
+        assert_eq!(Feature::from_name(&f.name()), Some(f));
+    }
+    assert_eq!(Feature::BytesOut.name(), "bytes_out");
 }

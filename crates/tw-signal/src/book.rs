@@ -284,6 +284,7 @@ pub(crate) fn date(micros: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::Counts;
     use tw_event::Source;
 
     #[test]
@@ -308,5 +309,53 @@ mod tests {
         std::fs::remove_dir(b.dir.join("1.new")).unwrap();
         b.work(now, false);
         assert!(b.saved_up_to(now));
+    }
+
+    /// What decides about a day is all in the copy, also who was turned away. What comes
+    /// later is not.
+    #[test]
+    fn a_copy_says_the_same_and_stays_as_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let set = Settings {
+            hosts: 2,
+            ..Settings::default()
+        };
+        let site = Site {
+            internal: vec!["10.0.0.0/8".parse().unwrap()],
+            ..Site::default()
+        };
+        let b = Book::open(d.path(), set, site, now).unwrap();
+        let see = |line: u64, day: i64, host: u8| {
+            let v = serde_json::json!({"ts": 1, "uid": "C", "id.orig_p": 5000,
+                "id.orig_h": format!("10.0.0.{host}"), "id.resp_h": "198.51.100.1",
+                "id.resp_p": 443, "proto": "tcp", "history": "ShADadFf"});
+            let e = tw_ingest::read_line(tw_ingest::Format::ZeekConn, &v.to_string());
+            let mut e = e.unwrap();
+            e.ts_micros = Some(day * DAY + 1);
+            e.end_micros = e.ts_micros;
+            b.see(("a", line), "zeek", &e, 3 * DAY, now);
+        };
+        let days: Vec<(i64, u8)> = (1..3).flat_map(|d| (1..6).map(move |h| (d, h))).collect();
+        for (n, (day, host)) in days.into_iter().enumerate() {
+            see(n as u64 + 1, day, host);
+        }
+        let of = |s: &Store| {
+            let one = |(d, s): (&i64, &crate::store::Slot)| {
+                let (d, day) = (*d, s.day.copy());
+                assert!(!day.lost.is_empty() && !day.records.is_empty());
+                (d, day)
+            };
+            s.days.iter().map(one).collect::<Vec<_>>()
+        };
+        let copy = b.copy();
+        let before = of(&copy);
+        assert_eq!(before, of(&b.store()));
+        assert_eq!(copy.span(), b.store().span());
+        for n in 0..50 {
+            see(100 + n, 2, 1 + (n % 9) as u8);
+        }
+        assert_eq!(before, of(&copy));
+        assert_ne!(before, of(&b.store()));
     }
 }

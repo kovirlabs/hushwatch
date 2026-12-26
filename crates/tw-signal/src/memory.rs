@@ -26,13 +26,13 @@
 //! before it and what the file says, also when it is made up for later. The file is
 //! written in one step, and only what is in it is handed out.
 
-use crate::book::{Book, date};
+use crate::book::{Book, date, read as read_series};
 use crate::follow::Follow;
 use crate::key::{Feature, Key, Kind};
 use crate::range::{Clock, Day, Edge, Outside, Reference, date_of};
 use crate::store::{Series, Store};
 use crate::told::{ITEMS, TOGETHER, entity, list, plain, write_whole};
-use crate::{DAY, MINUTE};
+use crate::{DAY, MINUTE, Site};
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -796,6 +796,27 @@ impl State {
         self.habits.binary_search_by(|h| h.key.cmp(k))
     }
 
+    fn told(&self, k: &Key) -> Vec<&'static str> {
+        let all = [Class::Proved, Class::Loose].map(Class::rule).into_iter();
+        all.filter(|r| self.habit(k).is_ok() && !self.told_as(k, r).is_empty())
+            .collect()
+    }
+
+    /// Of which features something was told under this rule.
+    fn told_as(&self, k: &Key, rule: &str) -> Vec<Feature> {
+        let told = |f: Feature| self.notes.iter().any(|n| n.key == *k && n.feature == f);
+        let of = features(k.kind()).iter();
+        let mine = |f: &&(Feature, Class)| {
+            let part = explains(f.0);
+            match part {
+                // As the report says, unless there was one about these alone.
+                Some(by) if class_of(k.kind(), by).rule() == rule => told(by) && !told(f.0),
+                _ => f.1.rule() == rule && told(f.0),
+            }
+        };
+        of.filter(mine).map(|f| f.0).collect()
+    }
+
     /// Whether what was read from a file makes sense.
     fn sound(&self) -> bool {
         let locked = |h: &Habit| {
@@ -928,10 +949,34 @@ fn read(p: &Path) -> Result<Option<State>, String> {
 impl Memory {
     /// Reads what was locked and told. Whoever is a guest by now goes from it.
     pub fn open(state: &Path, set: Settings, book: &Book) -> Result<Memory, String> {
+        Memory::with(state, set, &book.store())
+    }
+
+    /// The same without the series' [`Book`], from what is in its files. For whoever
+    /// makes sure that no engine has them open.
+    pub fn without_book(
+        state: &Path,
+        set: Settings,
+        series: &crate::Settings,
+        site: &Site,
+    ) -> Result<Memory, String> {
+        Memory::with(state, set, &files(state, series, site)?)
+    }
+
+    fn with(state: &Path, set: Settings, store: &Store) -> Result<Memory, String> {
         let path = state.join(FILE);
         let _ = std::fs::remove_file(path.with_extension("new"));
-        let (mut s, mut bad) = (read(&path)?, 0);
-        let store = book.store();
+        if store.follow.any() {
+            // Put aside when there was nobody to leave out. It may name a guest.
+            let old = path.with_extension("bad");
+            match std::fs::remove_file(&old) {
+                Err(e) if e.kind() != ErrorKind::NotFound => {
+                    return Err(format!("{}: {e}", old.display()));
+                }
+                _ => {}
+            }
+        }
+        let (s, mut bad) = (read(&path)?, 0);
         if s.is_none() {
             bad = 1;
             // It may name guests.
@@ -946,7 +991,17 @@ impl Memory {
                 path.display()
             );
         }
-        let mut s = s.take().unwrap_or_default();
+        Memory::of(path, set, s.unwrap_or_default(), store, bad)
+    }
+
+    /// `s` is what was read.
+    fn of(
+        path: PathBuf,
+        set: Settings,
+        mut s: State,
+        store: &Store,
+        bad: u64,
+    ) -> Result<Memory, String> {
         s.version = VERSION;
         let mut changed = false;
         if !s.follow.covers(&store.follow) {
@@ -973,7 +1028,6 @@ impl Memory {
         }
         let (zone, kept) = (store.set.time_zone.clone(), store.set.days.into());
         store.set.zone()?;
-        drop(store);
         Ok(Memory {
             path,
             set,
@@ -1207,22 +1261,18 @@ impl Memory {
         wall: i64,
     ) -> Result<Vec<Hours>, String> {
         self.move_to(k, (who, why), wall, |s| {
-            let told = |f: Feature| s.notes.iter().any(|n| n.key == *k && n.feature == f);
-            let of = features(k.kind()).iter();
-            let mine = |f: &&(Feature, Class)| {
-                let part = explains(f.0);
-                match part {
-                    // As the report says, unless there was one about these alone.
-                    Some(by) if class_of(k.kind(), by).rule() == rule => told(by) && !told(f.0),
-                    _ => f.1.rule() == rule && told(f.0),
-                }
-            };
-            let all: Vec<Feature> = of.filter(mine).map(|f| f.0).collect();
+            let all = s.told_as(k, rule);
             if all.is_empty() {
                 return Err(format!("nothing was reported of {k} as {rule}"));
             }
             Ok(all)
         })
+    }
+
+    /// The rules under which something was reported of somebody that goes on, so that
+    /// [`Memory::accept`] can take it.
+    pub fn told(&self, k: &Key) -> Vec<&'static str> {
+        self.inner().state.told(k)
     }
 
     /// The same for features that are named one by one, whether or not they were
@@ -1387,6 +1437,108 @@ impl Memory {
             "bad_files": i.bad_files,
         })
     }
+}
+
+/// The series as they are in the files. None are needed to know who is left out.
+fn files(state: &Path, series: &crate::Settings, site: &Site) -> Result<Store, String> {
+    if state.join("series").is_dir() {
+        return read_series(state, series.clone(), site.clone());
+    }
+    Ok(Store::new(series.clone(), site.clone()))
+}
+
+impl Hours {
+    /// For people, with the name an order needs.
+    pub fn text(&self) -> String {
+        format!(
+            "{} ({}): {} hours of the last 14 days above what is usual, {} below",
+            name_of(self.feature),
+            self.feature.name(),
+            self.above,
+            self.below
+        )
+    }
+}
+
+/// What is locked and how far off everybody is, for somebody to look at; and who accepted
+/// a change, when and why. One line for each whose name contains `only`, and everything if it
+/// is that name or its address. Reads the file and changes nothing, also while an engine
+/// runs.
+pub fn habits(
+    state: &Path,
+    set: &Settings,
+    series: &crate::Settings,
+    site: &Site,
+    only: &str,
+) -> Result<String, String> {
+    use std::fmt::Write;
+    let path = state.join(FILE);
+    let s = read(&path)?.ok_or_else(|| format!("cannot understand {}", path.display()))?;
+    // Whoever was named a guest since then is not shown.
+    let m = Memory::of(path, set.clone(), s, &files(state, series, site)?, 0)?;
+    let i = m.inner();
+    let s = &i.state;
+    let own = match only.split_once(' ') {
+        Some(("host", a)) => Key::from_entity(a),
+        Some(("account", a)) => Key::from_entity(&format!("account:{a}")),
+        _ => Key::from_entity(only),
+    };
+    let whole = |k: &Key| own.as_ref() == Some(k);
+    // Whoever names one address means no other one that begins like it.
+    let is = |k: &Key| {
+        own.as_ref()
+            .map_or(k.to_string().contains(only), |o| o == k)
+    };
+    let mut out = String::new();
+    match s.day {
+        Some(d) => writeln!(out, "judged up to {}", date(d * DAY)),
+        None => writeln!(out, "no day is judged yet"),
+    }
+    .ok();
+    if let Some(k) = own.as_ref().filter(|k| s.habit(k).is_err()) {
+        let _ = writeln!(out, "{k}: nothing is locked");
+    }
+    for h in s.habits.iter().filter(|h| is(&h.key)) {
+        let Some(l) = h.locked.first() else { continue };
+        let day = |d: i64| date(d * DAY);
+        let _ = write!(
+            out,
+            "{}: locked with {} days from {} to {}",
+            h.key,
+            l.first.days,
+            day(l.first.from),
+            day(l.first.to)
+        );
+        let told = s.told(&h.key);
+        if !told.is_empty() {
+            let _ = write!(out, "; reported as {}", told.join(" and "));
+        }
+        if let Some(from) = h.locked.iter().filter_map(|l| l.anew).max() {
+            let _ = write!(out, "; learning anew from {} on", day(from));
+        }
+        out.push('\n');
+        if whole(&h.key) {
+            if h.now.is_empty() {
+                out += "  too little is known of the last days to say how far off it is\n";
+            }
+            for n in &h.now {
+                let _ = writeln!(out, "  {}", n.text());
+            }
+        }
+    }
+    for a in s.accepted.iter().filter(|a| is(&a.key)) {
+        let what: Vec<String> = a.what.iter().map(|h| h.feature.name()).collect();
+        let _ = writeln!(
+            out,
+            "{}: accepted at {} by {}: {} ({})",
+            a.key,
+            date(a.at / MINUTE * MINUTE),
+            a.who,
+            a.why,
+            what.join(", ")
+        );
+    }
+    Ok(out)
 }
 
 /// Whether the days before `day` would be found different by a reference that is not

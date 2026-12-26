@@ -173,7 +173,29 @@ impl Kind {
     }
 }
 
+impl Feature {
+    /// As it is written in files and orders, such as `bytes_out`.
+    pub fn name(self) -> String {
+        let v = serde_json::to_value(self).unwrap_or_default();
+        v.as_str().unwrap_or_default().into()
+    }
+
+    pub fn from_name(s: &str) -> Option<Feature> {
+        serde_json::from_value(s.into()).ok()
+    }
+}
+
 impl Key {
+    /// A device or an account as a person names it: an address, or what a report has in
+    /// `entity`, such as `addr:10.0.0.1` or `account:ann`.
+    pub fn from_entity(s: &str) -> Option<Key> {
+        if let Some(a) = s.strip_prefix("account:") {
+            return name(a).map(Key::Account);
+        }
+        let a: IpAddr = s.strip_prefix("addr:").unwrap_or(s).parse().ok()?;
+        Some(Key::Host(a.to_canonical()))
+    }
+
     pub fn kind(&self) -> Kind {
         match self {
             Key::Host(_) => Kind::Host,
