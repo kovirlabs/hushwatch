@@ -174,7 +174,7 @@ pub fn open(cfg: &Config, series: Option<&tw_signal::Book>) -> Result<Option<Boo
         // An order names somebody, too, and nobody is there to carry it out.
         clear(&dir, |_| true)?;
         if kept(cfg) {
-            offline(cfg)?.save();
+            Memory::leave_out(&cfg.state, cfg.habits.clone(), &cfg.series, &site(cfg))?;
         }
         return Ok(None);
     };

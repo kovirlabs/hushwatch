@@ -701,6 +701,26 @@ fn whoever_is_left_out_later_goes_from_all_files() {
     }
 }
 
+/// It is off by now, a guest was named, and he cannot be removed.
+#[test]
+fn it_does_not_start_while_a_guest_stays_in_the_file() {
+    let l = Lab::new(false);
+    seen_by_night(&l);
+    l.run(ON);
+    let guests = "[devices]\nguest_networks = ['10.0.0.10/32']\n";
+    let start = |more: &str| Engine::start(Config::read(&l.config(more)).unwrap());
+    // A folder in the way of the file that is written first.
+    std::fs::create_dir_all(l.state().join("habits.new").join("x")).unwrap();
+    let e = start(guests).err().expect("it started");
+    assert!(e.contains("habits.json"), "{e}");
+    assert!(l.habits()["habits"].to_string().contains(MOVES));
+    // With nobody to be removed it is no reason not to start.
+    start("").unwrap().stop();
+    std::fs::remove_dir_all(l.state().join("habits.new")).unwrap();
+    start(guests).unwrap().stop();
+    assert!(!l.habits()["habits"].to_string().contains(MOVES));
+}
+
 /// It may lead to Watch, together with something else, and nobody is asked for a block.
 #[test]
 fn nobody_acts_on_a_changed_habit() {

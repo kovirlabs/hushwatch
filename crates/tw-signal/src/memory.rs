@@ -1010,6 +1010,20 @@ fn read(p: &Path) -> Result<Option<State>, String> {
     Ok(s.filter(State::sound))
 }
 
+/// Removes what a write that was cut short left, and a file that was put aside when there was
+/// nobody to leave out: it may name a guest.
+fn tidy(path: &Path, follow: &Follow) -> Result<(), String> {
+    let _ = std::fs::remove_file(path.with_extension("new"));
+    if !follow.any() {
+        return Ok(());
+    }
+    let old = path.with_extension("bad");
+    match std::fs::remove_file(&old) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(format!("{}: {e}", old.display())),
+        _ => Ok(()),
+    }
+}
+
 impl Memory {
     /// Reads what was locked and told. Whoever is a guest by now goes from it.
     pub fn open(state: &Path, set: Settings, book: &Book) -> Result<Memory, String> {
@@ -1027,19 +1041,32 @@ impl Memory {
         Memory::with(state, set, &files(state, series, site)?)
     }
 
+    /// For an engine in which this is switched off: whoever is to be left out by now goes from
+    /// the files all the same. The series are only read if there may be somebody. `Err` if
+    /// somebody may still be in the file.
+    pub fn leave_out(
+        state: &Path,
+        set: Settings,
+        series: &crate::Settings,
+        site: &Site,
+    ) -> Result<(), String> {
+        let (path, follow) = (state.join(FILE), Follow::new(series, site));
+        tidy(&path, &follow)?;
+        if read(&path)?.is_some_and(|s| s.follow.covers(&follow)) {
+            return Ok(());
+        }
+        if Memory::without_book(state, set, series, site)?.save() {
+            return Ok(());
+        }
+        Err(format!(
+            "cannot write {}, and somebody who is to be left out by now may be in it",
+            path.display()
+        ))
+    }
+
     fn with(state: &Path, set: Settings, store: &Store) -> Result<Memory, String> {
         let path = state.join(FILE);
-        let _ = std::fs::remove_file(path.with_extension("new"));
-        if store.follow.any() {
-            // Put aside when there was nobody to leave out. It may name a guest.
-            let old = path.with_extension("bad");
-            match std::fs::remove_file(&old) {
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    return Err(format!("{}: {e}", old.display()));
-                }
-                _ => {}
-            }
-        }
+        tidy(&path, &store.follow)?;
         let (s, mut bad) = (read(&path)?, 0);
         if s.is_none() {
             bad = 1;
