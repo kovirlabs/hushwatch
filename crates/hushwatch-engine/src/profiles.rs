@@ -14,6 +14,12 @@
 //!
 //! **Who is left out:** guests, also at the other end; an address that was only seen with
 //! a device, or that more than one is using; and what passes on the traffic of others.
+//! One forged packet is enough for the last two, and a device can send it itself. So for a
+//! device that has a kind and is not checked, there is a report too: one for each reason
+//! and day, which no number of notices can keep out.
+//!
+//! **Surely its own** is only what was recorded with the hardware address of the device.
+//! Anything else gives a weak notice: a lease can be forged.
 //!
 //! **A mistake in the owner's file** stops all of this, also the shipped profiles:
 //! without the file, everything that he allowed in it would come back as a report. The
@@ -35,7 +41,7 @@ use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-use tw_device::{Device, Guests, Register, User, time_of};
+use tw_device::{Device, Guests, Register, User, Who, time_of};
 use tw_event::{Event, Mac, Source, clean};
 use tw_ingest::Format;
 use tw_profile::{
@@ -53,11 +59,15 @@ const LOOK: Duration = Duration::from_secs(60);
 const QUIET: i64 = 3600 * SECOND;
 /// Days for which it is known what was reported. Events are believed up to seven days back.
 const KEPT: i64 = 9;
+/// The clock has to go evenly for this long before anything is forgotten by it.
+const EVEN: Duration = Duration::from_secs(3600);
 /// Days that the status tells of.
 const DAYS: usize = 31;
 /// Other sides that are named in a report, and events shown in it.
 const PEERS: usize = 10;
 const SHOWN: usize = 3;
+/// Other devices that are named when an address is disputed.
+const OTHERS: usize = 5;
 /// Problems that are named in the report about the owner's file.
 const PROBLEMS: usize = 10;
 
@@ -98,7 +108,8 @@ pub struct Settings {
     pub leave_out: Vec<Origin>,
     pub tool: Tool,
     /// Reports in a day, of all devices and of one. What is beyond is only counted. Those
-    /// that somebody else can forge have as much room of their own.
+    /// that somebody else can forge have as much room of their own, and so have those that
+    /// a device is not checked, for all devices.
     pub reports_per_day: usize,
     pub reports_per_device: usize,
 }
@@ -191,7 +202,10 @@ struct Found {
     told: u64,
     told_full: bool,
     changed: i64,
-    /// The other sides.
+    /// The other sides: those with a complete connection, which make room for nobody, and
+    /// the others.
+    #[serde(default)]
+    reached: BTreeSet<String>,
     peers: BTreeSet<String>,
     more_peers: bool,
     events: Vec<Value>,
@@ -205,19 +219,30 @@ impl Found {
     }
 
     fn due(&self, wall: i64) -> bool {
-        self.told == 0
-            || self.full && !self.told_full
-            || self.n >= self.told.saturating_mul(2)
-            || self.n > self.told && over(self.day, self.changed, wall)
+        self.full && !self.told_full || again(self.n, self.told, self.day, self.changed, wall)
+    }
+
+    fn peer(&mut self, p: String, reached: bool) {
+        if self.reached.contains(&p) || !reached && self.peers.contains(&p) {
+            return;
+        }
+        let full = self.reached.len() + self.peers.len() >= PEERS;
+        if reached && self.reached.len() < PEERS {
+            if !self.peers.remove(&p) && full {
+                self.peers.pop_last();
+                self.more_peers = true;
+            }
+            self.reached.insert(p);
+        } else if full {
+            self.more_peers = true;
+        } else {
+            self.peers.insert(p);
+        }
     }
 
     fn report(&self) -> Detection {
         let mac = self.mac;
-        let name = match &self.label {
-            Some(l) => format!("\"{l}\" ({mac})"),
-            None => mac.to_string(),
-        };
-        let kind = tw_profile::kind(&self.kind).map_or(&*self.kind, |k| &*k.title);
+        let (name, kind) = (called(self.label.as_deref(), mac), title(&self.kind));
         let source = match (self.source, &self.link) {
             (Origin::Job, _) => "what such a device is for".into(),
             (Origin::Maker, Some(l)) => format!("a document of the maker, {l}"),
@@ -229,7 +254,8 @@ impl Found {
             1 => String::new(),
             n => format!(" This rule was not kept {n} times on this day."),
         };
-        let mut values: Vec<String> = self.peers.iter().cloned().collect();
+        let values = self.reached.iter().chain(&self.peers);
+        let mut values: Vec<String> = values.cloned().collect();
         if self.more_peers {
             values.push("and others".into());
         }
@@ -256,6 +282,112 @@ impl Found {
     }
 }
 
+fn called(label: Option<&str>, mac: Mac) -> String {
+    label.map_or(mac.to_string(), |l| format!("\"{l}\" ({mac})"))
+}
+
+fn title(kind: &str) -> &str {
+    tw_profile::kind(kind).map_or(kind, |k| &*k.title)
+}
+
+/// Why a device that has a kind is not held against it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Why {
+    PassesOnTraffic,
+    AddressDisputed,
+    AddressOnlySeen,
+    Ipv6AddressOnlySeen,
+    Ipv6NotToldFromGuests,
+    Routers,
+    IgnoredSources,
+    NoProfileForKind,
+}
+
+impl Why {
+    /// As it is counted.
+    fn name(self) -> &'static str {
+        match self {
+            Why::PassesOnTraffic => "passes_on_traffic",
+            Why::AddressDisputed => "address_disputed",
+            Why::AddressOnlySeen => "address_only_seen",
+            Why::Ipv6AddressOnlySeen => "ipv6_address_only_seen",
+            Why::Ipv6NotToldFromGuests => "ipv6_not_told_from_guests",
+            Why::Routers => "routers",
+            Why::IgnoredSources => "ignored_sources",
+            Why::NoProfileForKind => "no_profile_for_kind",
+        }
+    }
+
+    fn in_words(self, a: IpAddr) -> String {
+        match self {
+            Why::PassesOnTraffic => "it seems to pass on the traffic of others, because packets came from its hardware address with addresses from outside, or with a great many. One packet is enough for that, and anybody on the same network, and the device itself, can forge it. This ends 7 days after the last such packet, or if you name the device in `not_routers`".into(),
+            Why::AddressDisputed => format!("another hardware address uses its address {a} too, or somebody pretends that it does. One forged packet is enough for that. This ends about a day after the last such packet"),
+            Why::AddressOnlySeen => format!("its address {a} was only seen with it, and no DHCP server or gateway gave it to it. Reserve the address in the DHCP server and let the device ask for it"),
+            Why::Ipv6AddressOnlySeen => "over IPv6 no lease shows whose an address is, so what it does over IPv6 is not checked, only what it does over IPv4".into(),
+            Why::Ipv6NotToldFromGuests => "nothing tells its IPv6 address from that of a guest, so what it does over IPv6 is not checked, only what it does over IPv4".into(),
+            Why::Routers => "it is named in `routers` in the settings".into(),
+            Why::IgnoredSources => format!("its address {a} is in `ignore_sources` in the settings"),
+            Why::NoProfileForKind => "there is no profile for this kind".into(),
+        }
+    }
+}
+
+/// That a device was not checked, for one reason on one day.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Unchecked {
+    day: i64,
+    mac: Mac,
+    why: Why,
+    /// When the first one was. No other one of this device has the same.
+    at: i64,
+    /// The same, or that of the day before if it was so then.
+    since: i64,
+    label: Option<String>,
+    kind: String,
+    address: IpAddr,
+    /// Who else may be using the address.
+    others: BTreeSet<Mac>,
+    n: u64,
+    told: u64,
+    changed: i64,
+}
+
+impl Unchecked {
+    fn key(&self) -> (i64, Mac, Why) {
+        (self.day, self.mac, self.why)
+    }
+
+    fn report(&self) -> Detection {
+        let since = jiff::Timestamp::from_microsecond(self.since).unwrap_or_default();
+        let since = since.strftime("%Y-%m-%dT%H:%M:%SZ");
+        Detection {
+            rule: "profile_unchecked",
+            confidence: Confidence::Low,
+            entity: format!("mac:{}", self.mac),
+            ts_micros: self.at,
+            summary: format!(
+                "{} is set as \"{}\", but it is not checked whether what it does fits, since {since}: {}. Nothing was done, this is only a note",
+                called(self.label.as_deref(), self.mac),
+                title(&self.kind),
+                self.why.in_words(self.address)
+            ),
+            counted: "records that were not checked on this day",
+            observed: usize::try_from(self.n).unwrap_or(usize::MAX),
+            threshold: 1,
+            window_secs: DAY / SECOND,
+            weight: vec![],
+            values: self.others.iter().map(Mac::to_string).collect(),
+            evidence: vec![],
+        }
+    }
+}
+
+/// Whether to tell again of something that was seen `n` times.
+fn again(n: u64, told: u64, day: i64, changed: i64, wall: i64) -> bool {
+    n >= told.saturating_mul(2).max(1) || n > told && over(day, changed, wall)
+}
+
 /// Whether a day is over and nothing more comes for it.
 fn over(day: i64, changed: i64, wall: i64) -> bool {
     wall.div_euclid(DAY) > day && !(0..QUIET).contains(&wall.saturating_sub(changed))
@@ -271,6 +403,9 @@ struct Day {
     /// Of these, the ones for which there was no room in a report.
     more: u64,
     more_told: u64,
+    /// Records of devices that were not checked, for which there was no room either.
+    unchecked_more: u64,
+    unchecked_more_told: u64,
     changed: i64,
 }
 
@@ -281,6 +416,7 @@ struct Stored {
     guests: Guests,
     lines: BTreeMap<String, u64>,
     found: Vec<Found>,
+    unchecked: Vec<Unchecked>,
     days: BTreeMap<i64, Day>,
     /// The last day on which a mistake in the owner's file was reported.
     trouble_told: Option<i64>,
@@ -288,15 +424,23 @@ struct Stored {
 
 #[derive(Default)]
 struct Inner {
-    /// Without `found`, which is beside it.
+    /// Without `found` and `unchecked`, which are beside it.
     kept: Stored,
     found: BTreeMap<Key, Found>,
+    /// How many of these there are for a day, sure ones and others apart, and for a device.
+    all: BTreeMap<(i64, bool), usize>,
+    its: BTreeMap<(i64, Mac, bool), usize>,
+    unchecked: BTreeMap<(i64, Mac, Why), Unchecked>,
+    /// How the clock on the wall went with the other one, and since when it goes evenly.
+    clock: Option<(i64, Instant, Instant)>,
     /// The rules for a device, as long as it has this name and kind.
     plans: HashMap<Mac, (Option<String>, String, Arc<Plan>)>,
     /// Since the start.
     counts: Counts,
     left_out: BTreeMap<&'static str, u64>,
     not_checked: u64,
+    /// Notices that are weak only for this.
+    no_mac: u64,
     seen_before: u64,
     /// Rules of the owner for devices that are not there, and when that was looked up.
     for_nobody: Vec<String>,
@@ -324,7 +468,9 @@ pub struct Handed {
     pub reports: Vec<Detection>,
     /// With when it began, how often it was, and whether there was more behind it.
     told: Vec<(Key, i64, u64, bool)>,
+    unchecked: Vec<((i64, Mac, Why), i64, u64)>,
     more: Vec<(i64, u64)>,
+    unchecked_more: Vec<(i64, u64)>,
     trouble: Option<i64>,
 }
 
@@ -393,12 +539,13 @@ impl Book {
         };
         if !kept.guests.covers(&site.guests) {
             // Nobody can tell any more whether one of these was a guest.
-            if !kept.found.is_empty() {
+            if !kept.found.is_empty() || !kept.unchecked.is_empty() {
                 eprintln!(
                     "hushwatch-engine: other guests are named than before; which devices did not fit their kind until now is forgotten"
                 );
             }
             kept.found.clear();
+            kept.unchecked.clear();
             unsaved = Some(now);
         }
         kept.guests = site.guests.clone();
@@ -420,6 +567,17 @@ impl Book {
         }
         let found = std::mem::take(&mut kept.found).into_iter();
         let found = found.map(|f| (f.key(), f)).collect();
+        let unchecked = std::mem::take(&mut kept.unchecked).into_iter();
+        let unchecked = unchecked.map(|u| (u.key(), u)).collect();
+        let mut inner = Inner {
+            kept,
+            found,
+            unchecked,
+            hurry: unsaved.is_some(),
+            unsaved,
+            ..Inner::default()
+        };
+        inner.count();
         Ok(Book {
             file,
             inside: tw_profile::Site {
@@ -428,13 +586,7 @@ impl Book {
             set,
             site,
             profiles,
-            inner: Mutex::new(Inner {
-                kept,
-                found,
-                hurry: unsaved.is_some(),
-                unsaved,
-                ..Inner::default()
-            }),
+            inner: Mutex::new(inner),
         })
     }
 
@@ -511,30 +663,132 @@ impl Book {
         c: &Contact,
         times: (i64, i64, Instant),
     ) {
+        if self.unsure_ipv6(i, r, e, c, times) {
+            return;
+        }
         if c.ends.iter().any(|a| self.guest(e, *a)) {
             *i.left_out.entry("guests").or_default() += 1;
             return;
         }
         if within(&self.site.ignore, c.ends[0]) {
             *i.left_out.entry("ignored_sources").or_default() += 1;
+            let users = r.users_of(c.ends[0], times.0);
+            for d in users.filter(|_| did(c, Side::Began)) {
+                self.unchecked(i, d, Why::IgnoredSources, c.ends[0], &[], times);
+            }
             return;
         }
         for side in [Side::Began, Side::Asked] {
             let a = c.ends[side as usize];
-            let Some((d, its_own)) = self.device(i, r, a, self.vlan(e), times.0) else {
+            let tell = did(c, side).then_some(times);
+            let Some((d, its_own)) = self.device(i, r, a, self.vlan(e), times.0, tell) else {
                 continue;
             };
             let plan = i.plan(profiles, d);
+            if !plan.unknown_kinds.is_empty() {
+                let why = Why::NoProfileForKind;
+                *i.left_out.entry(why.name()).or_default() += 1;
+                if tell.is_some() {
+                    self.unchecked(i, d, why, a, &[], times);
+                }
+            }
             for n in plan.look(c, side, its_own, &mut i.counts) {
-                let full = n.strength == Strength::Full;
+                let complete = n.strength == Strength::Full;
+                let own = mac_of(e, side) == Some(d.mac);
+                i.no_mac += u64::from(complete && !own);
                 let seen = Seen {
-                    what: in_words(c, side, full),
+                    what: in_words(c, side, complete, own),
                     peer: format!("{} {}", c.peer(side), port(c)),
                     event: shown(e, c),
+                    complete,
+                    full: complete && own,
                 };
                 self.note(i, d, &n, seen, times);
             }
         }
+    }
+
+    /// Whether this is a connection over IPv6 of which nobody can tell whether guests have
+    /// part in it. Who else is at its ends does not matter then, and nothing is said of them.
+    fn unsure_ipv6(
+        &self,
+        i: &mut Inner,
+        r: &Register,
+        e: &Event,
+        c: &Contact,
+        times: (i64, i64, Instant),
+    ) -> bool {
+        let who = c.ends.map(|a| self.site.guests.who(Some(a), self.vlan(e)));
+        if !c.ends[0].is_ipv6() || who.iter().any(|w| *w != Who::Unsure) {
+            return false;
+        }
+        let why = Why::Ipv6NotToldFromGuests;
+        *i.left_out.entry(why.name()).or_default() += 1;
+        for side in [Side::Began, Side::Asked] {
+            let m = mac_of(e, side).filter(|_| did(c, side));
+            if let Some(d) = m.and_then(|m| r.get(m)) {
+                self.unchecked(i, d, why, c.ends[side as usize], &[], times);
+            }
+        }
+        true
+    }
+
+    /// Writes down that a device was not checked, if it has a kind.
+    fn unchecked(
+        &self,
+        i: &mut Inner,
+        d: &Device,
+        why: Why,
+        address: IpAddr,
+        others: &[Mac],
+        (at, wall, now): (i64, i64, Instant),
+    ) {
+        let Some(kind) = &d.kind else { return };
+        let day = at.div_euclid(DAY);
+        i.unsaved.get_or_insert(now);
+        let key = (day, d.mac, why);
+        if let Some(u) = i.unchecked.get_mut(&key) {
+            u.n += 1;
+            u.changed = wall;
+            for m in others {
+                if u.others.len() < OTHERS {
+                    u.others.insert(*m);
+                }
+            }
+            return;
+        }
+        let of_day = i
+            .unchecked
+            .range((day, Mac([0; 6]), Why::PassesOnTraffic)..);
+        let of_day = of_day.take_while(|(k, _)| k.0 == day).count();
+        if of_day >= self.set.reports_per_day {
+            let today = i.kept.days.entry(day).or_default();
+            today.unchecked_more += 1;
+            today.changed = wall;
+            i.few_days();
+            return;
+        }
+        // The index tells reports of a device apart by their time.
+        let mut first = at;
+        while (i.unchecked.values()).any(|u| u.mac == d.mac && u.at == first) {
+            first += 1;
+        }
+        let before = i.unchecked.get(&(day - 1, d.mac, why));
+        let u = Unchecked {
+            day,
+            mac: d.mac,
+            why,
+            at: first,
+            since: before.map_or(at, |u| u.since),
+            label: d.label.as_deref().map(|l| clean(l, 64)),
+            kind: clean(kind, 64),
+            address,
+            others: others.iter().take(OTHERS).copied().collect(),
+            n: 1,
+            told: 0,
+            changed: wall,
+        };
+        i.unchecked.insert(key, u);
     }
 
     /// A finding of another detector. What that one reports stays as it is.
@@ -562,7 +816,7 @@ impl Book {
             *i.left_out.entry(not).or_default() += 1;
             return;
         }
-        let Some((d, its_own)) = self.device(i, r, a, self.vlan(e), times.0) else {
+        let Some((d, its_own)) = self.device(i, r, a, self.vlan(e), times.0, Some(times)) else {
             return;
         };
         let place = match found.rule == "host_sweep" && !self.site.sweeps_outside {
@@ -577,13 +831,19 @@ impl Book {
             );
             // Without the addresses, among which there can be guests.
             let event = json!({"finding": found.rule, "observed": found.observed, "counted": found.counted});
-            let peer = found.rule.to_string();
-            self.note(i, d, &n, Seen { what, peer, event }, times);
+            let seen = Seen {
+                what,
+                peer: found.rule.into(),
+                event,
+                complete: false,
+                full: false,
+            };
+            self.note(i, d, &n, seen, times);
         }
     }
 
     /// The device with this address if it has a kind, and whether what it does is surely
-    /// its own.
+    /// its own. If not, that is written down where `tell` is given.
     fn device<'r>(
         &self,
         i: &mut Inner,
@@ -591,30 +851,53 @@ impl Book {
         a: IpAddr,
         vlan: Option<u16>,
         at: i64,
+        tell: Option<(i64, i64, Instant)>,
     ) -> Option<(&'r Device, bool)> {
-        let mut not = |why| *i.left_out.entry(why).or_default() += 1;
         let (d, why) = match r.user_of(a, vlan, at) {
             User::Sure(d) => (d, None),
-            User::Seen(d) => (d, Some("address_only_seen")),
-            User::PassesOn(d) => (d, Some("passes_on_traffic")),
+            User::Seen(d) if a.is_ipv6() => (d, Some(Why::Ipv6AddressOnlySeen)),
+            User::Seen(d) => (d, Some(Why::AddressOnlySeen)),
+            User::PassesOn(d) => (d, Some(Why::PassesOnTraffic)),
             User::Disputed => {
-                not("address_disputed");
+                let why = Why::AddressDisputed;
+                *i.left_out.entry(why.name()).or_default() += 1;
+                if let Some(times) = tell {
+                    // Nobody can tell which one of them it was.
+                    let all: Vec<&Device> = r.users_of(a, at).collect();
+                    for d in &all {
+                        let others = all.iter().map(|o| o.mac).filter(|m| *m != d.mac);
+                        let others: Vec<Mac> = others.take(OTHERS).collect();
+                        self.unchecked(i, d, why, a, &others, times);
+                    }
+                }
                 return None;
             }
             // Everybody outside is one of these.
             User::Guest | User::Unknown => {
                 if within(&self.site.internal, a) {
-                    not("no_device_known");
+                    // Of the routers in the settings, the register says nothing.
+                    let mut routers = r.users_of(a, at).peekable();
+                    let why = match routers.peek() {
+                        Some(_) => Why::Routers.name(),
+                        None => "no_device_known",
+                    };
+                    *i.left_out.entry(why).or_default() += 1;
+                    if let Some(times) = tell {
+                        routers.for_each(|d| self.unchecked(i, d, Why::Routers, a, &[], times));
+                    }
                 }
                 return None;
             }
         };
         if d.kind.is_none() {
-            not("no_kind_set");
+            *i.left_out.entry("no_kind_set").or_default() += 1;
             return None;
         }
         if let Some(why) = why {
-            not(why);
+            *i.left_out.entry(why.name()).or_default() += 1;
+            if let Some(times) = tell {
+                self.unchecked(i, d, why, a, &[], times);
+            }
         }
         Some((d, why.is_none()))
     }
@@ -627,7 +910,7 @@ impl Book {
         seen: Seen,
         (at, wall, now): (i64, i64, Instant),
     ) {
-        let full = n.strength == Strength::Full;
+        let full = seen.full;
         let day = at.div_euclid(DAY);
         let key = (day, d.mac, n.rule.to_string());
         i.unsaved.get_or_insert(now);
@@ -637,30 +920,27 @@ impl Book {
         if let Some(f) = i.found.get_mut(&key) {
             f.n += 1;
             f.changed = wall;
-            if f.peers.len() < PEERS {
-                f.peers.insert(seen.peer);
-            } else {
-                f.more_peers |= !f.peers.contains(&seen.peer);
-            }
-            if full && !f.full {
+            f.peer(seen.peer, seen.complete);
+            let more = full && !f.full;
+            if more {
                 (f.full, f.what) = (true, seen.what);
                 f.events.truncate(SHOWN - 1);
             }
             if f.events.len() < SHOWN {
                 f.events.push(seen.event);
             }
+            if more {
+                i.counted(day, d.mac, false, -1);
+                i.counted(day, d.mac, true, 1);
+            }
             return;
         }
         // Apart, so that nobody can use up the room for what is sure with forged packets.
-        let like = |f: &&Found| f.day == day && f.full == full;
-        let all = i.found.values().filter(like).count();
-        let its = i.found.values().filter(like).filter(|f| f.mac == d.mac);
-        let room = all < self.set.reports_per_day && its.count() < self.set.reports_per_device;
-        if !room {
+        let all = i.all.get(&(day, full)).copied().unwrap_or(0);
+        let its = i.its.get(&(day, d.mac, full)).copied().unwrap_or(0);
+        if all >= self.set.reports_per_day || its >= self.set.reports_per_device {
             today.more += 1;
-            while i.kept.days.len() > DAYS {
-                i.kept.days.pop_first();
-            }
+            i.few_days();
             return;
         }
         today.reports += 1;
@@ -670,7 +950,7 @@ impl Book {
         while taken(first) {
             first += 1;
         }
-        let f = Found {
+        let mut f = Found {
             day,
             mac: d.mac,
             rule: n.rule.into(),
@@ -686,14 +966,15 @@ impl Book {
             told: 0,
             told_full: false,
             changed: wall,
-            peers: [seen.peer].into(),
+            reached: BTreeSet::new(),
+            peers: BTreeSet::new(),
             more_peers: false,
             events: vec![seen.event],
         };
+        f.peer(seen.peer, seen.complete);
         i.found.insert(key, f);
-        while i.kept.days.len() > DAYS {
-            i.kept.days.pop_first();
-        }
+        i.counted(day, d.mac, full, 1);
+        i.few_days();
     }
 
     /// Saves if it is due; `all` is for the end. What is known about a device goes when
@@ -709,15 +990,33 @@ impl Book {
         drop(r);
         let mut i = self.lock();
         i.with_a_kind = labels.len();
-        let before = i.found.len();
+        let named = |i: &Inner| {
+            let others = i.unchecked.values().map(|u| 1 + u.others.len());
+            i.found.len() + others.sum::<usize>()
+        };
+        let before = named(&i);
         i.found.retain(|(_, mac, _), _| here.contains(mac));
+        i.unchecked.retain(|(_, mac, _), _| here.contains(mac));
+        for u in i.unchecked.values_mut() {
+            u.others.retain(|m| here.contains(m));
+        }
         i.plans.retain(|mac, _| here.contains(mac));
-        if i.found.len() < before {
+        if named(&i) < before {
             i.unsaved.get_or_insert(now);
             i.hurry = true;
         }
-        let today = wall.div_euclid(DAY);
-        i.found.retain(|_, f| today - f.day <= KEPT || f.n > f.told);
+        // A clock that jumps ahead and comes back must not make it forget what was told.
+        if i.even(wall, now) {
+            let before = named(&i);
+            let today = wall.div_euclid(DAY);
+            i.found.retain(|_, f| today - f.day <= KEPT || f.n > f.told);
+            i.unchecked
+                .retain(|_, u| today - u.day <= KEPT || u.n > u.told);
+            if named(&i) < before {
+                i.unsaved.get_or_insert(now);
+            }
+        }
+        i.count();
         let look = i
             .looked
             .is_none_or(|t| now.saturating_duration_since(t) >= LOOK);
@@ -766,10 +1065,35 @@ impl Book {
             h.told.push((k.clone(), f.at, f.n, f.full));
             h.reports.push(f.report());
         }
+        for (k, u) in &i.unchecked {
+            if again(u.n, u.told, u.day, u.changed, wall) {
+                h.unchecked.push((*k, u.at, u.n));
+                h.reports.push(u.report());
+            }
+        }
         for (day, d) in &i.kept.days {
-            let again = d.more >= d.more_told.saturating_mul(2).max(1)
-                || d.more > d.more_told && over(*day, d.changed, wall);
-            if !again {
+            let (n, told) = (d.unchecked_more, d.unchecked_more_told);
+            if n > 0 && again(n, told, *day, d.changed, wall) {
+                h.unchecked_more.push((*day, n));
+                h.reports.push(Detection {
+                    rule: "profile_unchecked_more",
+                    confidence: Confidence::Low,
+                    entity: "network".into(),
+                    ts_micros: day * DAY,
+                    summary: format!(
+                        "{n} more records of devices with a kind were not checked on this day, beyond the {} reports about that for which there is room",
+                        self.set.reports_per_day
+                    ),
+                    counted: "records without a report of their own",
+                    observed: usize::try_from(n).unwrap_or(usize::MAX),
+                    threshold: self.set.reports_per_day,
+                    window_secs: DAY / SECOND,
+                    weight: vec![],
+                    values: vec![],
+                    evidence: vec![],
+                });
+            }
+            if d.more == 0 || !again(d.more, d.more_told, *day, d.changed, wall) {
                 continue;
             }
             h.more.push((*day, d.more));
@@ -828,9 +1152,19 @@ impl Book {
                 (f.told, f.told_full) = (n, full);
             }
         }
+        for (k, at, n) in h.unchecked {
+            if let Some(u) = i.unchecked.get_mut(&k).filter(|u| u.at == at) {
+                u.told = n;
+            }
+        }
         for (day, n) in h.more {
             if let Some(d) = i.kept.days.get_mut(&day) {
                 d.more_told = n;
+            }
+        }
+        for (day, n) in h.unchecked_more {
+            if let Some(d) = i.kept.days.get_mut(&day) {
+                d.unchecked_more_told = n;
             }
         }
         if h.trouble.is_some() {
@@ -906,14 +1240,57 @@ impl Book {
             "events": i.counts,
             "left_out": i.left_out,
             "not_checked": i.not_checked,
+            "without_its_hardware_address": i.no_mac,
             "seen_before": i.seen_before,
-            "reports_waiting": i.found.values().filter(|f| f.told == 0).count(),
+            "reports_waiting": i.found.values().filter(|f| f.told == 0).count()
+                + i.unchecked.values().filter(|u| u.told == 0).count(),
             "save_errors": i.save_errors,
         })
     }
 }
 
 impl Inner {
+    /// Counts anew how many reports there are.
+    fn count(&mut self) {
+        (self.all, self.its) = Default::default();
+        for f in self.found.values() {
+            *self.all.entry((f.day, f.full)).or_default() += 1;
+            *self.its.entry((f.day, f.mac, f.full)).or_default() += 1;
+        }
+    }
+
+    fn counted(&mut self, day: i64, mac: Mac, full: bool, by: isize) {
+        let all = self.all.entry((day, full)).or_default();
+        *all = all.saturating_add_signed(by);
+        let its = self.its.entry((day, mac, full)).or_default();
+        *its = its.saturating_add_signed(by);
+    }
+
+    fn few_days(&mut self) {
+        while self.kept.days.len() > DAYS {
+            self.kept.days.pop_first();
+        }
+    }
+
+    /// Whether the clock on the wall went as evenly as the other one for long enough.
+    fn even(&mut self, wall: i64, now: Instant) -> bool {
+        let since = match self.clock {
+            Some((w, t, since)) => {
+                let went = now.saturating_duration_since(t).as_micros();
+                let went = i64::try_from(went).unwrap_or(i64::MAX);
+                let off = wall.saturating_sub(w).saturating_sub(went);
+                if off.unsigned_abs() < 60 * SECOND.unsigned_abs() {
+                    since
+                } else {
+                    now
+                }
+            }
+            None => now,
+        };
+        self.clock = Some((wall, now, since));
+        now.saturating_duration_since(since) >= EVEN
+    }
+
     /// The rules for a device, which has a kind.
     fn plan(&mut self, profiles: &Profiles, d: &Device) -> Arc<Plan> {
         let kind = d.kind.clone().unwrap_or_default();
@@ -943,8 +1320,10 @@ impl Inner {
 
 fn pack(i: &mut Inner) -> serde_json::Result<Vec<u8>> {
     i.kept.found = i.found.values().cloned().collect();
+    i.kept.unchecked = i.unchecked.values().cloned().collect();
     let b = serde_json::to_vec(&i.kept);
     i.kept.found.clear();
+    i.kept.unchecked.clear();
     i.writing = i.unsaved.take();
     i.hurry = false;
     b
@@ -955,6 +1334,24 @@ struct Seen {
     what: String,
     peer: String,
     event: Value,
+    /// Whether the connection was complete, and whether it is also sure whose it was.
+    complete: bool,
+    full: bool,
+}
+
+/// The hardware address that a record shows for this side.
+fn mac_of(e: &Event, side: Side) -> Option<Mac> {
+    let l = e.link?;
+    match side {
+        Side::Began => l.src_mac,
+        Side::Asked => l.dst_mac,
+    }
+}
+
+/// Whether the device on this side did anything that a rule could be about. Being asked
+/// is not its doing, and what goes to everybody reaches no other machine.
+fn did(c: &Contact, side: Side) -> bool {
+    (side == Side::Began || c.proof != Proof::Unanswered) && c.place(side) != Place::Nobody
 }
 
 fn port(c: &Contact) -> String {
@@ -975,7 +1372,7 @@ fn names(c: &Contact) -> String {
 }
 
 /// What the device on this side did.
-fn in_words(c: &Contact, side: Side, full: bool) -> String {
+fn in_words(c: &Contact, side: Side, complete: bool, own: bool) -> String {
     let place = match c.place(side) {
         Place::Inside => "inside",
         Place::Outside => "outside",
@@ -992,9 +1389,15 @@ fn in_words(c: &Contact, side: Side, full: bool) -> String {
         Proof::Answered => "there was an answer",
         Proof::Unanswered => "nobody answered",
     };
-    match (side, full) {
+    match (side, complete) {
         (Side::Began, true) => {
-            format!("it began a connection to {peer} ({place}), {port}{about}, and {came}")
+            let sure = match own {
+                true => "",
+                false => {
+                    "; the record does not show its hardware address, so it may have been another device"
+                }
+            };
+            format!("it began a connection to {peer} ({place}), {port}{about}, and {came}{sure}")
         }
         (Side::Began, false) => format!(
             "it began a connection to {peer} ({place}), {port}{about}, and {came}; somebody else can forge this"
