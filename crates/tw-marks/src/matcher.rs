@@ -7,7 +7,7 @@ use crate::never::Never;
 use crate::parse::{Format, Report};
 use crate::seen::{End, Exchange, Seen, Way};
 use crate::set::{Facts, NEVER, Set, Space, address};
-use crate::store::Note;
+use crate::store::{Fetch, Note};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -115,15 +115,25 @@ pub struct Status {
     pub missing: BTreeMap<String, String>,
     /// New lists that were refused since the last good one.
     pub refused: BTreeMap<String, Note>,
+    /// What the program that fetches says of each list.
+    pub fetched: BTreeMap<String, Fetch>,
     pub counts: Counts,
+}
+
+/// The lists in memory with what is known of them. A copy shares the lists, so it costs
+/// next to nothing, however long they are.
+#[derive(Clone, Default)]
+pub struct Lists {
+    pub(crate) all: Vec<Arc<Loaded>>,
+    pub(crate) missing: BTreeMap<String, String>,
+    pub(crate) refused: BTreeMap<String, Note>,
+    pub(crate) fetched: BTreeMap<String, Fetch>,
 }
 
 pub struct Matcher {
     pub(crate) set: Arc<Settings>,
     pub(crate) never: Arc<Never>,
-    pub(crate) lists: Vec<Loaded>,
-    pub(crate) missing: BTreeMap<String, String>,
-    pub(crate) refused: BTreeMap<String, Note>,
+    pub(crate) lists: Lists,
     pub(crate) counts: Counts,
 }
 
@@ -336,9 +346,7 @@ impl Matcher {
         Ok(Matcher {
             set: Arc::new(set),
             never,
-            lists: vec![],
-            missing: BTreeMap::new(),
-            refused: BTreeMap::new(),
+            lists: Lists::default(),
             counts: Counts::default(),
         })
     }
@@ -357,7 +365,7 @@ impl Matcher {
     pub fn look(&mut self, e: &Event, now: i64) -> Vec<Hit> {
         self.counts.events += 1;
         let mut out = vec![];
-        if self.lists.iter().all(|l| l.set.len() == 0) {
+        if self.lists.all.iter().all(|l| l.set.len() == 0) {
             return out;
         }
         let s = Seen::of(e, self.set.max_names);
@@ -369,7 +377,7 @@ impl Matcher {
             .map(|e| e.map(|e| Some(e).filter(|e| outside(e.address))));
         let (way, host) = self.way(&s);
         let now = u32::try_from(now / SECOND).unwrap_or(0);
-        for list in &self.lists {
+        for list in &self.lists.all {
             let mut l = Look {
                 set: &self.set,
                 never: &self.never,
@@ -442,19 +450,61 @@ impl Matcher {
         }
     }
 
+    /// The lists as they are, to hand them to another matcher with the same settings.
+    pub fn lists(&self) -> Lists {
+        self.lists.clone()
+    }
+
+    /// Goes on with other lists. The numbers stay. Returns those until now: to let go of
+    /// the last copy of a long list takes time, which should not be where events wait.
+    #[must_use = "let go of it where no event waits"]
+    pub fn take(&mut self, new: Lists) -> Lists {
+        std::mem::replace(&mut self.lists, new)
+    }
+
+    pub fn counts(&self) -> &Counts {
+        &self.counts
+    }
+
+    pub fn status(&self, now: i64) -> Status {
+        self.lists.status(now, self.counts.clone())
+    }
+
+    /// The local list in memory, from its entries.
+    pub(crate) fn local(&self, all: Vec<Entry>, version: u64, as_of: i64) -> Loaded {
+        local::load(all, version, as_of, &self.set, &self.never)
+    }
+}
+
+impl Lists {
     /// Puts a list in, or in the place of the one with the same name.
     pub(crate) fn put(&mut self, l: Loaded) {
         self.missing.remove(&l.name);
-        match self.lists.iter_mut().find(|x| x.name == l.name) {
+        let l = Arc::new(l);
+        match self.all.iter_mut().find(|x| x.name == l.name) {
             Some(x) => *x = l,
-            None => self.lists.push(l),
+            None => self.all.push(l),
         }
     }
 
-    /// Numbers only: no mark, no address and no name of a list's content.
-    pub fn status(&self, now: i64) -> Status {
+    /// What came of looking whether a list has changed. Its name if it has.
+    pub(crate) fn now(&mut self, name: &str, x: Result<Option<Loaded>, String>) -> Option<String> {
+        match x {
+            Ok(Some(x)) => {
+                self.put(x);
+                return Some(name.into());
+            }
+            Ok(None) => self.missing.remove(name),
+            Err(e) => self.missing.insert(name.into(), e),
+        };
+        None
+    }
+
+    /// Numbers only: no mark, no address and no name of a list's content. It goes through
+    /// all marks, so for long lists it is better asked of a copy.
+    pub fn status(&self, now: i64, counts: Counts) -> Status {
         let seconds = u32::try_from(now / SECOND).unwrap_or(0);
-        let one = |l: &Loaded| {
+        let one = |l: &Arc<Loaded>| {
             let live = l.set.live(seconds);
             ListStatus {
                 name: l.name.clone(),
@@ -470,15 +520,11 @@ impl Matcher {
             }
         };
         Status {
-            lists: self.lists.iter().map(one).collect(),
+            lists: self.all.iter().map(one).collect(),
             missing: self.missing.clone(),
             refused: self.refused.clone(),
-            counts: self.counts.clone(),
+            fetched: self.fetched.clone(),
+            counts,
         }
-    }
-
-    /// The local list in memory, from its entries.
-    pub(crate) fn local(&self, all: Vec<Entry>, version: u64, as_of: i64) -> Loaded {
-        local::load(all, version, as_of, &self.set, &self.never)
     }
 }

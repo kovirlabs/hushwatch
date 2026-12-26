@@ -446,3 +446,185 @@ fn the_old_file_is_not_written_over() {
     assert!(old == before);
     assert!(std::fs::read(&p).unwrap() != before);
 }
+
+const FEODO: &str =
+    "\"first_seen_utc\",\"dst_ip\",\"dst_port\",\"c2_status\",\"last_online\",\"malware\"\n";
+
+fn feodo(n: u32) -> String {
+    let one = |i: u32| {
+        format!(
+            "\"2026-12-01 10:00:00\",\"198.18.{}.{}\",\"8443\",\"online\",\"2026-12-25\",\"Made Up\"\n",
+            i / 256,
+            i % 256
+        )
+    };
+    let all: String = (0..n).map(one).collect();
+    format!("# made up\n{FEODO}{all}")
+}
+
+/// After the takedowns there was nobody left to list. That is no error of the source.
+#[test]
+fn feodo_tracker_may_become_empty_and_others_not() {
+    let l = store(settings(&[
+        ("feodo", Format::FeodoCsv),
+        ("ssl", Format::SslblAddressCsv),
+    ]));
+    let s = &l.store;
+    let offer = |name, c: &str| s.offer(name, c.as_bytes(), NOW, false).unwrap().verdict;
+    assert_eq!(offer("feodo", &feodo(300)), Verdict::Taken);
+    // What is no empty list: nothing, a page, one cut in its heading, or full of mistakes.
+    for bad in ["", "<html>\n", "# made up\n", &FEODO[..40]] {
+        assert_eq!(offer("feodo", bad), Verdict::Refused(Refusal::Format));
+    }
+    let private = feodo(5).replace("198.18.", "10.0.");
+    assert_eq!(offer("feodo", &private), Verdict::Refused(Refusal::Empty));
+    assert_eq!(offer("feodo", &feodo(0)), Verdict::Taken);
+    let m = s.load();
+    assert!(!m.status(NOW).missing.contains_key("feodo"));
+    assert_eq!(marks(&m, "feodo"), Some(0));
+    assert_eq!(offer("feodo", &feodo(300)), Verdict::Taken);
+    let ssl = "# Firstseen,DstIP,DstPort\n";
+    let one = format!("{ssl}2026-12-20 10:00:00,198.18.0.1,8443\n");
+    assert_eq!(offer("ssl", &one), Verdict::Taken);
+    assert_eq!(offer("ssl", ssl), Verdict::Refused(Refusal::Empty));
+}
+
+/// The source says that the last good one is still what it has, so no newer one is refused.
+#[test]
+fn unchanged_ends_a_refusal() {
+    let l = store(set());
+    offer(&l.store, &ips(0, 1000), 0);
+    offer(&l.store, &ips(0, 1), 1);
+    assert_eq!(l.store.note("ips").refused, 1);
+    l.store.unchanged("ips", NOW + 2 * DAY).unwrap();
+    let n = l.store.note("ips");
+    assert_eq!(
+        (n.refused, n.why, n.unchanged_at),
+        (0, None, Some(NOW + 2 * DAY))
+    );
+}
+
+/// Whoever can write into the folder must not be able to stop the one who reads it.
+#[cfg(unix)]
+#[test]
+fn pipes_links_and_folders_are_not_read() {
+    let l = store(set());
+    offer(&l.store, &ips(0, 200), 0);
+    let p = |n: &str| l.dir.path().join(n);
+    std::fs::rename(p("ips.list"), p("elsewhere")).unwrap();
+    std::fs::remove_file(p("ips.note")).unwrap();
+    let made = |n: &str| {
+        let r = Command::new("mkfifo").arg(p(n)).status();
+        assert!(r.unwrap().success());
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let load = || {
+        let dir = l.dir.path().to_path_buf();
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let s = Store::open(&dir, set()).unwrap();
+            let _ = tx.send(s.load().status(NOW).missing);
+        });
+        rx.recv_timeout(Duration::from_secs(10)).expect("it waits")
+    };
+    for n in ["ips.list", "ips.note", "local.json"] {
+        made(n);
+    }
+    let m = load();
+    assert!(m.contains_key("ips") && m.contains_key("local"), "{m:?}");
+    std::fs::remove_file(p("ips.list")).unwrap();
+    std::os::unix::fs::symlink(p("elsewhere"), p("ips.list")).unwrap();
+    std::fs::remove_file(p("ips.note")).unwrap();
+    std::fs::remove_file(p("local.json")).unwrap();
+    std::fs::create_dir(p("local.json")).unwrap();
+    let m = load();
+    assert_ne!(m["ips"], tw_marks::NEVER_FETCHED);
+    assert!(m.contains_key("local"));
+    // Nor is anything written through a link that waits under the name of a new file.
+    std::fs::remove_file(p("ips.list")).unwrap();
+    std::fs::write(p("precious"), "mine").unwrap();
+    std::os::unix::fs::symlink(p("precious"), p("ips.list.new")).unwrap();
+    assert_eq!(offer(&l.store, &ips(0, 7), 0), Verdict::Taken);
+    assert_eq!(std::fs::read(p("precious")).unwrap(), b"mine");
+}
+
+/// The lists that are fetched and the owner's own are in two folders, and the first may not
+/// even be there.
+#[test]
+fn two_folders() {
+    let d = tempfile::tempdir().unwrap();
+    let (feeds, own) = (d.path().join("feeds"), d.path().join("own"));
+    let s = Store::reading(&feeds, &own, set()).unwrap();
+    let mut m = s.load();
+    assert!(!feeds.exists() && !own.exists());
+    assert_eq!(m.status(NOW).missing["ips"], tw_marks::NEVER_FETCHED);
+    let w = Wanted {
+        mark: "bad.example",
+        by: "me",
+        why: "x",
+        ..Wanted::default()
+    };
+    s.add(w, NOW).unwrap();
+    let writer = Store::open(&feeds, set()).unwrap();
+    writer
+        .offer("ips", ips(0, 3).as_bytes(), NOW, false)
+        .unwrap();
+    assert_eq!(s.refresh(&mut m), ["ips", "local"]);
+    assert_eq!(marks(&m, "local"), Some(1));
+    assert!(own.join("local.json").exists() && !feeds.join("local.json").exists());
+    // What lies in the folder of the fetched ones is not the owner's word.
+    std::fs::copy(own.join("local.json"), feeds.join("local.json")).unwrap();
+    s.remove("bad.example").unwrap();
+    s.refresh(&mut m);
+    assert_eq!(marks(&m, "local"), Some(0));
+}
+
+/// Lists go from one matcher to another without being copied, and the numbers stay.
+#[test]
+fn lists_are_handed_over() {
+    let l = store(set());
+    offer(&l.store, &ips(0, 200), 0);
+    let mut loader = l.store.load();
+    let mut running = Matcher::new(set()).unwrap();
+    let e = conn("198.18.0.1", 22, "tcp", DONE);
+    assert!(running.look(&e, NOW).is_empty());
+    let old = running.take(loader.lists());
+    assert_eq!(running.look(&e, NOW).len(), 1);
+    drop(old);
+    offer(&l.store, &ips(100, 200), 0);
+    l.store.refresh(&mut loader);
+    assert_eq!(running.look(&e, NOW).len(), 1);
+    drop(running.take(loader.lists()));
+    assert!(running.look(&e, NOW).is_empty());
+    let c = running.status(NOW).counts;
+    assert_eq!((c.events, c.hit), (4, 2));
+}
+
+/// What the program that fetches remembers for a list: whoever reads finds all or nothing.
+#[test]
+fn what_is_known_of_the_fetching() {
+    use tw_marks::Fetch;
+    let l = store(set());
+    assert_eq!(l.store.fetch("ips"), None);
+    let f = Fetch {
+        tried_at: NOW,
+        etag: Some("\"a\"".into()),
+        problem: Some("the server answered 403".into()),
+        ..Fetch::default()
+    };
+    l.store.write_fetch("ips", &f).unwrap();
+    assert_eq!(l.store.fetch("ips"), Some(f));
+    assert!(l.store.write_fetch("other", &Fetch::default()).is_err());
+    std::fs::write(l.dir.path().join("ips.fetch"), "{").unwrap();
+    assert_eq!(l.store.fetch("ips"), None);
+    // By this the program knows that what it remembers is about the list that is there.
+    assert_eq!(l.store.version("ips"), None);
+    offer(&l.store, &ips(0, 7), 0);
+    let v = l.store.version("ips").unwrap();
+    offer(&l.store, &ips(0, 8), 0);
+    assert_ne!(l.store.version("ips"), Some(v));
+    let p = l.dir.path().join("ips.list");
+    let b = std::fs::read(&p).unwrap();
+    std::fs::write(&p, &b[..b.len() - 1]).unwrap();
+    assert_eq!(l.store.version("ips"), None);
+}

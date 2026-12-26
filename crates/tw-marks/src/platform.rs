@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::Path;
+pub use tw_device::open_plain;
 
 /// Makes new and renamed files in a directory durable.
 #[cfg(unix)]
