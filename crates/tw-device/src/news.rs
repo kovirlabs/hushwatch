@@ -6,9 +6,11 @@
 //! nothing that was not stored is taken for told.
 
 use crate::device::{Days, LONG};
+use crate::tell::Kind;
 use crate::{DAY, SECOND};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Instant;
 use tw_event::Mac;
@@ -126,6 +128,8 @@ pub(crate) enum What {
     /// It is in two places, or suddenly passes on the traffic of others.
     Conflict,
     Name,
+    /// It was not seen for long, and is there again.
+    Returned,
     /// Devices found no place.
     Full,
 }
@@ -138,6 +142,7 @@ impl What {
             What::Service => "new_service",
             What::Conflict => "device_conflict",
             What::Name => "new_destination",
+            What::Returned => "device_returned",
             What::Full => "devices_full",
         }
     }
@@ -251,6 +256,23 @@ impl State {
         self.stored = self.stored.max(version);
         self.handed = Some(now);
     }
+}
+
+/// A device came back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Back {
+    /// When it was last seen before.
+    pub(crate) before: i64,
+    pub(crate) came: i64,
+    /// When it was reported.
+    pub(crate) told: Option<i64>,
+    /// In between it was seen, but only in what can be forged.
+    pub(crate) forged: bool,
+    /// The inputs that knew the device from before and showed it now, but had been
+    /// silent themselves. For all they know it was there all the time. For each kind of
+    /// line, as an input may say nothing of names and go on about connections.
+    #[serde(default)]
+    pub(crate) silent: BTreeSet<(String, Kind)>,
 }
 
 /// Whether a report that began at `start` covers `t`.
@@ -490,6 +512,13 @@ pub(crate) struct News {
     /// The same for its destinations, once more: it was away for so long that
     /// they were forgotten.
     pub(crate) again: Option<i64>,
+    /// When a completed connection last showed it, or 0. Whatever proves less
+    /// can be sent by anybody, also in the name of a device that is away.
+    pub(crate) proven: i64,
+    /// It is back after a long absence, and this is not yet told, or only just.
+    pub(crate) back: Option<Back>,
+    /// When each input first showed the device, for each [`Kind`] of line.
+    pub(crate) first: BTreeMap<String, [Option<i64>; 3]>,
     /// That its learning is over was noted.
     pub(crate) learned: bool,
     pub(crate) routes: Routes,

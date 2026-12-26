@@ -236,6 +236,7 @@ UniFi's events, and reports what is new about them, log only:
 | `new_contact` | a device reached another one inside for the first time |
 | `new_service` | a device answers on a port for the first time. From port 32768 up, only the first one |
 | `device_conflict` | a device is in two places at once, begins to pass on traffic of others, or uses the address of another one without a lease |
+| `device_returned` | a device is there again that was not seen for 30 days (`back_days` under `[devices]`; 0 switches it off). Also one that in all that time was only in packets that anybody can forge, and now makes a connection. One with a made-up address is forgotten after 7 days (`made_up_days`) unless it is confirmed, and is then a `new_device` |
 | `new_destination` | a device with a single purpose asked for a new name; for others this is off |
 | `devices_learned` | the learning is over for these devices: go through what they did |
 | `devices_full` | there was no place for some devices; what they are goes unnoticed |

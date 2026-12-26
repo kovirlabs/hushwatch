@@ -8,19 +8,22 @@
 //! | `device_conflict` | it is in two places, or begins to pass on traffic | the device and a day |
 //! | `device_conflict` | addresses used by another device than before | all of a day |
 //! | `new_destination` | names it has not asked for before, if it has a single purpose | the device and a day |
+//! | `device_returned` | it was not seen for `back_days`, and is there again | the device and a day |
 //! | `devices_learned` | whose learning is over | all of a week |
 //! | `devices_full` | there was no place for a device | a day |
 
 use crate::device::{Days, Device, HELD, How, LONG, NamedBy, To, Whose, day_of};
 use crate::guests::link_local;
 use crate::news::{
-    self, Basis, COVERS, Case, Fact, Gate, Group, Item, Known, Routes, Take, Unclear, What, Where,
-    between, covers,
+    self, Back, Basis, COVERS, Case, Fact, Gate, Group, Item, Known, Routes, Take, Unclear, What,
+    Where, between, covers,
 };
 use crate::register::{Contact, End, Pass, Register};
 use crate::{DAY, SECOND};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use tw_event::{Event, Mac, proto};
@@ -38,6 +41,10 @@ const FEW: usize = 5;
 const ROUTER_DAYS: u8 = 3;
 /// If an input is silent for longer, what is usual there is learned anew.
 const AWAY: i64 = 15 * DAY;
+/// A return that only a silent source and strangers have seen waits so long for one
+/// that listened and knew the device. Whoever does not see it within a week sees it
+/// too seldom for its silence to say something.
+const WAITS: i64 = 7 * DAY;
 /// From here on ports are drawn at random.
 const RANDOM: u16 = 32768;
 /// A report that grows is stored again after this long.
@@ -46,7 +53,8 @@ const AGAIN: Duration = Duration::from_secs(300);
 const VALUES: usize = 20;
 
 /// What a line can tell of. Each is learned for itself, for each input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
     Lease = 0,
     Contact = 1,
@@ -88,6 +96,15 @@ pub(crate) fn basis_of_names(e: &Event) -> Basis {
     } else {
         Basis::Packet
     }
+}
+
+/// When this input first showed the device in such a line, which may be this one.
+fn shown(d: &mut Device, p: &Pass) -> i64 {
+    if !d.news.first.contains_key(p.input) {
+        d.news.first.insert(p.input.into(), [None; 3]);
+    }
+    let first = d.news.first.get_mut(p.input);
+    first.map_or(p.t, |f| *f[p.kind as usize].get_or_insert(p.t))
 }
 
 fn plural(n: u64, one: &str, more: &str) -> String {
@@ -171,11 +188,99 @@ impl Register {
         }
     }
 
+    /// Tells that a device is there again after `away` or longer. Call it before
+    /// the line is noted.
+    ///
+    /// Anybody can send lone packets in the name of a device that is away. So a
+    /// completed connection is compared with the last one of these, too, and what
+    /// was forged in between does not hide it. A line without its hardware address
+    /// was laid to it because of an IP address, which somebody else may use by now:
+    /// it neither proves nor tells anything here.
+    pub(crate) fn returned(d: &mut Device, p: &Pass, away: i64) {
+        if d.news.first.is_empty() {
+            // A record from before this was noted: they all knew it.
+            let all = d.lines.keys().map(|i| (i.clone(), [Some(0); 3]));
+            d.news.first = all.collect();
+        }
+        let first = shown(d, p);
+        let own = p.shows(d.mac);
+        let sure = p.basis.sure() && own;
+        let proven = d.news.proven;
+        if sure {
+            d.news.proven = proven.max(p.end);
+        }
+        if away == 0 {
+            return;
+        }
+        // For a day something better may still come, up to a connection. What only a
+        // silent source and strangers have seen is no news after a week.
+        let over = |b: &mut Back| match b.told {
+            Some(t) => p.t - t >= COVERS,
+            None => !b.silent.is_empty() && p.t - b.came >= WAITS,
+        };
+        d.news.back.take_if(over);
+        // A connection is told when it ends, and may have gone on for weeks.
+        let began = p.event.ts_micros.map_or(p.t, |t| t.min(p.t));
+        let gone = |last: i64| began - last >= away;
+        let forged = !gone(d.last);
+        if !forged || d.news.back.is_none() && sure && proven != 0 && gone(proven) {
+            d.news.back = Some(Back {
+                before: if forged { proven } else { d.last },
+                came: p.t,
+                told: None,
+                forged,
+                silent: BTreeSet::new(),
+            });
+        }
+        let Some(b) = &mut d.news.back else { return };
+        // Whether this input had shown the device before it was away.
+        let knew = first <= b.before;
+        let by = (p.input.to_string(), p.kind);
+        if b.told.is_none() && knew && !p.open {
+            b.silent.insert(by.clone());
+        }
+        if !p.open || !(own || p.basis == Basis::Told) {
+            return;
+        }
+        // Then it may not have been the device that was silent, and only one who
+        // listened and knew it can say it. It stays open for that one.
+        let doubt = b.told.is_none() && !b.silent.is_empty();
+        if doubt && (!knew || b.silent.contains(&by)) {
+            return;
+        }
+        b.told.get_or_insert(p.t);
+        let days = plural(((b.came - b.before) / DAY).max(0) as u64, "day", "days");
+        let since = crate::list::day(day_of(b.before));
+        let (how, between) = match b.forged {
+            true => (
+                " in a completed connection",
+                "; in between there was only what can be forged",
+            ),
+            false => ("", ""),
+        };
+        let item = Item {
+            key: "back".into(),
+            text: format!("not seen{how} for {days}, since {since}{between}"),
+            basis: p.basis,
+            doubt: false,
+            macs: vec![],
+            addrs: vec![],
+            seen: seen(p, None, None, None),
+        };
+        news::add(&mut d.news.cases, What::Returned, p.t, COVERS, Some(item));
+    }
+
     /// Prepares a new record for its reports.
     pub(crate) fn begin(&self, d: &mut Device, p: &Pass) {
+        shown(d, p);
         let n = &mut d.news;
         n.since = Some(self.watched);
         (n.basis, n.at) = (p.basis, p.t);
+        n.proven = if p.basis.sure() && p.shows(d.mac) {
+            p.end
+        } else {
+            0
+        };
         if self.set.routers.contains(&d.mac) {
             return;
         }
@@ -994,6 +1099,7 @@ impl Register {
                 plural(n, "service", "services")
             ),
             What::Conflict => format!("{who} {first}"),
+            What::Returned => format!("{} is back: {first}", self.portrait(d)),
             What::Name => format!(
                 "{who}, which has a single purpose, asked for {} for the first time: {first}",
                 plural(n, "name", "names")
@@ -1023,6 +1129,7 @@ impl Register {
             What::Service => ("new services", 1),
             What::Conflict => ("places at once", 1),
             What::Name => ("new names", 1),
+            What::Returned => ("returns", 1),
             What::Full => ("events", 1),
         };
         let certain = c.what == What::Conflict && sure > 0;

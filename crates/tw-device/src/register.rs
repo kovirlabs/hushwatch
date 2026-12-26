@@ -172,7 +172,7 @@ pub struct Register {
 
 /// One line on its way through the register.
 pub(crate) struct Pass<'a> {
-    input: &'a str,
+    pub(crate) input: &'a str,
     line: u64,
     pub(crate) event: &'a Event,
     /// When it began and was last seen.
@@ -183,8 +183,19 @@ pub(crate) struct Pass<'a> {
     pub(crate) fresh: Vec<(Mac, bool)>,
     /// What it proves.
     pub(crate) basis: Basis,
-    /// Whether its input is known for long enough to say what is new there.
+    /// What it can tell of, and whether its input has been heard about that for long
+    /// enough to say what is new.
+    pub(crate) kind: Kind,
     pub(crate) open: bool,
+}
+
+impl Pass<'_> {
+    /// Whether the line has the hardware address of the device, and not only an IP
+    /// address that it had.
+    pub(crate) fn shows(&self, m: Mac) -> bool {
+        let link = self.event.link.unwrap_or_default();
+        [link.src_mac, link.dst_mac].contains(&Some(m))
+    }
 }
 
 /// One end of a connection.
@@ -661,6 +672,7 @@ impl Register {
             now,
             fresh: vec![],
             basis: Basis::Told,
+            kind: Kind::Contact,
             open: false,
         };
         let new_line = match self.general.it.lines.get_mut(input) {
@@ -675,10 +687,12 @@ impl Register {
             }
         };
         if let Some(d) = &e.dhcp {
-            p.open = self.hear(input, Kind::Lease, p.end, now);
+            p.kind = Kind::Lease;
+            p.open = self.hear(input, p.kind, p.end, now);
             self.dhcp(&mut p, new_line, d, e.link.and_then(|l| l.vlan));
         } else if let Some(c) = &e.client {
-            p.open = self.hear(input, Kind::Lease, p.end, now);
+            p.kind = Kind::Lease;
+            p.open = self.hear(input, p.kind, p.end, now);
             let who = [(c.host_name.as_deref(), NamedBy::Itself)];
             let names = [who[0], (c.alias.as_deref(), NamedBy::Gateway)];
             let who = self.who(c.addr.map(folded), None);
@@ -688,13 +702,15 @@ impl Register {
                 self.told(&mut p, new_line, m, c.addr, None, &names);
             }
         } else if let Some(c) = contact(e) {
-            p.open = self.hear(input, Kind::Contact, p.end, now);
+            p.kind = Kind::Contact;
+            p.open = self.hear(input, p.kind, p.end, now);
             p.basis = c.basis;
             self.connection(&mut p, new_line, &c);
         } else if matches!(e.kind.as_str(), "dns" | "ssl" | "tls" | "http")
             && matches!(e.source, Source::Zeek | Source::Suricata)
         {
-            p.open = self.hear(input, Kind::Name, p.end, now);
+            p.kind = Kind::Name;
+            p.open = self.hear(input, p.kind, p.end, now);
             p.basis = tell::basis_of_names(e);
             self.names(&mut p, new_line, e);
         }
@@ -712,7 +728,8 @@ impl Register {
         m: Mac,
         create: bool,
     ) -> Option<&mut Device> {
-        if !self.devices.contains_key(&m) {
+        let new = !self.devices.contains_key(&m);
+        if new {
             if !create {
                 return None;
             }
@@ -745,6 +762,7 @@ impl Register {
         }
         let (watched, reports) = (self.watched, self.set.reports);
         let forgotten = i64::from(self.set.destination_days) * DAY;
+        let away = i64::from(self.set.back_days) * DAY;
         let d = self.devices.get_mut(&m)?;
         let fresh = match p.fresh.iter().find(|f| f.0 == m) {
             Some(f) => f.1,
@@ -755,6 +773,9 @@ impl Register {
                 if fresh {
                     d.touch(p.now);
                     let d = &mut d.it;
+                    if reports && !new {
+                        Register::returned(d, p, away);
+                    }
                     d.lines.insert(p.input.into(), p.line);
                     d.events += 1;
                     if reports && p.t - d.last >= forgotten {
