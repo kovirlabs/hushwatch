@@ -22,7 +22,9 @@ cp deploy/env.example deploy/.env     # then set the address and the senders
 deploy/start.sh                       # add --dashboard for the stock dashboard
 ```
 
-`start.sh` can be run again at any time. It makes passwords and certificates
+`start.sh` can be run again at any time. It makes a new manager only if its settings,
+decoders or rules have changed; syslog sent in that moment is lost. If a run
+fails, run it again. It makes passwords and certificates
 once, under `deploy/local/`, which Git ignores and other users of the machine
 cannot open. The search page takes the user `reader` and the password in
 `deploy/local/secrets/reader_password`. From another machine, go through SSH:
@@ -489,13 +491,19 @@ are stored as alerts with these fields:
 
 | Field | Meaning |
 | --- | --- |
-| `rule.id` | 100622 allowed, 100623 blocked or rejected, 100624 anything else, such as address translation |
+| `rule.id` | 100622 or 100625 allowed, 100623 or 100626 blocked or rejected, 100624 anything else, such as address translation |
 | `data.unifi_firewall_policy` | the name of the policy, if the gateway sends it |
 | `data.unifi_firewall_rule`, `data.unifi_firewall_action` | chain, action and number, such as `LAN_WAN-D-10004`; `A` allowed, `D` or `B` blocked, `R` rejected |
 | `data.srcip`, `data.srcport`, `data.dstip`, `data.dstport`, `data.protocol` | the connection; ICMP has no ports |
 | `data.device_inbound_interface`, `data.device_outbound_interface` | where it came in and went out; missing if that is the gateway itself |
 
-On the search page, `rule.groups: unifi_firewall` finds all of them.
+On the search page, `rule.groups: unifi_firewall` finds all of them, and
+`unifi_firewall_allowed` or `unifi_firewall_blocked` those.
+
+Older gateways write `kernel:` before the entry. If nothing before `IN=` has a space
+there, as in `kernel: [WAN_LOCAL-D-4000] IN=eth4`, one of Wazuh's own decoders reads the
+line: the alert is 100625 or 100626, and `data.action` holds the tag and the policy
+instead of the fields for them and for the interfaces.
 
 **What to switch on in UniFi:**
 
@@ -516,8 +524,8 @@ On the search page, `rule.groups: unifi_firewall` finds all of them.
   compared with every model and version. A line that no decoder knows is dropped
   without a trace, because the manager keeps no archive. To see what the gateway
   sends: `sudo tcpdump -ni any -A udp port 514 | grep DESCR=`
-- Older gateways that write `kernel:` and no name of the policy: Wazuh's own rules
-  take these and store nothing.
+- After `kernel:`, in the short form above: ICMP and whatever else has no ports, which
+  the manager drops itself, and entries that are neither allowed nor blocked.
 
 **What it costs.** One alert for each entry, however many there are. Log the policies
 you want to look something up in, and not "allow all": the entries take space from
