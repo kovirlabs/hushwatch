@@ -628,3 +628,83 @@ fn what_is_known_of_the_fetching() {
     std::fs::write(&p, &b[..b.len() - 1]).unwrap();
     assert_eq!(l.store.version("ips"), None);
 }
+
+/// The head of a list's file is only what somebody wrote there. A file that says it is
+/// longer than any list may be is refused before anything of it is read.
+#[test]
+fn a_file_that_says_it_is_huge_is_not_read() {
+    let l = store(Settings {
+        max_bytes: 1 << 20,
+        ..set()
+    });
+    offer(&l.store, &ips(0, 200), 0);
+    let mut running = l.store.load();
+    let p = l.dir.path().join("ips.list");
+    let good = std::fs::read_to_string(&p).unwrap();
+    let head: serde_json::Value = serde_json::from_str(good.lines().next().unwrap()).unwrap();
+    for bytes in [(1 << 20) + 1, 1 << 40, u64::MAX - 40, u64::MAX] {
+        let mut h = head.clone();
+        h["bytes"] = bytes.into();
+        let line = format!("{h}\n");
+        std::fs::write(&p, &line).unwrap();
+        // Holes take no room on the disk, so the file can be as long as it says.
+        let long = (line.len() as u64).saturating_add(bytes).min(1 << 41);
+        let f = std::fs::File::options().write(true).open(&p).unwrap();
+        let sparse = f.set_len(long).is_ok();
+        assert!(sparse || bytes > 1 << 20);
+        let start = std::time::Instant::now();
+        assert_eq!(l.store.version("ips"), None);
+        let m = l.store.load().status(NOW).missing;
+        assert!(m["ips"].contains("larger than"), "{bytes}: {m:?}");
+        l.store.refresh(&mut running);
+        assert_eq!(marks(&running, "ips"), Some(200));
+        assert!(start.elapsed() < Duration::from_secs(5), "it was read");
+    }
+    // It does not keep a good one out.
+    assert_eq!(offer(&l.store, &ips(0, 7), 0), Verdict::Taken);
+    assert_eq!(marks(&l.store.load(), "ips"), Some(7));
+}
+
+/// The lock is a file of the store's own, or there is none.
+#[cfg(unix)]
+#[test]
+fn a_lock_that_is_no_plain_file_is_refused() {
+    let l = store(set());
+    let p = |n: &str| l.dir.path().join(n);
+    let lock = p("lock");
+    let try_it = |what: &str| {
+        let (dir, (tx, rx)) = (l.dir.path().to_path_buf(), std::sync::mpsc::channel());
+        std::thread::spawn(move || {
+            let s = Store::open(&dir, set()).unwrap();
+            let w = Wanted {
+                mark: "bad.example",
+                by: "me",
+                why: "x",
+                ..Wanted::default()
+            };
+            let list = s.offer("ips", ips(0, 3).as_bytes(), NOW, false);
+            let _ = tx.send([list.is_err(), s.add(w, NOW).is_err()]);
+        });
+        let r = rx.recv_timeout(Duration::from_secs(10));
+        assert_eq!(r.expect("it waits"), [true; 2], "{what}");
+    };
+    std::os::unix::fs::symlink(p("elsewhere"), &lock).unwrap();
+    try_it("a link to nothing");
+    assert!(!p("elsewhere").exists(), "a file was made through the link");
+    std::fs::write(p("elsewhere"), "mine").unwrap();
+    try_it("a link to a file");
+    std::fs::remove_file(&lock).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&lock)
+            .status()
+            .unwrap()
+            .success()
+    );
+    try_it("a pipe");
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    try_it("a folder");
+    std::fs::remove_dir(&lock).unwrap();
+    assert_eq!(offer(&l.store, &ips(0, 3), 0), Verdict::Taken);
+}

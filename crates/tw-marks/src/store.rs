@@ -11,7 +11,7 @@ use crate::local::{self, Entry, Wanted};
 use crate::matcher::{Loaded, Matcher};
 use crate::never::Never;
 use crate::parse::{Format, Report, Useless, parse};
-use crate::platform::{open_plain, sync_dir};
+use crate::platform::{open_lock, open_plain, sync_dir};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -171,7 +171,8 @@ fn open(p: &Path) -> Result<Option<File>, String> {
 /// Reads no more than `max` bytes; `None` if there are more.
 fn read(from: impl Read, max: usize) -> io::Result<Option<Vec<u8>>> {
     let mut b = vec![];
-    from.take(max as u64 + 1).read_to_end(&mut b)?;
+    from.take((max as u64).saturating_add(1))
+        .read_to_end(&mut b)?;
     Ok((b.len() <= max).then_some(b))
 }
 
@@ -208,10 +209,7 @@ impl Store {
     /// Only one program at a time writes. Readers need no lock.
     fn lock(dir: &Path) -> Result<File, String> {
         let p = dir.join("lock");
-        let mut o = File::options();
-        // Reading too: a pipe under this name would wait for a reader.
-        let o = o.create(true).truncate(false).read(true).write(true);
-        let f = o.open(&p);
+        let f = open_lock(&p);
         let f = f.map_err(|e| says(&p, e))?;
         let start = Instant::now();
         loop {
@@ -237,7 +235,7 @@ impl Store {
         self.dir.join(format!("{name}.list"))
     }
 
-    fn head(f: &mut impl BufRead, l: &List) -> Result<(Head, String), String> {
+    fn head(&self, f: &mut impl BufRead, l: &List) -> Result<(Head, String), String> {
         let mut line = String::new();
         let n = f.take(HEAD).read_line(&mut line);
         n.map_err(|e| format!("cannot be read: {e}"))?;
@@ -248,6 +246,10 @@ impl Store {
         if h.format != l.format {
             return Err("it was fetched for another format".into());
         }
+        // Whoever can write the file says how long it is, and the reader would believe it.
+        if h.bytes > self.set.max_bytes {
+            return Err("it says that it is larger than a list may be".into());
+        }
         Ok((h, line))
     }
 
@@ -257,7 +259,7 @@ impl Store {
             return Ok(None);
         };
         let mut f = BufReader::new(f);
-        let (h, line) = Self::head(&mut f, l)?;
+        let (h, line) = self.head(&mut f, l)?;
         let b = read(f, h.bytes).map_err(|e| format!("cannot be read: {e}"))?;
         let b = b.filter(|b| b.len() == h.bytes && crc32fast::hash(b) == h.crc32);
         Ok(Some((h, line, b.ok_or("its content is damaged")?)))
@@ -528,9 +530,9 @@ impl Store {
             .metadata()
             .map_err(|e| format!("cannot be read: {e}"))?
             .len();
-        let (h, line) = Self::head(&mut BufReader::new(f), l)?;
+        let (h, line) = self.head(&mut BufReader::new(f), l)?;
         // Cheap enough to do often. The checksum is for when it is read.
-        if long != (line.len() + h.bytes) as u64 {
+        if line.len().checked_add(h.bytes).map(|n| n as u64) != Some(long) {
             return Err("its content is damaged".into());
         }
         if there.is_some_and(|x| x.version == version((&line, seen))) {
