@@ -52,6 +52,8 @@ pub enum Order {
     Confirm { mac: Mac, name: Option<String> },
     /// It does one thing only, as a camera or a plug does, or not.
     Single { mac: Mac, yes: bool },
+    /// What kind of device it is, by a name in [`tw_profile::kinds`], or none.
+    Kind { mac: Mac, kind: Option<String> },
     /// Forget it and everything about it.
     Delete { mac: Mac },
 }
@@ -469,6 +471,7 @@ fn obey(
             let what = if *yes { What::Single } else { What::Several };
             (what, *mac, r.single(*mac, *yes, now))
         }
+        Order::Kind { mac, kind } => (What::Kind, *mac, r.kind(*mac, kind.as_deref(), now)),
         Order::Delete { mac } => {
             let done = r.delete(*mac, now);
             let what = done.as_ref().map_or(What::Missing, |_| What::Deleted);
@@ -479,11 +482,13 @@ fn obey(
         let by = clean(by, 64);
         // Without the address: this log cannot be made to forget.
         eprintln!("hushwatch-engine: record of devices: one {what:?} by {by}");
+        let is = |k: &Device| k.kind.clone().filter(|_| what == What::Kind);
         let c = Change {
             at: wall,
             by,
             what,
             mac: Some(mac),
+            kind: r.get(mac).and_then(is),
             id,
         };
         r.note(c, now);
@@ -836,6 +841,35 @@ mod tests {
             assert!(r.get(A).unwrap().single);
             let c = r.snapshot().changes;
             assert_eq!((c.len(), c[0].what), (1, What::Single), "{file}");
+        }
+    }
+
+    #[test]
+    fn a_kind_is_not_set_before_it_is_in_the_file() {
+        let kind = |k: Option<&str>| Order::Kind {
+            mac: A,
+            kind: k.map(Into::into),
+        };
+        for file in [file_of(A).as_str(), GENERAL] {
+            let d = Disk::new();
+            for _ in 0..2 {
+                let b = d.open();
+                block(Some((Step::Write, file)));
+                order(&b, kind(Some("camera")));
+                assert_eq!(b.done(), (vec![], true), "{file}");
+                assert!(b.snapshot().is_none());
+                drop(b);
+            }
+            block(None);
+            let b = d.open();
+            order(&b, kind(Some("camera")));
+            assert!(b.done().0[0].done);
+            drop(b);
+            let b = d.open();
+            let r = b.register();
+            assert_eq!(r.get(A).unwrap().kind.as_deref(), Some("camera"));
+            let c = r.snapshot().changes;
+            assert_eq!((c.len(), c[0].what), (1, What::Kind), "{file}");
         }
     }
 

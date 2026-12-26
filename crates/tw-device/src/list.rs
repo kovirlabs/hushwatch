@@ -104,6 +104,9 @@ fn one_line(d: &Device, set: &Settings, watched: i64) -> String {
     if d.single {
         s += "  has a single purpose";
     }
+    if let Some(k) = &d.kind {
+        let _ = write!(s, "  is of the kind {k}");
+    }
     for by in [NamedBy::Itself, NamedBy::Gateway] {
         if let Some(n) = latest(d, by) {
             let _ = write!(s, "  {} {n:?}", called(by));

@@ -51,7 +51,7 @@ pub use book::{Book, Done, Order, Request, carry_out};
 pub use device::{Address, Device, Dhcp, How, Name, NamedBy, Offer, Talk, To};
 pub use guests::{Guests, Who};
 pub use list::{Suggestion, list, read, suggestions};
-pub use register::{Change, Register, What};
+pub use register::{Change, Register, User, What, time_of};
 pub use tell::Handed;
 pub use view::{Snapshot, View};
 

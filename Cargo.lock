@@ -2113,6 +2113,7 @@ dependencies = [
  "tempfile",
  "tw-event",
  "tw-ingest",
+ "tw-profile",
  "tw-rules",
  "tw-testgen",
 ]

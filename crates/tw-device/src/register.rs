@@ -44,6 +44,8 @@ pub enum What {
     Single,
     /// It does not, or no longer.
     Several,
+    /// What kind of device it is, or that this is not said any more.
+    Kind,
     Deleted,
     /// It was to be deleted, but there was no such device, or no longer.
     Missing,
@@ -59,6 +61,9 @@ pub struct Change {
     /// Not known any more once the device is deleted: everything about it goes,
     /// and that includes this.
     pub mac: Option<Mac>,
+    /// With [`What::Kind`], which one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// Which order it was, so that none is carried out twice.
     pub(crate) id: String,
 }
@@ -107,6 +112,19 @@ pub(crate) struct General {
     pub(crate) full: Vec<Case>,
     /// Oldest first.
     changes: VecDeque<Change>,
+    /// The same for [`What::Kind`]. Apart, because a version that does not know that word
+    /// would not understand the file, and forget the rest of it.
+    kinds: VecDeque<Change>,
+}
+
+impl General {
+    /// All changes, oldest first.
+    fn changes(&self) -> Vec<Change> {
+        let mut all: Vec<Change> = self.changes.iter().chain(&self.kinds).cloned().collect();
+        all.sort_by_key(|c| c.at);
+        all.drain(..all.len().saturating_sub(CHANGES));
+        all
+    }
 }
 
 /// Something with a file, and since when that is behind.
@@ -307,6 +325,37 @@ fn folded(a: IpAddr) -> IpAddr {
 /// Whether it can be the hardware address of one device.
 fn real(m: Mac) -> bool {
     !m.is_group() && m.0 != [0; 6]
+}
+
+/// When an event began and ended, as far as that is believed.
+fn believed(e: &Event, wall: i64) -> (Option<i64>, Option<i64>) {
+    let believe = |t: &i64| (wall - BACK..=wall + AHEAD).contains(t);
+    // A long connection may have begun before what is believed.
+    (e.ts_micros.filter(believe), e.end_micros.filter(believe))
+}
+
+/// When an event was, to ask [`Register::user_of`]. One with a time that cannot be is
+/// taken to be from now.
+pub fn time_of(e: &Event, wall: i64) -> i64 {
+    let (told, end) = believed(e, wall);
+    told.or(end).unwrap_or(wall).min(wall)
+}
+
+/// Whose doing something is that came from an address, or went to it.
+#[derive(Clone, Copy, Debug)]
+pub enum User<'a> {
+    /// The device was given the address, nobody else is using it, and the device does not
+    /// pass on the traffic of others.
+    Sure(&'a Device),
+    /// It was only seen with the address.
+    Seen(&'a Device),
+    /// It passes on the traffic of others.
+    PassesOn(&'a Device),
+    /// More than one may be using it.
+    Disputed,
+    /// A guest's, or nobody can tell whether it is.
+    Guest,
+    Unknown,
 }
 
 impl Register {
@@ -581,6 +630,29 @@ impl Register {
         })
     }
 
+    /// Notes what kind of device it is, by a name in [`tw_profile::kinds`], or that this is
+    /// not known.
+    pub fn kind(&mut self, mac: Mac, kind: Option<&str>, now: Instant) -> Result<String, String> {
+        let known = |k: &str| {
+            tw_profile::kind(k).ok_or_else(|| {
+                let all: Vec<_> = tw_profile::kinds().iter().map(|k| &*k.name).collect();
+                format!(
+                    "there is no kind {:?}; there are: {}",
+                    clean(k, crate::device::NAME),
+                    all.join(", ")
+                )
+            })
+        };
+        let kind = kind.map(known).transpose()?;
+        let d = self.devices.get_mut(&mac).ok_or("no such device")?;
+        d.it.kind = kind.map(|k| k.name.clone());
+        d.touch(now);
+        Ok(match kind {
+            Some(k) => format!("{mac} is of the kind {}", k.name),
+            None => format!("{mac} is of no kind"),
+        })
+    }
+
     /// Deletes a device and everything about it, also where it is a destination
     /// of others.
     pub fn delete(&mut self, mac: Mac, now: Instant) -> Result<String, String> {
@@ -607,20 +679,26 @@ impl Register {
 
     /// Whether this order was carried out before.
     pub(crate) fn did(&self, id: &str) -> bool {
-        self.general.it.changes.iter().any(|c| c.id == id)
+        let g = &self.general.it;
+        g.changes.iter().chain(&g.kinds).any(|c| c.id == id)
     }
 
     /// Remembers who changed what. After a device is deleted nothing here says
     /// which one it was.
     pub(crate) fn note(&mut self, c: Change, now: Instant) {
-        let all = &mut self.general.it.changes;
+        let g = &mut self.general.it;
         let mut c = c;
         if matches!(c.what, What::Deleted | What::Missing) {
             let gone = c.mac.take();
-            for x in all.iter_mut().filter(|x| x.mac == gone) {
-                x.mac = None;
+            let all = g.changes.iter_mut().chain(&mut g.kinds);
+            for x in all.filter(|x| x.mac == gone) {
+                (x.mac, x.kind) = (None, None);
             }
         }
+        let all = match c.what {
+            What::Kind => &mut g.kinds,
+            _ => &mut g.changes,
+        };
         all.push_back(c);
         while all.len() > CHANGES {
             all.pop_front();
@@ -639,7 +717,7 @@ impl Register {
             watched: self.watched,
             set: self.set.clone(),
             status: self.status(),
-            changes: self.general.it.changes.iter().cloned().collect(),
+            changes: self.general.it.changes(),
         }
     }
 
@@ -657,10 +735,7 @@ impl Register {
     /// this machine's clock, and `now` must not be later than this call.
     pub fn see(&mut self, (input, line): (&str, u64), e: &Event, wall: i64, now: Instant) {
         self.wall = wall;
-        let believe = |t: &i64| (wall - BACK..=wall + AHEAD).contains(t);
-        let told = e.ts_micros.filter(believe);
-        // A long connection may have begun before what is believed.
-        let end = e.end_micros.filter(believe);
+        let (told, end) = believed(e, wall);
         self.odd_time += u64::from(told.or(end).is_none());
         let t = told.or(end).unwrap_or(wall).min(wall);
         let mut p = Pass {
@@ -833,6 +908,27 @@ impl Register {
             Whose::Given(m) => Some((m, true)),
             Whose::Seen(m) => Some((m, false)),
             Whose::Disputed | Whose::Unknown => None,
+        }
+    }
+
+    /// Who is using an address at `t`, and how sure that is. `vlan` is that of the event, if
+    /// it tells where the address is.
+    pub fn user_of(&self, a: IpAddr, vlan: Option<u16>, t: i64) -> User<'_> {
+        let a = folded(a);
+        if self.who(Some(a), vlan) != Who::Home {
+            return User::Guest;
+        }
+        let (m, sure) = match self.whose(a, t) {
+            Whose::Given(m) => (m, true),
+            Whose::Seen(m) => (m, false),
+            Whose::Disputed => return User::Disputed,
+            Whose::Unknown => return User::Unknown,
+        };
+        match self.get(m) {
+            None => User::Unknown,
+            Some(d) if self.passes_on(m) => User::PassesOn(d),
+            Some(d) if sure => User::Sure(d),
+            Some(d) => User::Seen(d),
         }
     }
 
@@ -1132,6 +1228,7 @@ impl Register {
             "devices": n(&|d| !d.mac.is_local()),
             "made_up": n(&|d| d.mac.is_local()),
             "confirmed": n(&|d| d.confirmed.is_some()),
+            "with_a_kind": n(&|d| d.kind.is_some()),
             "passing_on": n(&|d| self.passes_on(d.mac)),
             "places": self.set.devices,
             "places_made_up": self.set.made_up,
