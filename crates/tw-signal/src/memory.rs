@@ -1340,6 +1340,15 @@ impl Memory {
         })
     }
 
+    /// The day from which something is learned anew of somebody. If this is not tomorrow when
+    /// it was just accepted, the clock of this machine is wrong.
+    pub fn learns_from(&self, k: &Key) -> Option<String> {
+        let i = self.inner();
+        let h = &i.state.habits[i.state.habit(k).ok()?];
+        let from = h.locked.iter().filter_map(|l| l.anew).max();
+        from.map(|d| date(d * DAY))
+    }
+
     /// The rules under which something was reported of somebody that goes on, so that
     /// [`Memory::accept`] can take it.
     pub fn told(&self, k: &Key) -> Vec<&'static str> {
@@ -1395,7 +1404,18 @@ impl Memory {
         let which = which(s)?;
         let h = &mut s.habits[at];
         let zone = TimeZone::get(&h.zone).map_err(|e| e.to_string())?;
-        let from = date_of(wall, &zone) + 1;
+        let today = date_of(wall, &zone);
+        // The day after the last one that is judged is today, or before it if days are still to
+        // be made up for. Somewhere it is another day already.
+        let judged = s.day.unwrap_or(i64::MIN);
+        if today < judged.saturating_sub(1) {
+            return Err(format!(
+                "nothing was accepted: the clock of this machine says {}, and the days before {} are judged already. Set it right first. If it is right and was ahead before, let the engine run for a minute",
+                date(today * DAY),
+                date(judged * DAY)
+            ));
+        }
+        let from = today.max(judged) + 1;
         let mine = h.locked.iter_mut().filter(|l| which.contains(&l.feature));
         mine.for_each(|l| l.anew = Some(from));
         let mut what = h.now.clone();

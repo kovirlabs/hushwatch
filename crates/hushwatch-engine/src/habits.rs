@@ -332,7 +332,8 @@ fn obey(m: &Memory, o: &Order) -> Result<String, String> {
     };
     let what: Vec<String> = what.iter().map(Hours::text).collect();
     Ok(format!(
-        "accepted for {k}, and learned anew from tomorrow on:\n  {}\nUntil enough days are known, what was locked stays, and is still compared.",
+        "accepted for {k}, and learned anew from {} on:\n  {}\nIf that is not tomorrow, the clock of this machine is wrong: set it right, and accept it again. Until enough days are known, what was locked stays, and is still compared.",
+        m.learns_from(k).unwrap_or_default(),
         what.join("\n  ")
     ))
 }

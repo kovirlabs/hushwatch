@@ -2308,3 +2308,36 @@ fn a_report_that_waits_is_told_without_the_guest() {
         assert!(m.reports().reports.is_empty());
     }
 }
+
+/// The clock of this machine is wrong when somebody accepts something. Behind, it would learn
+/// from the days before the change was accepted.
+#[test]
+fn nothing_is_accepted_with_a_clock_that_is_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    by_night_together(dir.path(), 1);
+    let now = START + 45 * DAY + 2 * HOUR;
+    let accept = |wall: i64| {
+        let (_, m) = open(dir.path(), &[]);
+        let r = m.accept(&host(1), PROVED, "ann", "night", wall);
+        let anew = file(dir.path())["habits"][0]["locked"][0]["anew"].as_i64();
+        (r, anew.map(|d| d - START / DAY))
+    };
+    for days in [2, 30, 5000] {
+        let before = file(dir.path());
+        let (r, _) = accept(now - days * DAY);
+        let e = r.unwrap_err();
+        assert!(e.contains("clock"), "{e}");
+        assert_eq!(file(dir.path()), before);
+    }
+    // Midnight is not everywhere at once: a little is no reason to refuse.
+    let (r, anew) = accept(now - DAY);
+    assert!(r.is_ok());
+    assert_eq!(anew, Some(46), "not a day that is over");
+    let (r, anew) = accept(now);
+    assert!(r.is_ok());
+    assert_eq!(anew, Some(46));
+    // After a long outage the days since then are still to be judged.
+    let (r, anew) = accept(now + 60 * DAY);
+    assert!(r.is_ok());
+    assert_eq!(anew, Some(106));
+}
