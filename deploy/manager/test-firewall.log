@@ -1,0 +1,97 @@
+# Generated lines for deploy/manager/test.py. Addresses are from ranges for documentation.
+#
+# "# expect:" says what wazuh-logtest has to answer to the next line. NAME=VALUE is exact;
+# NAME= means that the field is missing or empty; rule=none that no rule matched;
+# rule=!100622 that it is any other or none; stored=no that the running manager
+# keeps nothing of it although wazuh-logtest shows a rule.
+
+# --- UniFi gateway, zone-based firewall: the gateway writes its name twice ---
+# expect: decoder=hushwatch-unifi-firewall rule=100622 level=3 unifi_firewall_policy="Cameras to server" unifi_firewall_rule=CUSTOM1_LAN-A-10001 unifi_firewall_action=A srcip=192.0.2.10 srcport=40000 dstip=198.51.100.5 dstport=22 protocol=TCP device_inbound_interface=br20 device_outbound_interface=br0 action= srcuser= dstuser= description="UniFi: Firewall allowed 192.0.2.10 to 198.51.100.5:22 by Cameras to server"
+Dec 26 09:12:01 GW-Name GW-Name [CUSTOM1_LAN-A-10001] DESCR="Cameras to server" IN=br20 OUT=br0 MAC=02:00:5e:00:53:01:02:00:5e:00:53:02:08:00 SRC=192.0.2.10 DST=198.51.100.5 LEN=60 TOS=00 PREC=0x00 TTL=63 ID=1 DF PROTO=TCP SPT=40000 DPT=22 SEQ=1 ACK=0 WINDOW=65535 SYN URGP=0 MARK=1a0000
+# expect: decoder=hushwatch-unifi-firewall rule=100623 level=3 unifi_firewall_policy="Block guests" unifi_firewall_rule=LAN_LAN-D-10004 unifi_firewall_action=D srcip=192.0.2.16 srcport=3722 dstip=198.51.100.170 dstport=3722 protocol=UDP device_inbound_interface=br4 device_outbound_interface=br2 description="UniFi: Firewall blocked 192.0.2.16 to 198.51.100.170:3722 by Block guests"
+Dec 26 09:12:02 GW-Name GW-Name [LAN_LAN-D-10004] DESCR="Block guests" IN=br4 OUT=br2 SRC=192.0.2.16 DST=198.51.100.170 LEN=32 PROTO=UDP SPT=3722 DPT=3722 LEN=12 
+# expect: decoder=hushwatch-unifi-firewall rule=100623 level=3 unifi_firewall_rule=LAN_WAN-R-10005 unifi_firewall_action=R srcip=192.0.2.16 dstip=203.0.113.9 dstport=443
+Dec 26 09:12:02 GW-Name GW-Name [LAN_WAN-R-10005] DESCR="Reject" IN=br4 OUT=eth4 MAC= SRC=192.0.2.16 DST=203.0.113.9 LEN=60 PROTO=TCP SPT=3722 DPT=443 WINDOW=1 SYN URGP=0
+
+# --- to the gateway itself: no OUT; a built-in policy may come without a name ---
+# expect: decoder=hushwatch-unifi-firewall rule=100623 level=3 unifi_firewall_policy= unifi_firewall_rule=WAN_LOCAL-D-2147483647 srcip=203.0.113.10 dstip=198.51.100.1 dstport=23 device_inbound_interface=eth4 device_outbound_interface=
+Dec 26 09:12:03 GW-Name GW-Name [WAN_LOCAL-D-2147483647] IN=eth4 OUT= MAC=02:00:5e:00:53:01:02:00:5e:00:53:02:08:00 SRC=203.0.113.10 DST=198.51.100.1 LEN=44 TOS=00 PREC=0x00 TTL=243 ID=1 PROTO=TCP SPT=48211 DPT=23 SEQ=1 ACK=0 WINDOW=1024 SYN URGP=0 MARK=1a0000
+
+# --- the name once, or "kernel:" in its place, or no letter for the action ---
+# expect: decoder=hushwatch-unifi-firewall rule=100622 level=3 unifi_firewall_policy=Allow srcip=192.0.2.10 dstport=22
+Dec 26 09:12:04 GW-Name [LAN_LAN-A-10001] DESCR="Allow" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=60 PROTO=TCP SPT=40000 DPT=22 SYN URGP=0
+# expect: decoder=kernel rule=100622 level=3 unifi_firewall_policy="Allow it" unifi_firewall_rule=LAN_LAN-A-10001 srcip=192.0.2.10 srcport=40000 dstip=198.51.100.5 dstport=22 protocol=TCP device_inbound_interface=br20 device_outbound_interface=br0
+Dec 26 09:12:04 GW-Name kernel: [LAN_LAN-A-10001] DESCR="Allow it" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=60 PROTO=TCP SPT=40000 DPT=22 SYN URGP=0
+# expect: decoder=kernel rule=100624 level=3 unifi_firewall_policy="[GUEST_WAN]Block Unauthorized Traffic" unifi_firewall_rule=GUEST_WAN-30004 unifi_firewall_action= srcip=192.0.2.96 dstip=203.0.113.95 dstport=443 protocol=UDP
+Dec 26 09:12:05 GW-Name kernel: [GUEST_WAN-30004] DESCR="[GUEST_WAN]Block Unauthorized Traffic" IN=br70 OUT=eth4 MAC= SRC=192.0.2.96 DST=203.0.113.95 LEN=1278 TOS=00 PREC=0x00 TTL=63 ID=16702 DF PROTO=UDP SPT=40682 DPT=443 LEN=1258 MARK=1a0000
+
+# --- a gateway whose name has spaces: Wazuh takes the first word for the host ---
+# expect: decoder=hushwatch-unifi-firewall rule=100622 level=3 unifi_firewall_policy=Allow unifi_firewall_rule=LAN_LAN-A-10001 unifi_firewall_action=A srcip=192.0.2.10 srcport=40000 dstip=198.51.100.5 dstport=22 protocol=TCP device_inbound_interface=br20 device_outbound_interface=br0
+Dec 26 09:12:05 My GW My GW [LAN_LAN-A-10001] DESCR="Allow" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=60 PROTO=TCP SPT=40000 DPT=22 SYN URGP=0
+# expect: decoder=hushwatch-unifi-firewall rule=100623 level=3 srcip=192.0.2.10 unifi_firewall_policy=Block
+Dec 26 09:12:05 The big GW The big GW [LAN_LAN-D-10001] DESCR="Block" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=60 PROTO=TCP SPT=40000 DPT=22 SYN URGP=0
+
+# --- older tags have the action at the end, and no space behind them ---
+# expect: decoder=hushwatch-unifi-firewall rule=100623 level=3 unifi_firewall_rule=WAN_LOCAL-default-D unifi_firewall_action=D srcip=203.0.113.10 dstport=23 device_inbound_interface=eth0
+Dec 26 09:12:05 GW-Name [WAN_LOCAL-default-D]IN=eth0 OUT= MAC= SRC=203.0.113.10 DST=198.51.100.1 LEN=44 PROTO=TCP SPT=48211 DPT=23 SYN URGP=0
+# expect: decoder=kernel rule=100623 level=3 unifi_firewall_rule=WAN_IN-B-4000000003-D unifi_firewall_action=D srcip=203.0.113.10 dstport=23
+Dec 26 09:12:05 GW-Name kernel: [WAN_IN-B-4000000003-D]IN=ppp0 OUT=br0 MAC= SRC=203.0.113.10 DST=198.51.100.1 LEN=44 PROTO=TCP SPT=48211 DPT=23 SYN URGP=0
+# expect: decoder=kernel rule=100622 level=3 unifi_firewall_rule=LAN_IN-3001-A unifi_firewall_action=A srcip=192.0.2.10
+Dec 26 09:12:05 GW-Name kernel: [LAN_IN-3001-A]IN=eth1 OUT=eth0 MAC= SRC=192.0.2.10 DST=198.51.100.1 LEN=44 PROTO=TCP SPT=48211 DPT=23 SYN URGP=0
+
+# --- after "kernel:", if what stands before IN= has no space, Wazuh's own decoder is first ---
+# It puts the tag into "action", with the name of the policy if there is one.
+# expect: decoder=kernel rule=100626 level=3 action=[WAN_LOCAL-D-2147483647] srcip=203.0.113.10 srcport=48211 dstip=198.51.100.1 dstport=23 protocol=TCP description="UniFi: Firewall blocked 203.0.113.10 to 198.51.100.1:23"
+Dec 26 09:12:05 GW-Name kernel: [WAN_LOCAL-D-2147483647] IN=eth4 OUT= MAC= SRC=203.0.113.10 DST=198.51.100.1 LEN=44 PROTO=TCP SPT=48211 DPT=23 SYN URGP=0
+# expect: decoder=kernel rule=100625 level=3 action="[LAN_LAN-A-1]DESCR=\"x\"" srcip=192.0.2.10 dstport=22
+Dec 26 09:12:05 GW-Name kernel: [LAN_LAN-A-1]DESCR="x" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=60 PROTO=TCP SPT=40000 DPT=22 SYN URGP=0
+# expect: decoder=kernel rule=100625 level=3 action="[LAN_LAN-A-1]DESCR=\"x-D-1]\"" srcip=192.0.2.10
+Dec 26 09:12:05 GW-Name kernel: [13529.289825] [LAN_LAN-A-1]DESCR="x-D-1]" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=60 PROTO=TCP SPT=40000 DPT=22 SYN URGP=0
+
+# The running manager drops what this decoder of Wazuh reads if it has no ports; wazuh-logtest does not show that.
+# expect: decoder=kernel rule=100625 level=3 srcip=192.0.2.1 dstip=192.0.2.10 protocol=ICMP srcport= dstport= stored=no
+Dec 26 09:12:05 GW-Name kernel: [LOCAL_LAN-A-1] IN= OUT=br20 MAC= SRC=192.0.2.1 DST=192.0.2.10 LEN=88 TOS=00 PREC=0x00 TTL=64 ID=1 PROTO=ICMP TYPE=3 CODE=1 [SRC=192.0.2.10 DST=203.0.113.99 LEN=60 TOS=00 PREC=0x00 TTL=63 ID=2 DF PROTO=TCP SPT=1111 DPT=2222 WINDOW=1 SYN URGP=0 ] MARK=1a0000
+
+# --- address translation is logged in the same way, and is neither allowed nor blocked ---
+# expect: decoder=hushwatch-unifi-firewall rule=100624 level=3 unifi_firewall_rule=POSTROUTING-RET-1 unifi_firewall_action=RET unifi_firewall_policy="No NAT" device_inbound_interface= device_outbound_interface=eth4 srcip=192.0.2.10 dstport=53
+Dec 26 09:12:06 GW-Name GW-Name [POSTROUTING-RET-1] DESCR="No NAT" IN= OUT=eth4 MAC= SRC=192.0.2.10 DST=203.0.113.53 LEN=63 TOS=00 PREC=0x00 TTL=63 ID=1 DF PROTO=UDP SPT=45648 DPT=53 LEN=43 UID=65534 GID=30 MARK=1a0000
+
+# --- IPv6, and protocols without ports ---
+# expect: decoder=hushwatch-unifi-firewall rule=100623 level=3 srcip=2001:0db8:0000:0000:0000:0000:0000:0010 dstip=2001:0db8:0001:0000:0000:0000:0000:0005 srcport=50000 dstport=443 protocol=TCP
+Dec 26 09:12:07 GW-Name GW-Name [LAN_WAN-D-20001] DESCR="No IPv6 out" IN=br0 OUT=eth4 MAC= SRC=2001:0db8:0000:0000:0000:0000:0000:0010 DST=2001:0db8:0001:0000:0000:0000:0000:0005 LEN=80 TC=0 HOPLIMIT=63 FLOWLBL=1 PROTO=TCP SPT=50000 DPT=443 WINDOW=1 SYN URGP=0
+# expect: decoder=hushwatch-unifi-firewall rule=100622 level=3 srcip=192.0.2.10 dstip=198.51.100.5 protocol=ICMP srcport= dstport=
+Dec 26 09:12:08 GW-Name GW-Name [LAN_LAN-A-10001] DESCR="Ping" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=84 TOS=00 PREC=0x00 TTL=63 ID=1 DF PROTO=ICMP TYPE=8 CODE=0 ID=7 SEQ=1 MARK=1a0000
+# An error holds the packet it is about, in brackets. That one's ports and addresses are not taken.
+# expect: decoder=hushwatch-unifi-firewall rule=100622 level=3 srcip=192.0.2.1 dstip=192.0.2.10 protocol=ICMP srcport= dstport=
+Dec 26 09:12:08 GW-Name GW-Name [LOCAL_LAN-A-10001] DESCR="Errors" IN= OUT=br20 MAC= SRC=192.0.2.1 DST=192.0.2.10 LEN=88 TOS=00 PREC=0x00 TTL=64 ID=1 PROTO=ICMP TYPE=3 CODE=1 [SRC=192.0.2.10 DST=203.0.113.99 LEN=60 TOS=00 PREC=0x00 TTL=63 ID=2 DF PROTO=TCP SPT=1111 DPT=2222 WINDOW=1 SYN URGP=0 ] MARK=1a0000
+
+# --- a rule whose name looks like the rest of the line ---
+# expect: decoder=hushwatch-unifi-firewall rule=100622 level=3 srcip=192.0.2.10 dstip=198.51.100.5 srcport=40000 dstport=22 device_inbound_interface=br20 unifi_firewall_policy="a\" IN=x OUT=y SRC=203.0.113.1 DST=203.0.113.2 PROTO=UDP SPT=1 DPT=2 [z-D-1]"
+Dec 26 09:12:09 GW-Name GW-Name [LAN_LAN-A-10001] DESCR="a" IN=x OUT=y SRC=203.0.113.1 DST=203.0.113.2 PROTO=UDP SPT=1 DPT=2 [z-D-1]" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=60 PROTO=TCP SPT=40000 DPT=22 SYN URGP=0
+
+# What the entry itself does not have is not taken from the name either.
+# expect: decoder=hushwatch-unifi-firewall rule=100622 level=3 srcip=192.0.2.10 dstip=198.51.100.5 protocol=ICMP srcport= dstport= device_inbound_interface= device_outbound_interface=br0
+Dec 26 09:12:09 GW-Name GW-Name [LAN_LAN-A-10001] DESCR="a" IN=x OUT=y SRC=203.0.113.1 DST=203.0.113.2 PROTO=UDP SPT=1 DPT=2" IN= OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=84 PROTO=ICMP TYPE=8 CODE=0 ID=7 SEQ=1
+# Words that stock rules look for.
+# expect: decoder=hushwatch-unifi-firewall rule=100623 level=3 unifi_firewall_policy="Failed password, authentication failure, attack"
+Dec 26 09:12:10 GW-Name GW-Name [LAN_LAN-D-10002] DESCR="Failed password, authentication failure, attack" IN=br20 OUT=br0 MAC= SRC=192.0.2.10 DST=198.51.100.5 LEN=60 PROTO=TCP SPT=40000 DPT=22 SYN URGP=0
+
+# --- none of these is a firewall entry ---
+# expect: decoder=none rule=none srcip=
+Dec 26 09:13:00 GW-Name GW-Name [LAN_LAN-A-10001] DESCR="Allow" was changed
+# expect: decoder=none rule=none srcip=
+Dec 26 09:13:00 GW-Name GW-Name [lan] IN=br0 OUT=br1 SRC=192.0.2.10 DST=198.51.100.5 PROTO=TCP SPT=1 DPT=2 
+# expect: decoder=none rule=none srcip=
+Dec 26 09:13:00 GW-Name GW-Name text before [LAN_LAN-A-10001] DESCR="Allow" IN=br0 OUT=br1 SRC=192.0.2.10 DST=198.51.100.5 PROTO=TCP SPT=1 DPT=2 
+# expect: decoder=kernel rule=5104 srcip=
+Dec 26 09:13:01 GW-Name kernel: device br0 entered promiscuous mode
+# A name that a client chose, in the log of another program.
+# expect: decoder=ubiquiti-dhcp rule=100331 unifi_firewall_rule= srcip=192.0.2.47
+Dec 26 09:13:02 GW-Name dnsmasq-dhcp[4462]: DHCPACK(br0) 192.0.2.47 02:00:5e:00:53:0c [LAN_LAN-A-1]DESCR="x"IN=OUT=SRC=203.0.113.1
+# expect: decoder=none rule=none srcip=
+Dec 26 09:13:02 My GW Other Name [LAN_LAN-A-10001] DESCR="Allow" IN=br0 OUT=br1 SRC=192.0.2.10 DST=198.51.100.5 PROTO=TCP SPT=1 DPT=2 
+# expect: decoder=kernel rule=4100 action=IPT-A-1:
+Dec 26 09:13:02 server kernel: IPT-A-1: IN=eth0 OUT= MAC= SRC=203.0.113.10 DST=198.51.100.5 LEN=103 TOS=0x00 PREC=0x00 TTL=52 ID=0 DF PROTO=UDP SPT=53 DPT=36427 LEN=83
+# A Linux machine's own firewall log stays with the stock rules.
+# expect: decoder=kernel rule=4100 unifi_firewall_rule= srcip=203.0.113.10
+Dec 26 09:13:03 server kernel: [ 3529.289825] [UFW BLOCK] IN=eth0 OUT= MAC= SRC=203.0.113.10 DST=198.51.100.5 LEN=103 TOS=0x00 PREC=0x00 TTL=52 ID=0 DF PROTO=UDP SPT=53 DPT=36427 LEN=83

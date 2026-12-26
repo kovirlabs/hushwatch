@@ -349,6 +349,7 @@ pub struct Catalogue {
     /// Save everything that is unsaved since this moment.
     hurry: Option<Instant>,
     canary: u64,
+    firewall: u64,
     no_message: u64,
     odd_time: u64,
     forgotten_sources: u64,
@@ -683,6 +684,7 @@ impl Catalogue {
             remove: vec![],
             hurry: None,
             canary: 0,
+            firewall: 0,
             no_message: 0,
             odd_time: 0,
             forgotten_sources: 0,
@@ -787,6 +789,13 @@ impl Catalogue {
     /// An alert a canary raised. It has a rule of its own, and is not normal.
     pub fn canary(&mut self) {
         self.canary += 1;
+    }
+
+    /// A connection that a gateway's firewall has logged. There can be thousands,
+    /// from the sender of all its other messages: beside them each of those would
+    /// look rare, and each new policy like a new message.
+    pub fn firewall(&mut self) {
+        self.firewall += 1;
     }
 
     /// An alert without any message.
@@ -1036,6 +1045,7 @@ impl Catalogue {
             "unreadable": self.inputs.values().map(|s| s.kept.no_room).sum::<u64>(),
             "lines_seen_before": self.seen_before,
             "canary_not_learned": self.canary,
+            "firewall_not_learned": self.firewall,
             "without_message": self.no_message,
             "odd_time": self.odd_time,
             "sources_forgotten": self.forgotten_sources,

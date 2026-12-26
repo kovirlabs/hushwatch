@@ -100,6 +100,16 @@ fn unread(line: &str) -> Option<Event> {
     Some(e)
 }
 
+/// The group of the rules in `deploy/manager` for what a gateway's firewall logs.
+const FIREWALL: &str = "unifi_firewall";
+
+/// Whether the alert is such an entry. The rule says so and not the message, so
+/// nobody can give this name to another one.
+fn firewall_entry(e: &Event) -> bool {
+    let groups = e.raw["rule"]["groups"].as_array();
+    groups.is_some_and(|g| g.iter().any(|g| g == FIREWALL))
+}
+
 /// Returns whether the message is new or rare.
 fn learn(
     c: &mut Catalogue,
@@ -117,6 +127,10 @@ fn learn(
     let e = p.event.as_deref().or(m.unread.as_ref())?;
     if rules.is_canary(e) {
         c.canary();
+        return None;
+    }
+    if firewall_entry(e) {
+        c.firewall();
         return None;
     }
     let Some(f) = &m.found else {

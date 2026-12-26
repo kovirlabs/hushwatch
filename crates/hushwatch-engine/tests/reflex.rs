@@ -211,6 +211,17 @@ impl Sim {
         (Format::WazuhAlerts, v)
     }
 
+    /// An entry of the gateway's firewall, as deploy/manager stores it.
+    fn firewall(&self, src: &str, dst: &str, port: u16) -> (Format, Value) {
+        let v = json!({"timestamp": self.time(), "agent": {"id": "000", "name": "manager"}, "id": "1.2",
+            "location": "192.0.2.1",
+            "rule": {"id": "100623", "level": 3, "description": "UniFi: Firewall blocked",
+                "groups": ["hushwatch", "unifi_firewall", "unifi_firewall_blocked"]},
+            "data": {"srcip": src, "srcport": "50000", "dstip": dst, "dstport": port.to_string(), "protocol": "TCP",
+                "unifi_firewall_rule": "LAN_LAN-D-1", "unifi_firewall_action": "D", "unifi_firewall_policy": "Block"}});
+        (Format::WazuhAlerts, v)
+    }
+
     fn spray(&mut self, agent: &str, src: &str, accounts: usize) {
         for n in 0..accounts {
             let l = self.failed(agent, src, &format!("{}-{n}", SECRETS[2]));
@@ -896,6 +907,27 @@ fn an_event_from_next_year_does_not_stay_for_a_year() {
 }
 
 // ---- what must not lead to Act ----
+
+/// They come over UDP, and anybody can write them in the name of the gateway.
+#[test]
+fn no_number_of_firewall_entries_is_a_vote() {
+    for voted in [false, true] {
+        let mut s = Sim::new();
+        if voted {
+            votes(&mut s, CHANNELS[0], PC);
+        }
+        let before = (s.level(PC), s.status("/with_a_vote"));
+        // To many hosts, and to many ports of one.
+        for n in 0..2000u16 {
+            let l = s.firewall(PC, &format!("192.0.2.{}", n % 250), 22);
+            s.say(l);
+            let l = s.firewall(PC, SERVER, 1 + n);
+            s.say(l);
+            s.wall += SECOND / 20;
+        }
+        assert_eq!((s.level(PC), s.status("/with_a_vote")), before);
+    }
+}
 
 /// Everything that needs no answer, in any number and order, together with one real
 /// vote.

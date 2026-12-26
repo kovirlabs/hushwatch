@@ -539,6 +539,62 @@ fn canaries_are_not_learned_and_unusable_alerts_are() {
     assert!(list.contains("hidden behind a bad address"), "{list}");
 }
 
+/// An entry of the gateway's firewall, as deploy/manager stores it.
+fn entry(n: u64) -> String {
+    let (host, port, policy) = (n % 250, 1024 + n % 60_000, words(n % 700));
+    let (letter, flags) = [("A", "SYN "), ("D", "ACK PSH "), ("R", "RST ")][n as usize % 3];
+    let tag = format!("LAN_LAN-{letter}-{}", 10_000 + n % 40);
+    let log = format!(
+        "Dec 26 09:12:01 GW GW [{tag}] DESCR=\"{policy}\" IN=br20 OUT=br{} MAC=02:00:5e:00:53:01:02:00:5e:00:53:{:02x}:08:00 SRC=192.0.2.{host} DST=198.51.100.5 LEN={} TOS=00 PREC=0x00 TTL=63 ID={n} DF PROTO=TCP SPT={port} DPT=22 SEQ={} ACK=0 WINDOW=65535 {flags}URGP=0 MARK=1a0000",
+        n % 9,
+        n % 256,
+        40 + n % 1400,
+        n * 7919
+    );
+    let data = json!({"srcip": format!("192.0.2.{host}"), "srcport": port.to_string(),
+        "dstip": "198.51.100.5", "dstport": "22", "protocol": "TCP", "unifi_firewall_rule": tag,
+        "unifi_firewall_action": letter, "unifi_firewall_policy": policy});
+    let line = alert("100622", "192.0.2.1", &log, data);
+    let mut v: Value = serde_json::from_str(&line).unwrap();
+    v["rule"]["groups"] = json!(["hushwatch", "unifi_firewall", "unifi_firewall_allowed"]);
+    format!("{v}\n")
+}
+
+/// The gateway's other messages come from the same sender. A busy policy must neither
+/// use up their places nor be told as something new.
+#[test]
+fn a_flood_of_firewall_entries_does_not_hide_a_new_message() {
+    let (url, stored) = index(|_, ops| Ok(vec![201; ops.len()]));
+    let d = tempfile::tempdir().unwrap();
+    let config = message_config(d.path(), &url);
+    let flood: String = (0..3000).map(entry).collect();
+    let odd = alert("1", "192.0.2.1", "somebody opened the back door", json!({}));
+    append(d.path(), &(flood + &odd));
+    let e = Engine::start(Config::read(&config).unwrap()).unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    while e.status()["messages"]["sources"][0]["last"].is_null() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    while reports(&stored, "new_message").is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let s = e.status();
+    e.stop();
+    assert_eq!(
+        s["messages"]["firewall_not_learned"], 3000,
+        "{}",
+        s["messages"]
+    );
+    assert_eq!(s["balanced"], true);
+    let new = reports(&stored, "new_message");
+    assert_eq!((new.len(), new[0].0), (1, 1), "{new:?}");
+    assert!(new[0].1[0].contains("back door"), "{new:?}");
+    assert!(reports(&stored, "catalogue_full").is_empty());
+    // Nor is it a scan: the firewall tells of connections, one line for each.
+    assert!(reports(&stored, "host_sweep").is_empty());
+    assert!(reports(&stored, "port_sweep").is_empty());
+}
+
 /// A program that does not outlive the test, also if that fails.
 struct Running(std::process::Child);
 

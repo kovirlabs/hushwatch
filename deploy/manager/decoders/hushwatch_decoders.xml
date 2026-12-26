@@ -1,0 +1,117 @@
+<!--
+  hushwatch's own decoders. They are loaded beside those of
+  third_party/wazuh-unifi-decoder, which take the other UniFi messages.
+
+  A UniFi gateway writes a line of netfilter for a connection that meets a
+  firewall policy with syslog switched on:
+
+    <gateway> [<chain>-<action>-<number>] DESCR="<policy>" IN=<if> OUT=<if> MAC=.. SRC=.. DST=.. .. PROTO=.. SPT=.. DPT=..
+
+  The name of the gateway is there twice, once for Wazuh to take off. If it has
+  spaces, Wazuh takes only its first word off.
+
+  There is no name of a program, so Wazuh's own decoders for netfilter, which
+  belong to "kernel", never see it. Older versions wrote "kernel:" there.
+
+  - The action is A for allowed, D or B for blocked, R for rejected; RET, DNAT
+    and others belong to address translation. Some lines have none, and in older
+    tags it is at the end: [WAN_LOCAL-default-D].
+  - The name of a policy is free text. It ends at the last quote that is
+    followed by " IN=", so what is in it cannot take the place of a real field.
+  - An ICMP error holds the packet it is about in brackets, with addresses and
+    ports of its own. Nothing is read from there.
+  - Decoders of one name are tried one after the other and add their fields.
+-->
+<decoder name="hushwatch-unifi-firewall">
+  <prematch type="pcre2">^(?:[^\s\[]+ |([^\[]{1,64}) [^\s\[]+ \1 )?\[[A-Z][A-Z0-9_]*(?:-[A-Z]+)?-(?:\d+|default)(?:-[A-Z]+)?\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=\S* .*?SRC=[0-9a-fA-F.:]+ DST=[0-9a-fA-F.:]+ </prematch>
+</decoder>
+
+<decoder name="hushwatch-unifi-firewall-fields">
+  <parent>hushwatch-unifi-firewall</parent>
+  <regex type="pcre2">^[^\[]*\[([A-Z][A-Z0-9_]*(?:-[A-Z]+)?-(?:\d+|default)(?:-[A-Z]+)?)\]</regex>
+  <order>unifi_firewall_rule</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-fields">
+  <parent>hushwatch-unifi-firewall</parent>
+  <regex type="pcre2">^[^\[]*\[[A-Z][A-Z0-9_]*-(?:(?:[A-Z]+-)?(?:\d+|default)-)?([A-Z]+)(?:-\d+)?\]</regex>
+  <order>unifi_firewall_action</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-fields">
+  <parent>hushwatch-unifi-firewall</parent>
+  <regex type="pcre2">^[^\[]*\[[^\]]+\] ?DESCR="(.+)" IN=</regex>
+  <order>unifi_firewall_policy</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-fields">
+  <parent>hushwatch-unifi-firewall</parent>
+  <regex type="pcre2">^[^\[]*\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=(\S+) OUT=</regex>
+  <order>device_inbound_interface</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-fields">
+  <parent>hushwatch-unifi-firewall</parent>
+  <regex type="pcre2">^[^\[]*\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=(\S+) </regex>
+  <order>device_outbound_interface</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-fields">
+  <parent>hushwatch-unifi-firewall</parent>
+  <regex type="pcre2">^[^\[]*\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=\S* [^\["]*?SRC=([0-9a-fA-F.:]+) DST=([0-9a-fA-F.:]+) </regex>
+  <order>srcip, dstip</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-fields">
+  <parent>hushwatch-unifi-firewall</parent>
+  <regex type="pcre2">^[^\[]*\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=\S* [^\["]*? PROTO=(\w+)</regex>
+  <order>protocol</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-fields">
+  <parent>hushwatch-unifi-firewall</parent>
+  <regex type="pcre2">^[^\[]*\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=\S* [^\["]*? PROTO=\w+ SPT=(\d+) DPT=(\d+)</regex>
+  <order>srcport, dstport</order>
+</decoder>
+
+<!--
+  The same after "kernel:". Wazuh's own decoders come first there and take every
+  line in which nothing before " IN=" has a space, such as
+  "[WAN_LOCAL-D-4000] IN=eth4": rules 100625 and 100626 are for those. Only the first
+  decoder has a prematch, and it stands for all of them: a line that does not meet
+  it goes on to the decoders loaded later (tested in test.py).
+-->
+<decoder name="hushwatch-unifi-firewall-kernel">
+  <parent>kernel</parent>
+  <prematch type="pcre2">^(?:\[ *\d+\.\d+\] )?\[[A-Z][A-Z0-9_]*(?:-[A-Z]+)?-(?:\d+|default)(?:-[A-Z]+)?\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=\S* .*?SRC=[0-9a-fA-F.:]+ DST=[0-9a-fA-F.:]+ </prematch>
+  <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?\[([A-Z][A-Z0-9_]*(?:-[A-Z]+)?-(?:\d+|default)(?:-[A-Z]+)?)\]</regex>
+  <order>unifi_firewall_rule</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-kernel">
+  <parent>kernel</parent>
+  <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?\[[A-Z][A-Z0-9_]*-(?:(?:[A-Z]+-)?(?:\d+|default)-)?([A-Z]+)(?:-\d+)?\]</regex>
+  <order>unifi_firewall_action</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-kernel">
+  <parent>kernel</parent>
+  <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?\[[^\]]+\] ?DESCR="(.+)" IN=</regex>
+  <order>unifi_firewall_policy</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-kernel">
+  <parent>kernel</parent>
+  <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=(\S+) OUT=</regex>
+  <order>device_inbound_interface</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-kernel">
+  <parent>kernel</parent>
+  <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=(\S+) </regex>
+  <order>device_outbound_interface</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-kernel">
+  <parent>kernel</parent>
+  <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=\S* [^\["]*?SRC=([0-9a-fA-F.:]+) DST=([0-9a-fA-F.:]+) </regex>
+  <order>srcip, dstip</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-kernel">
+  <parent>kernel</parent>
+  <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=\S* [^\["]*? PROTO=(\w+)</regex>
+  <order>protocol</order>
+</decoder>
+<decoder name="hushwatch-unifi-firewall-kernel">
+  <parent>kernel</parent>
+  <regex type="pcre2">^(?:\[ *\d+\.\d+\] )?\[[^\]]+\] ?(?>DESCR=".*" (?=IN=))?+IN=\S* OUT=\S* [^\["]*? PROTO=\w+ SPT=(\d+) DPT=(\d+)</regex>
+  <order>srcport, dstport</order>
+</decoder>
