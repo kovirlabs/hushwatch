@@ -6,6 +6,7 @@ use crate::{Settings, Site};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
+use std::sync::Arc;
 use tw_device::{Guests, Who};
 
 /// Different VLANs remembered of a record.
@@ -67,7 +68,7 @@ impl Follow {
         let mut open: Vec<Kind> = vec![];
         let n = d.records.len();
         let mut moved = false;
-        for r in d.records.values_mut() {
+        for r in d.records.values_mut().map(Arc::make_mut) {
             if r.addr.is_some_and(|a| !self.home(a.1, None)) {
                 r.addr = None;
                 moved = true;

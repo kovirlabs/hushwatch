@@ -1009,7 +1009,13 @@ impl Memory {
         if i.looked.is_some_and(looked) {
             return false;
         }
-        let more = self.next(&mut i, &*book.store(), wall);
+        // Not in the lock of the book: judging takes long, and events wait for that lock.
+        let span = book.store().span();
+        let due = span.and_then(|s| self.due(&mut i, s, wall));
+        let more = due.is_some_and(|(day, more)| {
+            self.judge(&mut i, &book.copy(), day);
+            more
+        });
         i.looked = (!more).then_some(now);
         more
     }
@@ -1017,16 +1023,18 @@ impl Memory {
     /// The same for counts from anywhere.
     #[doc(hidden)]
     pub fn look_at(&self, src: &dyn Counts, wall: i64) -> bool {
-        self.next(&mut self.inner(), src, wall)
+        let mut i = self.inner();
+        let due = src.span().and_then(|s| self.due(&mut i, s, wall));
+        due.is_some_and(|(day, more)| {
+            self.judge(&mut i, src, day);
+            more
+        })
     }
 
-    fn next(&self, i: &mut Inner, src: &dyn Counts, wall: i64) -> bool {
-        let Some((from, to)) = src.span() else {
-            return false;
-        };
-        let Ok(zone) = TimeZone::get(&self.zone) else {
-            return false;
-        };
+    /// The next day that is to be judged, and whether there are more. The series go from
+    /// `from` up to `to`.
+    fn due(&self, i: &mut Inner, (from, to): (i64, i64), wall: i64) -> Option<(i64, bool)> {
+        let zone = TimeZone::get(&self.zone).ok()?;
         let over = to.min(wall) - i64::from(self.set.settle_minutes) * MINUTE;
         let today = date_of(over, &zone);
         // Nothing can be said before there is a day. A clock that was ahead and is right
@@ -1037,13 +1045,15 @@ impl Memory {
                 i.state.day = Some(today);
                 i.changed = true;
             }
-            return false;
+            return None;
         }
-        self.judge(i, src, (from, to), last + 1);
-        last + 1 < today
+        Some((last + 1, last + 1 < today))
     }
 
-    fn judge(&self, i: &mut Inner, src: &dyn Counts, (from, to): (i64, i64), day: i64) {
+    fn judge(&self, i: &mut Inner, src: &dyn Counts, day: i64) {
+        let Some((from, to)) = src.span() else {
+            return;
+        };
         let s = &mut i.state;
         let mut clocks: BTreeMap<String, Clock> = BTreeMap::new();
         let mut n = Numbers::default();

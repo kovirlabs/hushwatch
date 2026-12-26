@@ -6,6 +6,7 @@ use crate::{DAY, HOUR, MINUTE, Settings, facts::Fact};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
+use std::sync::Arc;
 
 /// Minutes of a day, as bits.
 const WORDS: usize = 1440 / 64 + 1;
@@ -148,6 +149,10 @@ pub(crate) struct Lost {
     pub(crate) best: Score,
 }
 
+/// Shared with copies that are being read ([`Day::copy`]). Whoever changes a record that
+/// a copy still has gets one of its own, so nothing changes under a reader.
+type Records = HashMap<Key, Arc<Record>>;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Day {
     /// See [`FORMAT`].
@@ -166,7 +171,7 @@ pub(crate) struct Day {
     #[serde(default)]
     pub(crate) follow: Follow,
     #[serde(with = "as_list")]
-    pub(crate) records: HashMap<Key, Record>,
+    pub(crate) records: Records,
     /// Places taken of each kind.
     #[serde(skip)]
     taken: HashMap<Kind, usize>,
@@ -178,18 +183,18 @@ pub(crate) struct Day {
 
 /// JSON has only text for names, so the records are a list, in a fixed order.
 mod as_list {
-    use super::{Key, Record};
+    use super::{Arc, Key, Record, Records};
     use serde::{Deserialize, Deserializer, Serializer};
-    use std::collections::HashMap;
 
-    pub fn serialize<S: Serializer>(m: &HashMap<Key, Record>, s: S) -> Result<S::Ok, S::Error> {
-        let mut all: Vec<_> = m.iter().collect();
+    pub fn serialize<S: Serializer>(m: &Records, s: S) -> Result<S::Ok, S::Error> {
+        let mut all: Vec<(&Key, &Record)> = m.iter().map(|(k, r)| (k, &**r)).collect();
         all.sort_unstable_by_key(|x| x.0);
         s.collect_seq(all)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<Key, Record>, D::Error> {
-        Ok(Vec::deserialize(d)?.into_iter().collect())
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Records, D::Error> {
+        let all = Vec::<(Key, Record)>::deserialize(d)?.into_iter();
+        Ok(all.map(|(k, r)| (k, Arc::new(r))).collect())
     }
 }
 
@@ -200,6 +205,22 @@ impl Day {
             day,
             follow,
             last: i64::MIN,
+            ..Day::default()
+        }
+    }
+
+    /// What there is of devices and accounts, to be read while this one goes on. It costs
+    /// little: the records themselves are not copied.
+    pub(crate) fn copy(&self) -> Day {
+        let mine = |k: &Key| matches!(k.kind(), Kind::Host | Kind::Account);
+        let records = self.records.iter().filter(|(k, _)| mine(k));
+        Day {
+            format: self.format,
+            day: self.day,
+            last: self.last,
+            heard: self.heard.clone(),
+            lost: self.lost.clone(),
+            records: records.map(|(k, r)| (k.clone(), r.clone())).collect(),
             ..Day::default()
         }
     }
@@ -262,7 +283,7 @@ impl Day {
         for (k, r) in &mut self.records {
             if k.kind() == kind && r.hours.len().is_multiple_of(old + 1) {
                 let rows = r.hours.chunks_exact(old + 1);
-                r.hours = rows.flat_map(|h| [h, &more].concat()).collect();
+                Arc::make_mut(r).hours = rows.flat_map(|h| [h, &more].concat()).collect();
             }
         }
     }
@@ -316,7 +337,7 @@ impl Day {
             return;
         };
         let minutes = (by_minute && !kind.is_pair()).then_some(&set.minutes[..]);
-        r.add(f, at, minutes, set.times);
+        Arc::make_mut(r).add(f, at, minutes, set.times);
     }
 
     /// Gives a new one a place, if need be that of one that is known less well.
@@ -370,7 +391,7 @@ impl Day {
             partly,
             ..Record::default()
         };
-        self.records.insert(f.key.clone(), r);
+        self.records.insert(f.key.clone(), Arc::new(r));
         true
     }
 
@@ -381,7 +402,7 @@ impl Day {
         let mut changed = false;
         if age > i64::from(set.minute_days) {
             for r in self.records.values_mut().filter(|r| !r.minutes.is_empty()) {
-                r.minutes = Vec::new();
+                Arc::make_mut(r).minutes = Vec::new();
                 changed = true;
             }
         }

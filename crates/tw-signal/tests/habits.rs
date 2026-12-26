@@ -7,6 +7,7 @@ use life::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tw_event::{Event, Source};
 use tw_rules::Detection;
@@ -2020,4 +2021,102 @@ fn settings_are_checked_and_it_can_be_switched_off() {
     let wall = next(&book, 3, now);
     assert!(!m.look(&book, None, wall, now));
     assert!(m.status()["judged_to"].is_null());
+}
+
+/// One connection in each hour of `days`, of each of so many devices. From day `night` on
+/// those of the first one are at night only, and more.
+fn busy(book: &Book, hosts: u8, days: std::ops::Range<i64>, night: i64, now: Instant) {
+    for h in days.start * 24..days.end * 24 {
+        let t = START + h * HOUR;
+        book.said(("stats", h as u64 + 1), "zeek", (t, Some(100)), t, now);
+        for i in 0..hosts {
+            let work = if i == 0 && h / 24 >= night {
+                !(6..20).contains(&(h % 24))
+            } else {
+                (8..18).contains(&(h % 24))
+            };
+            for k in 0..if work { 8 } else { 0 } {
+                let line = (h as u64 * 200 + u64::from(i)) * 10 + k + 1;
+                let e = connection(i + 1, t, true);
+                book.see(("conn", line), "zeek", &e, t + HOUR, now);
+            }
+        }
+    }
+}
+
+/// A day takes long with many devices. An event waits for a part of it at most.
+#[test]
+fn events_are_taken_in_while_a_day_is_judged() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = Instant::now();
+    let (book, m) = open(dir.path(), &[]);
+    busy(&book, 100, 0..30, 99, now);
+    let wall = next(&book, 30, now);
+    let (stop, taken) = (AtomicBool::new(false), AtomicU64::new(0));
+    let (mut days, mut least) = (0, u64::MAX);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                let n = taken.fetch_add(1, Ordering::Relaxed) + 1;
+                book.see(("more", n), "zeek", &connection(1, wall, true), wall, now);
+            }
+        });
+        let mut more = true;
+        while more {
+            let before = taken.load(Ordering::Relaxed);
+            more = m.look(&book, None, wall, now);
+            least = least.min(taken.load(Ordering::Relaxed) - before);
+            days += 1;
+        }
+        stop.store(true, Ordering::Relaxed);
+    });
+    assert_eq!(days, 30);
+    // One can be on its way when it begins, and one when it ends.
+    assert!(least > 2, "only {least} got in");
+}
+
+/// Judged while events come in, also late ones for the days before, or all at rest: the
+/// same is found, and the same is kept.
+#[test]
+fn what_comes_in_meanwhile_changes_no_day_that_is_over() {
+    let play = |at_once: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let (book, m) = open(dir.path(), &[]);
+        busy(&book, 8, 0..45, 28, now);
+        let wall = next(&book, 45, now);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            if !at_once {
+                s.spawn(|| {
+                    let mut n = 0;
+                    while !stop.load(Ordering::Relaxed) {
+                        n += 1;
+                        let i = (n % 200) as u8 + 1;
+                        let e = connection(i, wall, n % 2 == 0);
+                        book.see(("more", n), "zeek", &e, wall, now);
+                        book.clock(wall, now);
+                    }
+                });
+            }
+            loop {
+                let more = if at_once {
+                    let copy = book.store();
+                    m.look_at(&*copy, wall)
+                } else {
+                    m.look(&book, None, wall, now)
+                };
+                if !more {
+                    break;
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        let c = m.reports();
+        assert!(m.save());
+        (c.reports, file(dir.path()))
+    };
+    let (told, kept) = play(true);
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert_eq!((told, kept), play(false));
 }

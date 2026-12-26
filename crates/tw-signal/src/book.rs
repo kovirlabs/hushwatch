@@ -15,6 +15,8 @@ use tw_event::Event;
 const SAVE: Duration = Duration::from_secs(300);
 /// Files written in one go, to keep the pauses short.
 const AT_ONCE: usize = 4;
+/// Pause between two days that are copied. It is not in the lock.
+const BETWEEN: Duration = Duration::from_micros(100);
 /// Larger files are not ours.
 const MAX_FILE: u64 = 256 << 20;
 
@@ -131,6 +133,23 @@ impl Book {
 
     pub fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What there is of devices and accounts, to be read at leisure. It is taken a day at
+    /// a time, so no event waits longer than for one of them.
+    pub(crate) fn copy(&self) -> Store {
+        let (frame, days) = {
+            let s = self.store();
+            (s.frame(), s.days.keys().copied().collect::<Vec<i64>>())
+        };
+        let one = |d: i64| {
+            let day = self.store().days.get(&d).map(|s| s.day.copy());
+            // Whoever waits for the lock is not told in time that it is free if it is
+            // taken again at once, and would wait for all days.
+            std::thread::sleep(BETWEEN);
+            day
+        };
+        frame.fill(days.into_iter().filter_map(one))
     }
 
     /// See [`Store::clock`].
