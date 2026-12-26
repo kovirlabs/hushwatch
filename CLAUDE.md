@@ -72,7 +72,7 @@ crates/
   tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2);
-                habits that are locked (S8, library only)
+                habits that are locked (S8)
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    level per host from named signs that expire; the engine only logs it
   tw-marks/     lists of known bad marks (abuse.ch, the owner's own), kept on the disk; which of them an
@@ -253,12 +253,14 @@ cargo run --release -p hushwatch-engine --example rare -- MACHINE   # settings f
 hushwatch-engine templates CONFIG [TEXT]              # what was learned
 ```
 
-S8 (locked habits; a library, not called by the engine):
+S8 (locked habits; in the engine as `[habits]`, off unless switched on):
 
 ```
 cargo test --release -p tw-signal --test habits       # SEEDS=40 for more homes
 cargo run --release -p tw-signal --example habits -- MACHINE 400    # false reports, slow growth, work by night
-cargo run --release -p tw-signal --example habits -- MACHINE cost   # time and memory; also `tune`
+cargo run --release -p tw-signal --example habits -- MACHINE cost   # time and memory; also `tune`, and `wait` for how long an event waits
+cargo test -p hushwatch-engine --test habits          # the real program over weeks, killed with kill -9; about 5 minutes
+hushwatch-engine habit show|accept|also CONFIG ...    # what is locked, and the only way to move it
 ```
 
 R2 (record of devices):

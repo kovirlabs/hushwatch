@@ -15,13 +15,14 @@ each part works; results are in `docs/status/S1.md`, `S2.md`, `S3.md` and `S8.md
 
 A baseline that is worked out anew each day follows whatever changes slowly. `Memory`
 learns what is usual once, **locks it**, and compares the last 14 days with it once a day.
-**Nothing in hushwatch calls it yet.**
+`hushwatch-engine` does so if `[habits]` is switched on.
 
 ```rust
 use tw_signal::{Feature, Habits, Memory};
 
 let memory = Memory::open(&state, Habits::default(), &book)?;  // after the book
 // Every second or so. Judges one day that is over; true: there are more, call again.
+// On a copy, so events go into the book meanwhile.
 while memory.look(&book, waits, now_micros, Instant::now()) {}
 let new = memory.reports();     // written to the file first
 index.store(&new.reports)?;
@@ -104,11 +105,11 @@ not explain, they are told.
 
 ### Settings
 
-Meant for `[habits]`. It needs the series.
+`[habits]` of the engine, which needs the series. There it is off unless `enabled` is set.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | true | |
+| `enabled` | true; in the engine false | |
 | `learn_days` | 14 | whole days to learn from |
 | `known_days` | 8 | whole days that must be known of the last 14 |
 | `beyond_percent` | 75 | an hour is outside if it is so much beyond its band |
