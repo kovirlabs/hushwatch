@@ -5,6 +5,7 @@ mod common;
 
 use common::*;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Instant;
 use tw_device::{Book, Order, Request, Settings, User, list, time_of};
@@ -227,6 +228,14 @@ fn only_a_given_and_undisputed_address_is_surely_a_devices_own() {
     // Somebody else uses it.
     s.conn((c, "10.20.0.5"), (b, "10.20.0.6"), 80, 10);
     assert_eq!(who(&s, "10.20.0.5"), "disputed");
+    // Who may be using an address, for saying so.
+    let users = |s: &Sim, a: &str| {
+        let r = s.b().register();
+        let all = r.users_of(a.parse().unwrap(), s.wall());
+        all.map(|d| d.mac).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(users(&s, "::ffff:10.20.0.5"), [a, c].into());
+    assert!(users(&s, "10.20.0.77").is_empty());
     // The lease is over.
     s.dhcp(c, "10.20.0.8", "c");
     assert_eq!(who(&s, "10.20.0.8"), "sure 7");

@@ -932,6 +932,15 @@ impl Register {
         }
     }
 
+    /// Every device that may be using an address at `t`, also routers that the settings
+    /// name. For saying whose it may be, never for deciding it.
+    pub fn users_of(&self, a: IpAddr, t: i64) -> impl Iterator<Item = &Device> {
+        let a = folded(a);
+        let all = self.by_addr.get(&a).map_or(&[][..], |v| v);
+        let all = all.iter().filter_map(|m| self.get(*m));
+        all.filter(move |d| d.uses(a, t).is_some())
+    }
+
     fn hold(&mut self, p: &mut Pass, new_line: bool, m: Mac, a: Address) {
         let addr = a.addr;
         if let Some(d) = self.visit(p, new_line, m, true) {
