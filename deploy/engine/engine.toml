@@ -168,6 +168,17 @@ consume = true
 # days = 8           # to all together, on so many
 # hours_share = 0.2  # the part of the hours that has to have moved up
 
+# Who slowly becomes something else: what is usual is learned once, for 14 whole days, and
+# locked. Log only. Off unless switched on, because it keeps what each device does at which
+# hour, and it has reports about nothing now and then. Read "What slowly becomes something
+# else" in deploy/README.md first. Needs [series]. All settings are in
+# crates/tw-signal/README.md. Guests and `ignore` are left out.
+# [habits]
+# enabled = true
+# hours = 60           # so many hours of the last 14 days have to be unusual; fewer: more reports
+# beyond_percent = 75  # an hour is, if there is so much more than ever at that time of day
+# less = false         # tell when there is less, too; most often that is a holiday
+
 # Devices that ask somebody outside again and again after about the same time,
 # grouped by TLS client fingerprint and by address. Log only. Off unless switched
 # on, because it keeps when a device asked whom; see docs/status/D6.md. All

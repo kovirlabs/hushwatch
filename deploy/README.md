@@ -227,6 +227,69 @@ much is found, and what is not: `docs/status/S3.md`. The sensor only listens: a 
 whose packets pass it can forge whole connections, over TCP too, and so add a report
 or make an upload look usual.
 
+## What slowly becomes something else
+
+A device that does a little more each week, or its work at another time of day, never stands
+out from the week before. So the engine can learn once what is usual for each device and
+for each account, **lock it**, and compare the last 14 days with that once a day. It only tells: nothing is
+blocked because of it. It is off; to switch it on, uncomment `[habits]` in `engine.toml`. It needs
+`[series]`. Name the networks of guests under `[devices]` first: they are left out, and what was
+kept of them goes when you name them later.
+
+| `rule` | Meaning |
+| --- | --- |
+| `habit_changed` | in 60 or more hours of the last 14 days a device had far more completed connections, or sent far more to the outside, than is usual for it at these hours. The text says how many hours, at which times of day, and since when it is compared |
+| `habit_changed_unproved` | the same for what anybody on the network can fake or cause: connections that were only begun, addresses asked, DNS lookups, failed logins of an account |
+| `habits_full` | there was no room for some devices or accounts, so nobody watches them. Once a day while it lasts |
+
+Three or more devices on one day are one report that names them all.
+
+Before you switch it on:
+
+- **Nothing is said before 14 whole days are known** in which the sensor was never away. If `[series]`
+  was on before, the days it has kept are used, so there can be reports at once, about days in the past.
+- **What a device did in those two weeks counts as usual, also if somebody had already broken in.** Look
+  through `habit show` (below) once when it has learned.
+- **There will be reports about nothing.** In homes that were made up for the test there were 1 to
+  1.3 in 40 homes a month; the aim was at most 1. How many there are in a real house is not known.
+- **Something slow is found late.** With 5 percent more each week it takes three to six months, and for some devices longer.
+- A device that got the address of another one is a change, too: it knows addresses only.
+
+**If you know the reason, accept the change.** Nothing else moves what is locked, neither time nor a
+restart, and until then the device stays changed. With the address from the report:
+
+```
+h="docker compose --project-directory deploy exec engine hushwatch-engine habit"
+c=/etc/hushwatch/engine.toml
+$h show $c                                  # who is locked since when, and what was accepted by whom and why
+$h show $c 10.0.0.10                        # how far off this one is now
+$h accept $c 10.0.0.10 "new backup at night"   # what was reported is meant to be so
+$h also $c 10.0.0.10                        # for something that was not reported: first look,
+$h also $c 10.0.0.10 "new resolver" queries    # then name it, with the word in brackets
+```
+
+It is learned anew from the next day on. For the two weeks until then it is still compared with the
+old one. If a device was reported in both ways, say which one you accept, as the last word:
+what is unproved may be a forgery. Your reason is kept with the time and, if it is known, your name; from a
+container that is only "the command line". **It is done only if the command says `accepted`.** It
+waits for the engine up to 90 seconds. If nothing comes, the order is taken back and nothing was
+accepted. If it says that it is not known, look with `show`.
+
+Reflex takes both kinds of report together as one weak sign, so at most they help to a
+Watch, with something else beside them: a new backup in the cloud can be a `slow_upload` and a
+`habit_changed`, and that is a Watch.
+
+`habits` in `/data/status.json` has numbers only: how many are `locked` and `learning`, `judged_to`,
+`reports_waiting`, `write_errors`, and the orders. The addresses, and the names of accounts, are in
+`/data/habits.json`. Switched off, the file stays, and later it goes on from there. To delete all of it and
+begin anew, stop the engine and remove `/data/habits.json` and the folder `/data/habits`.
+
+**Going back to an engine from before this**: take `[habits]` out of `engine.toml`, and `habit_changed` out of
+`strong` and `holds` under `[reflex]` if you wrote it there. An older engine does not start with
+them. It leaves the file alone, so it also does not remove guests from it: delete the file if you name some then.
+
+How much is found, and what is not: `docs/status/S8.md`.
+
 ## Devices on the network
 
 The engine keeps a record of each device it learns of from the sensor and from
@@ -336,7 +399,8 @@ choice and proves nothing.
   Reports about the device are among them. They name it, and for one with a
   single purpose the names it asked for.
   Nor does it reach `/data/series`, if `[series]` was ever on: that is kept by
-  address, for 90 days.
+  address, for 90 days. The same holds for what is usual for it (`[habits]`), which goes after
+  90 days without a sign of the device.
   If the engine is stopped, a deletion by command reaches the page when it runs
   again, or at once if the index is restarted.
 - `devices` in `/data/status.json` has numbers only. `events_without_room` above
@@ -399,11 +463,12 @@ manager over syslog. It is a sign at most.
 | Sign | |
 | --- | --- |
 | strong | `host_sweep`, `port_sweep`, `decoy_touched`, `spraying`, `canary`, `device_returned`, `device_conflict` |
-| weak | `signature_seen`, `stuffing`, `late_events`, `new_device`, `new_contact`, `new_service`, `new_destination`, `regular_contact`, `slow_upload`, `absence` |
+| weak | `signature_seen`, `stuffing`, `late_events`, `new_device`, `new_contact`, `new_service`, `new_destination`, `regular_contact`, `slow_upload`, `habit_changed`, `absence` |
 
 Most are the reports of the same name. `signature_seen` is any signature without a vote,
 `decoy_touched` a decoy that was only sent packets, `absence` anything that is missing
-(`agent_silent`, `lookups_silent`, `sensor_deaf`, `events_missing`, `job_missed`, `fading`).
+(`agent_silent`, `lookups_silent`, `sensor_deaf`, `events_missing`, `job_missed`, `fading`),
+`habit_changed` also `habit_changed_unproved`.
 
 A sign stands for an hour after it was last seen, `device_returned` and votes for a day.
 Seen again, it stands longer, but it never counts for more: **a thousand signatures
