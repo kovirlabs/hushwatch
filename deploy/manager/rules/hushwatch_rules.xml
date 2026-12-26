@@ -1,0 +1,63 @@
+<!--
+  hushwatch's own rules, 100600 to 100799.
+
+  Entries of a UniFi gateway's firewall. They come over UDP, which anybody on
+  the network can forge, and a busy policy writes one for each connection:
+
+  - Level 3 is stored with the default HW_ALERT_LEVEL and calls nobody.
+  - There is no rule that counts them, and none is to be added: a flood would
+    turn into alerts of a high level.
+  - 100620 and 100621 have level 0 because Wazuh tries such rules before all
+    others. Else a policy named "authentication failure" would make each of its
+    connections a failed login for the stock rules, which look for such words.
+  - The groups are hushwatch's own. Wazuh's "firewall_drop" is counted by its
+    rule 4151 (level 10), and "authentication_failed" is a failed login for
+    Wazuh and for the engine.
+-->
+<group name="hushwatch,unifi_firewall,">
+  <rule id="100620" level="0">
+    <decoded_as>hushwatch-unifi-firewall</decoded_as>
+    <description>UniFi: Firewall entry</description>
+  </rule>
+
+  <rule id="100621" level="0">
+    <decoded_as>kernel</decoded_as>
+    <field name="unifi_firewall_rule">\.</field>
+    <description>UniFi: Firewall entry, written as "kernel"</description>
+  </rule>
+
+  <rule id="100622" level="3">
+    <if_sid>100620, 100621</if_sid>
+    <field name="unifi_firewall_action">^A$</field>
+    <description>UniFi: Firewall allowed $(srcip) to $(dstip):$(dstport) by $(unifi_firewall_policy)</description>
+    <group>unifi_firewall_allowed,</group>
+  </rule>
+
+  <rule id="100623" level="3">
+    <if_sid>100620, 100621</if_sid>
+    <field name="unifi_firewall_action">^D$|^B$|^R$</field>
+    <description>UniFi: Firewall blocked $(srcip) to $(dstip):$(dstport) by $(unifi_firewall_policy)</description>
+    <group>unifi_firewall_blocked,</group>
+  </rule>
+
+  <!-- Address translation, and lines that do not say what was done. -->
+  <rule id="100624" level="3">
+    <if_sid>100620, 100621</if_sid>
+    <description>UniFi: Firewall entry $(unifi_firewall_rule), $(srcip) to $(dstip)</description>
+  </rule>
+
+  <!-- What Wazuh's own decoder for netfilter has taken. The tag is in "action". -->
+  <rule id="100625" level="3">
+    <if_sid>4100</if_sid>
+    <action type="pcre2">^\[[A-Z][A-Z0-9_]*-(?:(?:[A-Z]+-)?(?:\d+|default)-)?A(?:-\d+)?\]</action>
+    <description>UniFi: Firewall allowed $(srcip) to $(dstip):$(dstport)</description>
+    <group>unifi_firewall_allowed,</group>
+  </rule>
+
+  <rule id="100626" level="3">
+    <if_sid>4100</if_sid>
+    <action type="pcre2">^\[[A-Z][A-Z0-9_]*-(?:(?:[A-Z]+-)?(?:\d+|default)-)?[DBR](?:-\d+)?\]</action>
+    <description>UniFi: Firewall blocked $(srcip) to $(dstip):$(dstport)</description>
+    <group>unifi_firewall_blocked,</group>
+  </rule>
+</group>

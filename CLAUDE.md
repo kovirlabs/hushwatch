@@ -209,6 +209,13 @@ cargo run -p tw-testgen -- mirror testdata/r1         # regenerate; then the too
 python3 lab/sensor-feed/run.py                        # end to end with sshd, in throwaway containers
 ```
 
+The manager's own decoders and rules, `deploy/manager` (needs Docker):
+
+```
+python3 deploy/manager/test.py                        # with those of the submodules, in a throwaway manager
+python3 deploy/test_start.py                          # when start.sh makes a new manager; starts no container
+```
+
 D4 (tw-respond; the lab needs Docker and two images, see the head of `run.py`):
 
 ```

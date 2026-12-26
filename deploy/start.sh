@@ -49,7 +49,6 @@ kibanaserver:admin:$(s dashboard_password)
 X
 cmp -s local/secrets/users.new local/secrets/users || cat local/secrets/users.new > local/secrets/users
 rm local/secrets/users.new
-printf 'INDEXER_PASSWORD=%s\nAPI_PASSWORD=%s\n' "$(s wazuh_password)" "$(s wazuh_api_password)" > local/secrets/manager.env
 printf 'DASHBOARD_PASSWORD=%s\nAPI_PASSWORD=%s\n' "$(s dashboard_password)" "$(s wazuh_api_password)" > local/secrets/dashboard.env
 
 sensor=$(get HW_SENSOR_HOST)
@@ -89,9 +88,16 @@ cert index hushwatch-index
 cert manager wazuh.manager
 cert dashboard wazuh.dashboard
 
-before=$(cksum < local/ossec.conf 2> /dev/null || true) again=
 list=$(for a in $senders; do printf '    <allowed-ips>%s</allowed-ips>\\n' "$a"; done)
 sed -e "s|@SENDERS@|${list%\\n}|" -e "s|@KEEP_DAYS@|${keep:-14}|g" -e "s|@ALERT_LEVEL@|${level:-3}|" manager/ossec.conf.in > local/ossec.conf
+
+# The manager reads all of these when it starts. Their checksum is in its
+# environment, so compose makes a new container when one has changed, and only then.
+# If that fails, the old one is still different and the next run tries again.
+files=$(cat local/ossec.conf ../third_party/wazuh-unifi-decoder/ubiquiti_decoders.xml \
+  ../third_party/wazuh-unifi-rules/ubiquiti_rules.xml manager/decoders/*.xml manager/rules/*.xml | cksum)
+printf 'INDEXER_PASSWORD=%s\nAPI_PASSWORD=%s\nHUSHWATCH_FILES=%s\n' \
+  "$(s wazuh_password)" "$(s wazuh_api_password)" "$files" > local/secrets/manager.env
 
 # The containers run as users of their own, and compose hands files over as
 # they are. The folder above them is closed to other users of this machine.
@@ -100,11 +106,8 @@ chmod 755 local/secrets local/certs
 chmod 644 local/secrets/users local/secrets/engine_password local/certs/*.pem local/ossec.conf
 chmod 644 local/certs/index.key local/certs/manager.key local/certs/dashboard.key
 
-# The manager reads its settings when it starts.
-[ "$before" = "$(cksum < local/ossec.conf)" ] || again=1
 # shellcheck disable=SC2086
 docker compose $profile up -d $build --wait --wait-timeout 600
-[ -z "$again" ] || docker compose up -d --force-recreate --no-deps --wait --wait-timeout 600 manager
 ui=$(get HW_UI_PORT)
 echo "Search page: http://127.0.0.1:${ui:-5680}/_ui/  (user reader, password in deploy/local/secrets/reader_password)"
 echo "To name, confirm or delete devices there: user owner, password in deploy/local/secrets/owner_password"
