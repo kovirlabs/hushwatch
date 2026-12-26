@@ -1,6 +1,7 @@
 <!-- Wazuh manager settings for the hushwatch prototype. start.sh fills in
      the senders. It takes syslog and agents; it checks nothing on its own
-     container. No active response is set up. -->
+     container. No active response is set up.
+     Decoders and rules: @RULES@ -->
 <ossec_config>
   <global>
     <jsonout_output>yes</jsonout_output>

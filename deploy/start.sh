@@ -91,7 +91,10 @@ cert dashboard wazuh.dashboard
 
 before=$(cksum < local/ossec.conf 2> /dev/null || true) again=
 list=$(for a in $senders; do printf '    <allowed-ips>%s</allowed-ips>\\n' "$a"; done)
-sed -e "s|@SENDERS@|${list%\\n}|" -e "s|@KEEP_DAYS@|${keep:-14}|g" -e "s|@ALERT_LEVEL@|${level:-3}|" manager/ossec.conf.in > local/ossec.conf
+# In the settings, so that the manager also starts anew when only these change.
+rules=$(cat ../third_party/wazuh-unifi-decoder/ubiquiti_decoders.xml ../third_party/wazuh-unifi-rules/ubiquiti_rules.xml \
+  manager/decoders/*.xml manager/rules/*.xml | cksum)
+sed -e "s|@RULES@|$rules|" -e "s|@SENDERS@|${list%\\n}|" -e "s|@KEEP_DAYS@|${keep:-14}|g" -e "s|@ALERT_LEVEL@|${level:-3}|" manager/ossec.conf.in > local/ossec.conf
 
 # The containers run as users of their own, and compose hands files over as
 # they are. The folder above them is closed to other users of this machine.
@@ -100,7 +103,7 @@ chmod 755 local/secrets local/certs
 chmod 644 local/secrets/users local/secrets/engine_password local/certs/*.pem local/ossec.conf
 chmod 644 local/certs/index.key local/certs/manager.key local/certs/dashboard.key
 
-# The manager reads its settings when it starts.
+# The manager reads its settings, decoders and rules when it starts.
 [ "$before" = "$(cksum < local/ossec.conf)" ] || again=1
 # shellcheck disable=SC2086
 docker compose $profile up -d $build --wait --wait-timeout 600
