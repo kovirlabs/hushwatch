@@ -136,6 +136,9 @@ pub struct Config {
     /// What a kind of device does not do; see [`crate::profiles`]. Log only.
     #[serde(default)]
     pub profiles: crate::profiles::Settings,
+    /// Lists of known bad marks; see [`crate::lists`]. Log only.
+    #[serde(default)]
+    pub lists: crate::lists::Settings,
     /// What was expected and did not come; see [`tw_signal::Absence`]. It needs
     /// the series.
     #[serde(default)]
@@ -177,6 +180,7 @@ impl Config {
         c.rhythms.check().map_err(|e| format!("[rhythms] {e}"))?;
         c.reflex.check().map_err(|e| format!("[reflex] {e}"))?;
         c.profiles.check().map_err(|e| format!("[profiles] {e}"))?;
+        c.lists.check().map_err(|e| format!("[lists] {e}"))?;
         c.absence.check().map_err(|e| format!("[absence] {e}"))?;
         c.slow.check().map_err(|e| format!("[slow] {e}"))?;
         c.habits.check().map_err(|e| format!("[habits] {e}"))?;

@@ -51,6 +51,15 @@ pub struct List {
     pub format: Format,
 }
 
+/// The lists that anybody may fetch without a key, by the names that the engine and the
+/// program that fetches both use. SSLBL has one of fingerprints too, which its makers say
+/// was never tested against harmless traffic; who wants it names it.
+pub const OPEN_LISTS: [(&str, Format); 3] = [
+    ("feodo", Format::FeodoCsv),
+    ("sslbl-certificates", Format::SslblCertificateCsv),
+    ("sslbl-addresses", Format::SslblAddressCsv),
+];
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {

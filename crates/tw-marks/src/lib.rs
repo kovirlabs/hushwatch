@@ -22,7 +22,7 @@ mod seen;
 mod set;
 mod store;
 
-pub use config::{List, Origin, Settings, Worth, worth};
+pub use config::{List, OPEN_LISTS, Origin, Settings, Worth, worth};
 pub use local::{Entry, NAME as LOCAL, Wanted};
 pub use mark::{Host, Kind, Link, Mark};
 pub use matcher::{Counts, Hit, ListStatus, Lists, Matcher, Side, Status};

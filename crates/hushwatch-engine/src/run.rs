@@ -4,6 +4,7 @@ use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::habits;
 use crate::index::{Client, Doc, Stored, now_micros};
+use crate::lists;
 use crate::page;
 use crate::profiles;
 use crate::reflex;
@@ -196,6 +197,7 @@ struct Shared {
     rhythms: Option<rhythms::Book>,
     reflex: Option<reflex::Book>,
     profiles: Option<profiles::Book>,
+    lists: Option<lists::Book>,
     absence: Option<tw_signal::Watcher>,
     habits: Option<habits::Book>,
     useful: Mutex<Useful>,
@@ -308,6 +310,7 @@ impl Engine {
         let rhythms = rhythms::open(&cfg)?;
         let reflex = reflex::open(&cfg)?;
         let profiles = profiles::open(&cfg)?;
+        let lists = lists::open(&cfg)?;
         let absence = series::absence(&cfg, series.as_ref())?;
         let habits = habits::open(&cfg, series.as_ref())?;
         let shared = Arc::new(Shared {
@@ -319,6 +322,7 @@ impl Engine {
             rhythms,
             reflex,
             profiles,
+            lists,
             absence,
             habits,
             recorded: Mutex::new(Recorded {
@@ -339,7 +343,8 @@ impl Engine {
             let regular = shared.rhythms.as_ref().map_or(0, |b| b.last_line(&name));
             let judged = shared.reflex.as_ref().map_or(0, |b| b.last_line(&name));
             let held = shared.profiles.as_ref().map_or(0, |b| b.last_line(&name));
-            let known = [learned, recorded, counted, regular, judged, held];
+            let listed = shared.lists.as_ref().map_or(0, |b| b.last_line(&name));
+            let known = [learned, recorded, counted, regular, judged, held, listed];
             // Only Wazuh has a file for each day. The others are one that grows.
             let days = (format == Format::WazuhAlerts).then_some(cfg.catch_up_days);
             let t = Tail::with_days(i.path.clone(), places.get(&name).copied(), days)
@@ -551,14 +556,26 @@ impl Engine {
                     }
                     if let Some(e) = &p.event {
                         let found = rules.see(e, now);
+                        let hits = s.lists.as_ref().map_or(vec![], |b| b.look(e, wall));
                         if let Some(b) = &s.reflex {
                             let line = reflex::Line {
                                 input: &s.names[p.input],
                                 number: p.place.line,
                                 event: e,
                                 found: &found,
+                                hits: &hits,
                             };
                             b.see(line, &rules, wall, began);
+                        }
+                        // Not among `found`: nobody is asked for a block because of a list.
+                        if let Some(b) = &s.lists {
+                            let line = lists::Line {
+                                input: &s.names[p.input],
+                                number: p.place.line,
+                                event: e,
+                                hits: &hits,
+                            };
+                            b.see(line, now, began);
                         }
                         // Only for its own reports: they go to nobody else here.
                         if let (Some(b), Some(d)) = (&s.profiles, &s.devices) {
@@ -659,6 +676,21 @@ impl Engine {
                 }
             }));
         }
+        if shared.lists.is_some() {
+            let s = shared.clone();
+            // Of its own: to read a long list takes seconds, and no event waits for it.
+            threads.push(std::thread::spawn(move || {
+                let Some(b) = &s.lists else { return };
+                let mut looked = Instant::now();
+                while !s.stop.load(Relaxed) {
+                    if looked.elapsed() >= b.pause() {
+                        b.refresh(now_micros(), Instant::now());
+                        looked = Instant::now();
+                    }
+                    sleep(Duration::from_millis(100));
+                }
+            }));
+        }
         let (s, state) = (shared.clone(), cfg.state.clone());
         // Of its own, so that detections do not wait for a slow disk.
         threads.push(std::thread::spawn(move || {
@@ -740,6 +772,7 @@ impl Shared {
             "rhythms": self.rhythms.as_ref().map(rhythms::Book::status),
             "reflex": self.reflex.as_ref().map(reflex::Book::status),
             "profiles": self.profiles.as_ref().map(profiles::Book::status),
+            "lists": self.lists.as_ref().map(|b| b.status(now_micros())),
             "absence": self.absence.as_ref().map(tw_signal::Watcher::status),
             "habits": self.habits.as_ref().map(habits::Book::status),
             "capture": lock(&self.captures).status(|i| self.names[i].clone()),
@@ -796,6 +829,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
     let mut other: Option<tw_signal::Changes> = None;
     let mut risen: Option<reflex::Handed> = None;
     let mut unfit: Option<profiles::Handed> = None;
+    let mut listed: Option<lists::Handed> = None;
     let mut caught = CaughtUp::default();
     let mut prepared = false;
     let mut told = Instant::now() - Duration::from_secs(60);
@@ -893,6 +927,15 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 unfit = Some(h);
             }
         }
+        // Reflex has had the hits already, when their events came.
+        if let Some(b) = s.lists.as_ref().filter(|_| may_save) {
+            b.work(now_micros(), Instant::now(), ended);
+            if listed.is_none() {
+                let h = b.reports(now_micros());
+                batch.found.extend(h.reports.iter().map(Doc::lasting));
+                listed = Some(h);
+            }
+        }
         // After the others, whose reports it has just been told.
         if let Some(b) = s.reflex.as_ref().filter(|_| may_save) {
             b.work(Instant::now(), ended || reflected);
@@ -979,6 +1022,12 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 b.work(d, now_micros(), Instant::now(), true);
             }
         }
+        if let (Some(b), Some(h)) = (&s.lists, listed.take()) {
+            b.stored(h, Instant::now());
+            if ended && lock(&s.recorded).may_save() {
+                b.work(now_micros(), Instant::now(), true);
+            }
+        }
         if let (Some(a), Some(h)) = (&s.absence, missed.take()) {
             a.stored(&h);
             if ended {
@@ -1021,6 +1070,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
                 && s.rhythms.as_ref().is_none_or(|b| b.saved_up_to(*t))
                 && s.reflex.as_ref().is_none_or(|b| b.saved_up_to(*t))
                 && s.profiles.as_ref().is_none_or(|b| b.saved_up_to(*t))
+                && s.lists.as_ref().is_none_or(|b| b.saved_up_to(*t))
             {
                 saved.insert(name, *p);
                 changed = true;
