@@ -528,7 +528,7 @@ Keep in mind:
 
 The page `http://127.0.0.1:5680/_ui/attention` shows who is at Watch or Act **now**: Act
 first, and then the newest change first. For each address it says which device it is, if
-that is known, since when it has the level, every sign and vote with its times and its
+that was the same one from the first sign until now, since when it has the level, every sign and vote with its times and its
 sources, and what to look at first. It needs `[reflex]` in `engine.toml`; switched off, the
 page says so. Nothing can be changed there, and nothing is blocked. `reader` and `owner`
 see it, and nobody else.
@@ -536,12 +536,33 @@ see it, and nobody else.
 | It says | Meaning |
 | --- | --- |
 | Nothing needs attention | nobody is at Watch or Act, as far as anything is looked at. What is not looked at stands below: detectors that are off or still learn, and every source with when it was last heard |
-| Nothing is known that needs attention | the same, but a source is silent, none was ever heard, or older records are still being read |
-| Not known | the engine has not called for 30 seconds, or not yet since the index was started, or is an older one. What stood last is shown as the past |
+| Nothing is known that needs attention | the same, but something may be missing, and the page says what: a source is silent, was never heard though it should have been, or was not heard for longer than usual when the engine was started; no records of connections or no signatures are read; older records are still being read; there was no room for all that was found in the last 24 hours; or the page gets no answer from its server |
+| Not known | the page has no answer yet, or none for over 30 seconds; or the engine has not called for 30 seconds, or not yet since the index was started, or is an older one. What stood last is shown as the past |
 | Switched off | `[reflex]` is not switched on |
 | could be made up | another device may have sent this in the name of this one, or it is only unusual. It never leads to Act |
-| answered, told by the machine itself | votes: see "Reflex: Watch and Act" |
+| answered | a vote: there was an exchange with answers. See "Reflex: Watch and Act" |
+| told by the machine that was tried | a vote: a machine reported failed logins that came from this address. It is not this host that said so |
 
+- **Whose an address was.** An address can go to another device while signs still stand. If the
+  record of devices does not have one and the same device for it from the first sign until now,
+  no device is named in the title, and each sign says who had the address then. The record
+  knows a period for each address: from when it was given or first seen until the lease ends,
+  or until a day after it was last seen. So it cannot tell that an address was given back
+  sooner, and then says that it may be either. It does not know what a deleted device had, nor
+  more than the last 16 addresses of a kind. A device in it is never proof of who did it.
+- **IPv6.** "Not in the networks of the home" only means: in none of the networks under
+  `internal` in `[rules]`. The public IPv6 network of your home belongs there; without it your
+  own devices are shown like strangers. The record of devices may have such an address, but
+  cannot tell your device from the router through which a stranger was reached, so the page
+  says with what it was seen and names nobody in the title.
+- **An input that you do not have** is "never heard" forever, so the page never says that
+  nothing needs attention. Take it out of `engine.toml`. The shipped file names Wazuh, flowlanes,
+  Zeek and Suricata. An input with `silent_secs = 0`, as those for the demo have, is never
+  missed, and does not count as one that looks at anything.
+- After a start the engine needs some minutes (`silence_grace_secs`) to report that a source is silent. Until
+  then the page says that it was not heard for longer than usual.
+- All times are by the clock of the engine. If your computer's differs by over 2 minutes, the
+  page says so.
 - What to look at first is a fixed text for each kind of sign. It does not know more about
   your case than the sign does.
 - The engine hands over up to 200 hosts (`page_hosts` under `[reflex]`, at most 1000) and
@@ -551,7 +572,8 @@ see it, and nobody else.
 - The index has all this only in memory. A device that is deleted loses its name here, too.
   Its address stays until the signs have ended.
 - The number at the link "Attention" on the other pages is how many are at Watch or Act.
-  It is "not known" rather than old.
+  It is "not known" rather than old, "off" if reflex is, and "not sure" if nobody is there but
+  something may be missing. Nothing stands there only if nothing needs attention.
 - **Going back to a version before this page**: take `page_hosts` out of `engine.toml` if you
   set it; an older engine does not start with it. Engine and index can be updated one after
   the other: until both are new, the page says that it knows nothing.
