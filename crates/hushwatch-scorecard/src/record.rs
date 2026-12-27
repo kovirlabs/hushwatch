@@ -280,6 +280,8 @@ pub struct Record {
     /// When a report was first there: after the first and not after the second.
     stored: HashMap<String, Span>,
     pub bad_lines: u64,
+    /// Looks that saw nothing, and why the last one did not.
+    failed: Option<String>,
 }
 
 /// What is known of the time of a step.
@@ -337,7 +339,8 @@ impl Record {
                 continue;
             };
             // A look that saw nothing says nothing about what was stored.
-            if look.error.is_some() {
+            if let Some(e) = look.error {
+                self.failed = Some(clean(&e, 200));
                 continue;
             }
             self.status.extend(look.status.filter(|s| {
@@ -390,7 +393,10 @@ impl Record {
         let end = self.status.iter().position(|s| s.at >= to);
         let (a, b) = match (begin, end) {
             _ if self.status.is_empty() => {
-                p.doubts.push("nobody watched whether hushwatch was working (start `hushwatch-scorecard watch` before the test)".into());
+                p.doubts.push(match &self.failed {
+                    Some(e) => format!("the watch could never see whether hushwatch was working: {e}"),
+                    None => "nobody watched whether hushwatch was working (start `scorecard.sh watch` before the test)".into(),
+                });
                 return p;
             }
             (Some(a), Some(b)) => (a, b),
@@ -668,6 +674,8 @@ mod tests {
         r.read(&p).unwrap();
         assert_eq!(r.bad_lines, 1);
         let s = |a, b| Some(Span::new(T + a * SECOND, T + b * SECOND));
+        let p = r.proof(T, T, &["zeek"], false, &Limits::default());
+        assert!(p.doubts[0].contains("could never see") && p.doubts[0].contains("away"));
         assert_eq!(r.stored("old"), None);
         assert_eq!(r.stored("a"), s(0, 11));
         assert_eq!(r.stored("b"), s(10, 31));

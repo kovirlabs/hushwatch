@@ -221,7 +221,7 @@ pub fn card(
     let status: Option<Status> = index.and_then(|i| record::status(i).ok());
     let devices = index.map(devices).unwrap_or_default();
     if record.is_empty() {
-        notes.push("nobody watched hushwatch during the test, so no step can be called missed, and it is not known when a report was stored".into());
+        notes.push("there is no record of what hushwatch did during the test, so no step can be called missed, and it is not known when a report was stored".into());
     }
     if record.bad_lines > 0 {
         notes.push(format!(
