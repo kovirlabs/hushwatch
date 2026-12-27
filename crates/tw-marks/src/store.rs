@@ -599,6 +599,20 @@ impl Store {
             let x = self.newer(l, m, now);
             new.extend(m.lists.now(&l.name, x));
         }
+        // One that did not fit was held against the others as they were before their turn.
+        for _ in &self.set.lists {
+            let had = new.len();
+            for l in self.set.lists.iter().filter(|_| had > 0) {
+                let why = m.lists.missing.get(&l.name);
+                if why.is_some_and(|w| w.starts_with(TOO_LARGE)) {
+                    let x = self.newer(l, m, now);
+                    new.extend(m.lists.now(&l.name, x));
+                }
+            }
+            if new.len() == had {
+                break;
+            }
+        }
         let x = self.newer_local(m);
         new.extend(m.lists.now(local::NAME, x));
         new

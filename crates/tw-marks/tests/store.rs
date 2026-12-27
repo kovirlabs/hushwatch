@@ -701,7 +701,7 @@ fn all_lists_together_have_a_limit() {
         assert!(fresh.status(NOW).missing["more"].starts_with(tw_marks::TOO_LARGE));
         // The other one gets smaller, and there is room.
         take(&l, "more", &ips(1000, 20));
-        l.store.refresh(&mut m, NOW);
+        // Seen in one look, although the one that grew comes first.
         l.store.refresh(&mut m, NOW);
         assert_eq!((marks(&m, "ips"), marks(&m, "more")), (Some(390), Some(20)));
         assert!(m.status(NOW).missing.is_empty());
