@@ -567,7 +567,7 @@ A list that is old is reported as that too, whatever else is the matter with it.
 
 | `rule` | Meaning |
 | --- | --- |
-| `list_hit` | a machine had to do with something on a list: which machine, which list, which mark, how many connections. Once for a machine, list and day. `medium` if it called out and the two really talked and the mark is of a kind that is worth a vote; otherwise `low`, with the reason. In a `medium` one the text, the first `values` and the first events are of the certain connections; those that prove little are a number of their own, and their `values` say so. `observed` counts both, `weight` only the certain ones |
+| `list_hit` | a machine had to do with something on a list: which machine, which list, which mark, how many connections. Once for a machine, list and day. `medium` if it called out and the two really talked and the mark is of a kind that is worth a vote; otherwise `low`, with the reason. In a `medium` one the text, the first `values` and the first events are of the certain connections; those that prove little are a number of their own, and come after them. `observed` counts both, `weight` only the certain ones |
 | `list_hits` | how many hits there was no room for, after 50 of a day. Those with `low` have room of their own |
 | `list_trouble` | a list cannot be used, is gone, too large or old, a newer one was refused, its date cannot be right, or its source does not give it out |
 
@@ -617,7 +617,8 @@ Keep in mind:
   `max_all_bytes` and `max_all_marks` under `[lists.marks]`). Used up, and with your own list at 10,000 entries, they took 175 MB at most
   while all were replaced at once, without the rest of the engine (`runs/r440-vm/2026-12-27-lists-memory.json`). The engine may
   use 512 MB (`mem_limit` in `compose.yml`), so raise that with them. For a list of more than 16 MiB `lists` needs
-  `HUSHWATCH_LISTS_MAX_MB` in its `environment` too.
+  `HUSHWATCH_LISTS_MAX_MB` in its `environment` too. A list with more than 300,000 marks it does not take at all.
+  After a start the lists are read in the order of `feeds`, so if they do not all fit, a later one is left out and reported.
 - **If the clock was wrong during a fetch**, `lists` waits its usual pause again from when it sees that, and says so in its log.
 - To stop fetching, empty `HW_LISTS` and run
   `docker compose --project-directory deploy --profile lists rm -sf lists`. The lists stay, and get `too_old`.

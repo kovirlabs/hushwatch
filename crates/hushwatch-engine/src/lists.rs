@@ -332,12 +332,10 @@ impl Found {
             1 => String::new(),
             n => format!(" There were {n} connections like this on this day."),
         };
-        let weak = self
-            .weak
-            .marks
-            .iter()
-            .map(|m| format!("{m}, proves little"));
-        let mut values: Vec<String> = self.sure.marks.iter().cloned().chain(weak).collect();
+        // The certain ones first. As they are, without a word on what they prove: the index
+        // tells by them whether a later report says all that an earlier one did.
+        let weak = self.weak.marks.difference(&self.sure.marks);
+        let mut values: Vec<String> = self.sure.marks.iter().chain(weak).cloned().collect();
         if self.sure.more_marks || self.weak.more_marks {
             values.push("and others".into());
         }

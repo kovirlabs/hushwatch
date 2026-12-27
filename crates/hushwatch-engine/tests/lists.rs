@@ -529,6 +529,13 @@ fn forged_ones_do_not_hide_a_sure_one() {
     );
 }
 
+/// What the index keeps of a report.
+fn doc(d: &Detection) -> Value {
+    json!({"confidence": if d.confidence == Confidence::Low { "low" } else { "medium" },
+        "observed": d.observed, "weight": d.weight, "summary": d.summary, "values": d.values,
+        "evidence": d.evidence})
+}
+
 /// Whoever forges senders does not get into what is certain about a machine: not its marks,
 /// its events, its number, nor what is remembered to count a connection once.
 #[test]
@@ -555,11 +562,8 @@ fn forged_ones_stay_apart_inside_a_report() {
         "198.51.100.145:8443 (Made Up)",
     ];
     assert_eq!(d.values[..2], sure, "{:?}", d.values);
-    assert!(
-        d.values[2..]
-            .iter()
-            .all(|v| v.ends_with("proves little") || v == "and others")
-    );
+    assert_eq!(d.values.len(), 2 + 10 + 1, "{:?}", d.values);
+    assert_eq!(d.values.last().unwrap(), "and others");
     for w in [
         "198.51.100.144:8443",
         "there was an answer",
@@ -574,11 +578,6 @@ fn forged_ones_stay_apart_inside_a_report() {
     let votes: Vec<_> = d.evidence.iter().map(|e| e["vote"].clone()).collect();
     assert_eq!(votes, [true, true, false], "{:?}", d.evidence);
     // The index takes the new one as it is: nothing in it is less than before.
-    let doc = |d: &Detection| {
-        json!({"confidence": if d.confidence == Confidence::Low { "low" } else { "medium" },
-            "observed": d.observed, "weight": d.weight, "summary": d.summary, "values": d.values,
-            "evidence": d.evidence})
-    };
     let kept = hushwatch_engine::keep::keep(&doc(d).to_string(), &doc(&weak)).unwrap();
     assert_eq!(kept, hushwatch_engine::keep::Kept::New);
     // More forged ones than are remembered, and then another log tells of the first real one.
@@ -616,6 +615,9 @@ fn a_connection_that_turns_out_to_be_certain_is_not_counted_twice() {
     assert_eq!((d.observed, &d.weight[..]), (1, &[1][..]));
     assert!(!d.summary.contains("proves little") && !d.summary.contains("prove little"));
     assert_eq!(d.values, ["198.51.100.7:8443 (Made Up)"]);
+    // In the index it takes the place of the weak one, of which nothing stays.
+    let kept = hushwatch_engine::keep::keep(&doc(&d).to_string(), &doc(&weak)).unwrap();
+    assert_eq!(kept, hushwatch_engine::keep::Kept::New);
     // A late record without the answer takes nothing back.
     s.conn_by("10.0.0.5", 50_000, (BAD, 8443), "tcp", "S");
     s.wall += 2 * DAY;
