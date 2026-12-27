@@ -34,7 +34,8 @@ cannot open. The search page takes the user `reader` and the password in
 ssh -L 5680:127.0.0.1:5680 USER@THIS-MACHINE     # then http://127.0.0.1:5680/_ui/
 ```
 
-Its page "Devices" shows the record described under "Devices on the network".
+Its page "Devices" shows the record described under "Devices on the network", and its
+page "Attention" who is at Watch or Act now, as described under "What needs attention".
 
 "Grouped by message" next to the choice of index folds alerts whose messages
 differ only in names, addresses and numbers into one row for each log file or
@@ -346,7 +347,7 @@ the password of the user `owner` (`deploy/local/secrets/owner_password`) when it
 asks. The browser stays signed in as `reader`. Who changed what and when is at the
 end of the page.
 
-| Role in `users` | Searches | Sees devices | Changes devices | Writes to indices |
+| Role in `users` | Searches | Sees devices and what needs attention | Changes devices | Writes to indices |
 | --- | --- | --- | --- | --- |
 | `reader` | yes | yes | no | no |
 | `owner` | yes | yes | yes | no |
@@ -461,6 +462,7 @@ The engine can keep a level for each host, from everything it reads. **It is log
 It says what it would have called for, and nothing is blocked because of it.**
 `tw-respond` does not know of it. It is off; to switch it on, uncomment `[reflex]` in
 `engine.toml` and name the networks of guests under `[devices]`.
+Who has a level now is on the page "Attention"; see "What needs attention".
 
 - **Watch** takes one strong sign, two different weak signs at the same time, or one vote.
 - **Act** needs votes of two different kinds within 24 hours, or a login at a decoy
@@ -521,6 +523,38 @@ Keep in mind:
 - `/data/reflex.json` has the addresses of hosts with a sign or vote, what stands, and salted
   hashes of accounts they failed to log in to. All of that goes after a day, when the
   file is written next. To delete it, stop the engine and remove the file.
+
+## What needs attention
+
+The page `http://127.0.0.1:5680/_ui/attention` shows who is at Watch or Act **now**: Act
+first, and then the newest change first. For each address it says which device it is, if
+that is known, since when it has the level, every sign and vote with its times and its
+sources, and what to look at first. It needs `[reflex]` in `engine.toml`; switched off, the
+page says so. Nothing can be changed there, and nothing is blocked. `reader` and `owner`
+see it, and nobody else.
+
+| It says | Meaning |
+| --- | --- |
+| Nothing needs attention | nobody is at Watch or Act, as far as anything is looked at. What is not looked at stands below: detectors that are off or still learn, and every source with when it was last heard |
+| Nothing is known that needs attention | the same, but a source is silent, none was ever heard, or older records are still being read |
+| Not known | the engine has not called for 30 seconds, or not yet since the index was started, or is an older one. What stood last is shown as the past |
+| Switched off | `[reflex]` is not switched on |
+| could be made up | another device may have sent this in the name of this one, or it is only unusual. It never leads to Act |
+| answered, told by the machine itself | votes: see "Reflex: Watch and Act" |
+
+- What to look at first is a fixed text for each kind of sign. It does not know more about
+  your case than the sign does.
+- The engine hands over up to 200 hosts (`page_hosts` under `[reflex]`, at most 1000) and
+  512 KiB of them, those at Act first. What is left out is counted on the page.
+- A sign that ends goes from an open page by itself. Which detectors are on and learn is
+  looked at once a minute.
+- The index has all this only in memory. A device that is deleted loses its name here, too.
+  Its address stays until the signs have ended.
+- The number at the link "Attention" on the other pages is how many are at Watch or Act.
+  It is "not known" rather than old.
+- **Going back to a version before this page**: take `page_hosts` out of `engine.toml` if you
+  set it; an older engine does not start with it. Engine and index can be updated one after
+  the other: until both are new, the page says that it knows nothing.
 
 ## Lists of known bad marks
 
