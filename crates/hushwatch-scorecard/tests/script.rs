@@ -108,6 +108,104 @@ fn what_is_wrong_is_refused_and_no_command_runs() {
 }
 
 #[test]
+fn only_programs_are_run_and_as_if_there_were_no_script() {
+    for shell in ["dash", "bash"] {
+        let with = |p: &Path, cmd: &[&str]| {
+            let mut c = Command::new(shell);
+            c.arg(script()).args(STEP).arg("--").args(cmd);
+            c.env("RED_JOURNAL", p).env("LC_ALL", "C.UTF-8");
+            c.output().unwrap_or_else(|e| panic!("{shell}: {e}"))
+        };
+        // Words of the shell and functions of the script are no programs.
+        for (cmd, code) in [
+            (&["exit", "3"][..], 127),
+            (&["put", "forged"], 127),
+            (&["exec", "true"], 127),
+            (&["true"], 0),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let p = d.path().join("j");
+            let o = with(&p, cmd);
+            assert_eq!(o.status.code(), Some(code), "{shell} {cmd:?} {}", err(&o));
+            let (t, j) = read(&p);
+            assert_eq!(
+                (j.steps.len(), j.unusable.len(), j.bad_lines),
+                (1, 0, 0),
+                "{t}"
+            );
+            assert_eq!(j.steps[0].exit, Some(code.into()));
+            assert!(!t.contains("forged"), "{t}");
+        }
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("j");
+        let mask = || {
+            let o = Command::new("sh").args(["-c", "umask"]).output().unwrap();
+            String::from_utf8(o.stdout).unwrap()
+        };
+        let o = with(&p, &["sh", "-c", "umask; echo \"$LC_ALL\""]);
+        assert_eq!(String::from_utf8(o.stdout).unwrap(), mask() + "C.UTF-8\n");
+        let mut c = Command::new(shell);
+        c.arg(script())
+            .args(STEP)
+            .args(["--", "sh", "-c", "echo ${LC_ALL-none}"]);
+        let o = c
+            .env("RED_JOURNAL", &p)
+            .env_remove("LC_ALL")
+            .output()
+            .unwrap();
+        assert_eq!(o.stdout, b"none\n");
+    }
+}
+
+#[test]
+fn addresses_are_looked_at_before_the_command_runs() {
+    let d = tempfile::tempdir().unwrap();
+    for shell in ["dash", "bash"] {
+        let run = |source: &str, mac: &str| {
+            let p = d.path().join("j");
+            let _ = std::fs::remove_file(&p);
+            let mut s = STEP;
+            s[6] = source;
+            let mut c = Command::new(shell);
+            c.arg(script()).args(s).args(["-m", mac, "--", "true"]);
+            let o = c.env("RED_JOURNAL", &p).output().unwrap();
+            let (t, j) = read(&p);
+            (o.status.code(), t.is_empty(), j.steps.len(), err(&o))
+        };
+        for s in [
+            "192.0.2.66",
+            "192.0.2.66,2001:db8::66",
+            "2001:db8:0:0:0:0:0:1",
+            "fe80::1, 192.0.2.1",
+            "::1",
+        ] {
+            let r = run(s, "");
+            assert_eq!((r.0, r.2), (Some(0), 1), "{shell} {s} {}", r.3);
+        }
+        for s in [
+            "192.0.2.300",
+            "192.0.2",
+            "192.0.2.1.2",
+            "red-node",
+            "192.0.2.66/24",
+            "192..2.1",
+            "2001:db8",
+            "2001:db8::1::2",
+            "1:2",
+            ",",
+            "192.0.2.066",
+            "192.0.2.",
+            "2001:db8::12345",
+        ] {
+            let r = run(s, "");
+            assert_eq!((r.0, r.1), (Some(2), true), "{shell} {s}");
+        }
+        assert_eq!(run("192.0.2.66", "00:00:5e:00:53:42").2, 1);
+        assert_eq!(run("192.0.2.66", "00:00:5e:00:53").0, Some(2));
+    }
+}
+
+#[test]
 fn a_step_that_is_broken_off_is_written_down() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("j");
@@ -149,7 +247,9 @@ fn the_clocks_are_compared() {
     };
     assert_eq!(ask("10:00\n", &[]), Some(2));
     assert_eq!(ask("", &[]), Some(2));
-    assert_eq!(ask("2026-12-27T10:00:00Z\n", &["0"]), Some(2));
+    for bad in ["0", "3601", "9999", "x"] {
+        assert_eq!(ask("2026-12-27T10:00:00Z\n", &[bad]), Some(2), "{bad}");
+    }
     assert!(!p.exists());
     assert_eq!(ask("2026-12-27T10:00:00Z\n", &["5"]), Some(0));
     let (t, j) = read(&p);
