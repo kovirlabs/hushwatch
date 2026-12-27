@@ -37,7 +37,13 @@ const order = async (what) => {
 };
 
 const say = (file, v) => fs.appendFileSync(`${work}/${file}`, `${JSON.stringify(v)}\n`);
-const dhcp = (n, ip, name) => say('zeek-dhcp', { ts: Date.now() / 1000, uids: ['C'], mac: mac(n), host_name: name, assigned_addr: ip, msg_types: ['REQUEST', 'ACK'] });
+const dhcp = (n, ip, name, more = {}) => say('zeek-dhcp', { ts: Date.now() / 1000, uids: ['C'], mac: mac(n), host_name: name, assigned_addr: ip, msg_types: ['REQUEST', 'ACK'], ...more });
+// One line of each source that is never silent for long.
+const alive = () => {
+  say('zeek-conn', { ts: Date.now() / 1000, uid: 'C', 'id.orig_h': '10.20.0.6', 'id.orig_p': 50000, 'id.resp_h': '198.51.100.7', 'id.resp_p': 443, proto: 'tcp', duration: 1, conn_state: 'SF', history: 'ShADadFf', orig_pkts: 5, resp_pkts: 5 });
+  say('suricata-eve', { timestamp: new Date().toISOString().replace('Z', '000+0000'), event_type: 'stats' });
+  say('wazuh-alerts', { timestamp: new Date().toISOString().replace('Z', '+0000'), rule: { id: '502', level: 3, description: 'x' }, agent: { id: '000', name: 'x' }, manager: { name: 'x' }, id: '1.1' });
+};
 const decoy = (kind, src, tree = 'nas') => say('decoys', { v: 1, id: '0123456789abcdef', tree, src, kind, dport: 22, user: PLANTED, code: 4002, ts: Date.now() / 1000, allowlisted: false, charge: 6, confirmed: 6 });
 const signature = (src, name) => say('suricata-eve', { timestamp: new Date().toISOString().replace('Z', '000+0000'), event_type: 'alert', proto: 'TCP', app_proto: 'http', src_ip: src, src_port: 50000, dest_ip: '198.51.100.7', dest_port: 80, direction: 'to_server',
   flow: { pkts_toserver: 4, pkts_toclient: 5, src_ip: src, dest_ip: '198.51.100.7' }, alert: { gid: 1, signature_id: 9000001, signature: name, severity: 1, category: 'A Network Trojan was detected' } });
@@ -81,20 +87,27 @@ check(await fine(page) && /not known/.test(await text(page)), 'and does not say 
 await shot(page, 'attention-just-started');
 const other = await open('reader');
 await other.goto(`${base}/_ui/`);
-await until('the mark', async () => (await mark(other)) !== '', 20);
+await wait(1000);
 check((await mark(other)) === ' (not known)', 'the mark on the search page says so, too', await mark(other));
 
 // ---- a home where nothing stands ----
 await order('engine on');
 dhcp(1, '10.20.0.5', 'lamp'); dhcp(2, '10.20.0.6', EVIL[1]);
+await has(page, 'Never heard: ', 'sensors that were never heard take the calm away', 40000);
+check(await fine(page) && /from-suricata-eve/.test(await text(page)) && (await text(page)).includes('Nothing is known that needs attention'), 'and are named', (await text(page)).slice(0, 500));
+check(!/Never heard: [^.]*from-decoys/.test(await text(page)), 'but no decoy that nobody touched');
+await shot(page, 'attention-never-heard');
+await other.reload(); await until('the mark', async () => (await mark(other)) === ' (not sure)', 20);
+check((await mark(other)) === ' (not sure)', 'the mark is not calm either', await mark(other));
+alive();
 await has(page, CALM, 'a home where nothing stands', 40000);
 check((await text(page)).includes('see below for what is not'), 'only as far as it is looked at');
-check((await text(page)).includes('No records of connections are read') && (await text(page)).includes('Guests are left out on purpose'), 'and what is not looked at stands there');
+check((await text(page)).includes('single purpose asks for a new name: that is switched off') && (await text(page)).includes('Guests are left out on purpose'), 'and what is not looked at stands there');
 check(/from-decoys: never heard/.test(await text(page)) && /from-zeek-dhcp: last heard \d{4}-/.test(await text(page)), 'with every source and when it was heard');
-check((await text(page)).includes('3 sources were never heard. That is normal for a decoy'), 'and what it means that some never were');
+check((await text(page)).includes('1 source was never heard. That is normal for a decoy'), 'and what it means that some never were');
 check((await page.textContent('#said')) === 'Nothing needs attention.', 'it is told to a screen reader', await page.textContent('#said'));
 await shot(page, 'attention-nothing');
-await other.reload(); await wait(1500);
+await other.reload(); await until('the mark', async () => (await mark(other)) === '', 20);
 check((await mark(other)) === '', 'the mark is silent then', await mark(other));
 
 // ---- events ----
@@ -116,14 +129,14 @@ check(/First seen \d{4}-.*last seen \d{4}-.*counts until \d{4}-/.test(t) && t.in
 check(t.includes('Look at first: A program that searches the whole network may do that'), 'and what to look at first');
 check(t.split('Nothing was blocked').length === 3, 'at each level it says that nothing was blocked');
 check(t.includes('could be made up') && t.includes('answered'), 'what can be made up is marked');
-check(t.includes('This is none of your devices') && t.includes('Outside, on the internet'), 'an address outside is told apart');
+check(t.includes('not in the networks that the settings call the home') && !t.includes('none of your devices') && t.includes('Not in the networks of the home'), 'an address outside is told apart');
 check(!t.includes(PLANTED) && !t.includes('10.50.'), 'no planted name and no guest');
 check(await clean(page) && t.includes('<img src=x onerror="window.hit=1">'), 'hostile names and texts are only text');
 check(!/%|score|points/i.test(t), 'no score and no percentage');
 check((await page.locator('main button, main input, main form, main select').count()) === 0, 'nothing here can be pressed to change something');
 await shot(page, 'attention-hosts');
 await other.bringToFront(); await other.reload();
-await until('the mark', async () => (await mark(other)) !== '', 20);
+await until('the mark', async () => (await mark(other)) !== ' (not known)', 20);
 check((await mark(other)) === ' (4 now)', 'the mark counts them', await mark(other));
 
 // By keyboard to the device and back.
@@ -146,6 +159,25 @@ await has(page, `Nothing stands for the device ${mac(99)} now`, 'a device withou
 await page.goto(`${base}/_ui/attention#<img src=x onerror=window.hit=1>`); await page.reload(); await see(page, 'Watch');
 check(await clean(page), 'an address someone made up does nothing');
 
+// The address goes to another device, which did nothing.
+dhcp(3, '10.20.0.30', 'laptop', { lease_time: 8 });
+await wait(500); signature('10.20.0.30', 'generated');
+await until('the laptop', async () => (await api('attention'))[1].report.hosts.some((h) => h.address === '10.20.0.30'));
+await wait(9000); dhcp(4, '10.20.0.30', 'phone', { lease_time: 86400 });
+await until('the names', async () => (await api('devices'))[1]?.list?.devices.length === 4, 100);
+await page.goto(`${base}/_ui/attention`); await page.reload(); await see(page, '10.20.0.30');
+{
+  const card = page.locator('article').filter({ hasText: '10.20.0.30' });
+  await until('the new owner', async () => /phone/.test(await card.textContent()), 20);
+  const c = await card.textContent();
+  check(!/laptop|phone/.test(await card.locator('h3').textContent()) && await card.locator('a[href*="devices#"]').count() === 0, 'an address that went to another device: no name in the title and no link to one', c.slice(0, 300));
+  check(/Then it was that of one that calls itself laptop/.test(c) && /Now it is that of one that calls itself phone .*does not mean that this one did it/.test(c), 'it says who had it then, and who has it now', c.slice(0, 900));
+  await shot(page, 'attention-other-owner');
+  await page.goto(`${base}/_ui/attention#${mac(4)}`); await page.reload();
+  await has(page, `The device ${mac(4)} has or had an address for which something stands`, 'and whoever looks for that device is told so');
+  await page.goto(`${base}/_ui/attention`); await page.reload(); await see(page, 'Watch');
+}
+
 // The link to the reports.
 const reports = await page.locator('main a[href^="/_ui/#"]').first().getAttribute('href');
 await other.goto(`${base}${reports}`); await wait(1500);
@@ -153,7 +185,7 @@ check((await other.textContent('body')).includes('addr:203.0.113.9'), 'the other
 
 // ---- who may see it ----
 const admin = await open('admin');
-await admin.goto(`${base}/_ui/attention`); await see(admin, 'Not known');
+await admin.goto(`${base}/_ui/attention`); await admin.waitForFunction(() => document.getElementById('error').textContent !== '');
 check(await fine(admin) && !(await text(admin)).includes('203.0.113.9') && /reader or owner/.test(await admin.textContent('#error')), 'an admin of the index sees nothing, and why');
 await admin.goto(`${base}/_ui/`); await wait(1500);
 check((await mark(admin)) === '', 'and no mark');
@@ -202,7 +234,7 @@ check(/last heard \d+ s ago, at \d{4}-/.test(t) && t.includes('This is the past:
 check((await page.textContent('#said')) === 'Not known now.' && await fine(page), 'also for a screen reader');
 await shot(page, 'attention-engine-stopped');
 await other.goto(`${base}/_ui/devices`);
-await until('the mark', async () => (await mark(other)) !== '', 20);
+await wait(1000);
 check((await mark(other)) === ' (not known)', 'the mark on the page of devices shows no old number', await mark(other));
 
 // ---- switched off ----
@@ -210,6 +242,8 @@ await order('engine off');
 await has(page, 'is switched off', 'reflex switched off is a state of its own', 60000);
 check(await fine(page) && (await text(page)).includes('does not mean that all is well') && !(await text(page)).includes('203.0.113.9'), 'not that all is well, and nothing old');
 await shot(page, 'attention-off');
+await other.reload(); await until('the mark', async () => (await mark(other)) !== ' (not known)', 20);
+check((await mark(other)) === ' (off)', 'the mark says that it is switched off', await mark(other));
 
 // ---- programs of two versions ----
 if (process.env.WITH_OLD) {
@@ -233,7 +267,7 @@ await order('engine none');
 const now = Date.now();
 const signOf = (more) => ({ name: 'decoy_touched', vote: false, since: now - 1000, last: now, until: now + 3600e3, what: 'x', sources: ['decoys'], more_sources: 0, ...more });
 const hostOf = (n, more) => ({ address: `192.0.2.${n}`, inside: true, level: 'watch', since: now - 1000, signs: [signOf()], ...more });
-const good = (more) => ({ reflex: 'on', made: Date.now(), hosts: [], left_out: { act: 0, watch: 0 }, full: { inside: false, outside: false }, votes_lost: 0, placeless: 0, reading: false, guests_left_out: false, networks_ignored: 0, looks: [],
+const good = (more) => ({ reflex: 'on', made: Date.now(), hosts: [], left_out: { act: 0, watch: 0 }, full: { inside: false, outside: false }, doubts: [], votes_lost: false, placeless: 0, reading: false, guests_left_out: false, networks_ignored: 0, looks: [],
   signs: { decoy_touched: { title: 'Packets were sent to a decoy', first: 'Check it.' } }, sources: { a: { state: 'heard', silent_secs: 1 } }, ...more });
 const raw = await open('reader');
 let answer = null;
@@ -241,11 +275,12 @@ await raw.route('**/_hushwatch/attention', (r) => (answer ? r.fulfill({ json: an
 const show = async (report, about = {}) => {
   answer = { about: { server_up_ms: 1e6, reported_ms_ago: 0, away: false, engine_runs: true, ...about }, report };
   await raw.goto(`${base}/_ui/devices`); await raw.goto(`${base}/_ui/attention`);
-  await raw.waitForFunction(() => document.getElementById('state').textContent !== '');
+  await raw.waitForFunction(() => !document.getElementById('state').textContent.includes('waits for the first answer'));
 };
 await show(good({
-  hosts: EVIL.map((e, i) => ({ address: e, inside: i % 2 > 0, level: i % 3 ? e : 'act', since: i % 4 ? 1 : e, disputed: i % 5 === 0, device: { mac: i % 2 ? mac(i) : e, behind: i % 3 === 0, label: i % 3 ? null : e, calls_itself: e, gateway_calls_it: e },
-    signs: EVIL.map((x) => ({ name: x, vote: i % 2 > 0, since: 1, last: 2, until: now + 1e6, what: x, report: x, sources: [x, x], more_sources: 3 })) })),
+  hosts: EVIL.map((e, i) => ({ address: e, inside: i % 2 > 0, level: i % 3 ? e : 'act', since: i % 4 ? 1 : e, now: { by: [{ mac: e, label: e, behind: true }, null], more: i }, device: i % 5 === 0 ? undefined : { mac: i % 2 ? mac(i) : e, behind: i % 3 === 0, label: i % 3 ? null : e, calls_itself: e, gateway_calls_it: e },
+    signs: EVIL.map((x) => ({ name: x, vote: i % 2 > 0, since: 1, last: 2, until: now + 1e6, what: x, report: x, sources: [x, x], more_sources: 3, had: { by: [{ mac: x, calls_itself: x }, { mac: x, gateway_calls_it: x }], more: 2, all: true } })) })),
+  doubts: EVIL.map((e, i) => ({ why: i % 2 ? e : 'silent', sources: EVIL, more: 3 })),
   signs: Object.fromEntries(EVIL.slice(0, 4).map((e) => [e, { title: e, first: e }])),
   sources: Object.fromEntries(EVIL.map((e) => [e, { state: 'silent', silent_secs: 5 }])), looks: EVIL.map((e) => ({ name: e, state: e })),
 }));
@@ -255,21 +290,27 @@ check(!/[\p{Cf}\u0000\u2028\u3164]/u.test(await text(raw)), 'and has nothing inv
 check((await raw.locator('main a').evaluateAll((a) => a.map((x) => x.getAttribute('href')))).every((h) => /^\/_ui\/(#%7B|devices#[0-9a-f:]{17}$)/.test(h)), 'links lead to our own pages only');
 check((await raw.locator('.said').allTextContents()).every((x) => x.length < 2000), 'and texts are short');
 
-await show(good({ hosts: [hostOf(1, { level: 'act' }), hostOf(2, { device: null }), hostOf(3), hostOf(4, { device: { mac: mac(4), behind: true, label: 'Router' } }), hostOf(5, { disputed: true })], left_out: { act: 2, watch: 1300 }, full: { inside: true, outside: false }, placeless: 1, votes_lost: 3 }));
+await show(good({ hosts: [hostOf(1, { level: 'act' }), hostOf(2, { device: null }), hostOf(3), hostOf(4, { device: { mac: mac(4), behind: true, label: 'Router' } }), hostOf(5, { now: { by: [{ mac: mac(5), label: 'A' }, { mac: mac(6) }], more: 0 } })], left_out: { act: 2, watch: 1300 }, full: { inside: true, outside: false }, placeless: 1, votes_lost: true, doubts: ['votes_lost', 'placeless', 'full'].map((why) => ({ why })) }));
 t = await text(raw);
 check(t.includes('2 more hosts at Act and 1,300 at Watch') || /2 more hosts at Act and 1.?300 at Watch/.test(t), 'what a limit left out is counted', t.slice(0, 400));
-check(/All places for hosts in the home are taken/.test(t) && /1 more host tried to log in/.test(t) && /no room for all that was found/.test(t), 'and all other limits are told');
+check(/All places for hosts in the home are taken/.test(t) && /At least 1 more host tried to log in/.test(t) && /in the last 24 hours/.test(t) && !/today/i.test(t) && /no room for all that was found/.test(t), 'and all other limits are told');
 check(/Act \(3\)/.test(t) && /Watch \(1.?304\)/.test(t), 'the numbers are those of all hosts');
-check(t.includes('does not have this device yet, or it was just deleted') && t.includes('has none with this address now') && t.includes('passes on the traffic of others') && t.includes('nobody can say whose it is'), 'whose an address is, is said as far as it is known');
+check(t.includes('does not have this device yet, or it was just deleted') && t.includes('does not say who has this address, or who had it') && t.includes('passes on the traffic of others') && /Now it may be that of A \([0-9a-f:]{17}\) or \([0-9a-f:]{17}\)\. Nobody can say which/.test(t), 'whose an address is, is said as far as it is known');
 await shot(raw, 'attention-limits');
 await show(good({ left_out: { act: 0, watch: 4 } }));
 check(await fine(raw) && (await text(raw)).includes('at Watch'), 'an empty list with a limit is not calm');
 
 for (const [what, more, say_] of [
-  ['a silent source', { sources: { a: { state: 'silent', silent_secs: 7200 }, b: { state: 'heard', silent_secs: 1 } } }, 'A silent sensor looks like a quiet network'],
-  ['sources never heard', { sources: { a: { state: 'never_heard' } } }, 'No source was ever heard'],
-  ['no sources yet', { sources: {} }, 'not known yet which sources'],
-  ['old records being read', { reading: true }, 'still reading older records'],
+  ['a silent source', { doubts: [{ why: 'silent', sources: ['a'], more: 0 }], sources: { a: { state: 'silent', silent_secs: 7200, limit_secs: 900 }, b: { state: 'heard', silent_secs: 1 } } }, 'Silent for too long: a. A silent sensor looks like a quiet network'],
+  ['a source that was never heard', { doubts: [{ why: 'never_heard', sources: ['a', 'b'], more: 3 }], sources: { a: { state: 'never_heard', limit_secs: 900 } } }, 'Never heard: a, b and 3 more'],
+  ['one that fell silent before the engine was started', { doubts: [{ why: 'overdue', sources: ['a'], more: 0 }] }, 'Not heard for longer than usual: a. The engine may have been started only just now'],
+  ['no connections', { doubts: [{ why: 'no_connections' }] }, 'nobody would notice a scan'],
+  ['no signatures', { doubts: [{ why: 'no_signatures' }] }, 'No signatures of known attacks are read'],
+  ['no sources yet', { doubts: [{ why: 'no_sources' }], sources: {} }, 'not known yet which sources'],
+  ['old records being read', { doubts: [{ why: 'reading' }], reading: true }, 'still reading older records'],
+  ['no room', { doubts: [{ why: 'votes_lost' }], votes_lost: true }, 'In the last 24 hours there was no room'],
+  ['a doubt that this page does not know', { doubts: [{ why: 'moon' }] }, 'Something may be missing here: moon'],
+  ['an engine that says nothing of doubts', { doubts: undefined }, 'Whether something is missing here is not known'],
 ]) {
   await show(good(more));
   t = await text(raw);
@@ -280,6 +321,62 @@ await show(good({ looks: [['devices', 'learning'], ['absence', 'waits'], ['uploa
 t = await text(raw);
 check(['2 devices are still being learned', 'cannot be said yet', 'slowly send out more are not looked for', 'regular times are still being learned', 'habits of 2', 'list_trouble'].every((x) => t.includes(x)), 'detectors that are off, learn or wait are named');
 
+// An address that is not in the networks of the home.
+await show(good({ hosts: [hostOf(1, { inside: false, address: '203.0.113.7' }), hostOf(2, { inside: false, address: '2001:db8:1::5' }), hostOf(3, { inside: false, address: '2001:db8:1::6', device: { mac: mac(6), label: 'Tablet' } })] }));
+{
+  const card = (n) => raw.locator('article').nth(n).textContent();
+  check(!(await text(raw)).includes('none of your devices') && !/still be one of your own/.test(await card(0)), 'an IPv4 address outside is only said not to be in the networks of the home', await card(0));
+  check(/may still be one of your own devices: with IPv6/.test(await card(1)) && /internal under \[rules\]/.test(await card(1)), 'an IPv6 address may still be the owner\'s, and what to set stands there', await card(1));
+  check(/Tablet/.test(await card(2)) && /the list of devices has the address/.test(await card(2)), 'one that the list of devices knows has its name', await card(2));
+}
+
+// Failed logins are told by the machine that was tried, and not by this one.
+await show(good({ hosts: [hostOf(1, { signs: [signOf({ name: 'log', vote: true })] })], signs: {} }));
+t = await text(raw);
+check(t.includes('told by the machine that was tried') && t.includes('It is not this host that said so') && !t.includes('told by the machine itself'), 'who told of failed logins cannot be mistaken');
+
+// The clocks differ.
+await show(good({ made: Date.now() - 3 * 86400e3 }));
+check(/clocks of the engine and of this computer are 3 days apart/.test(await text(raw)), 'clocks that differ are told, and whose time it is', (await text(raw)).slice(0, 300));
+await show(good({ made: Date.now() - 60e3 }));
+check(!/clocks of/.test(await text(raw)), 'a minute is nothing');
+
+// Slow and hanging servers. The clock of the page can be moved on, as in a computer that sleeps.
+{
+  const calm = () => ({ about: { server_up_ms: 1e6, reported_ms_ago: 0, away: false, engine_runs: true }, report: good() });
+  let delay = 0; let hang = false; let sleep = false;
+  const lazy = await open('reader');
+  await lazy.addInitScript(() => { const real = Date.now.bind(Date); window.moved = 0; Date.now = () => real() + window.moved; });
+  await lazy.route('**/_hushwatch/attention', async (r) => {
+    if (hang) return;
+    const json = calm();
+    if (sleep) await lazy.evaluate(() => { window.moved = 7200e3; });
+    await wait(delay);
+    await r.fulfill({ json }).catch(() => {});
+  });
+  await lazy.route('**/_hushwatch/attention/count', () => {});
+  delay = 6500;
+  await lazy.goto(`${base}/_ui/attention`);
+  check(/Not known yet.*waits for the first answer/s.test(await text(lazy)), 'before the first answer it says that nothing is known', await text(lazy));
+  await has(lazy, CALM, 'a server that takes over 5 seconds is waited for', 9000);
+  let stays = true;
+  for (let i = 0; i < 28; i += 1) { await wait(500); stays &&= (await text(lazy)).includes(CALM); }
+  check(stays, 'and the page does not go back and forth');
+  delay = 0; await wait(7000); hang = true;
+  const t0 = Date.now();
+  await lazy.waitForFunction((c) => !document.querySelector('main').textContent.includes(c), CALM, { timeout: 40000 }).catch(() => {});
+  check(Date.now() - t0 < 17000 && /gets no answer from its server/.test(await text(lazy)), 'a server that hangs takes the calm away soon', `${Date.now() - t0} ms ${(await text(lazy)).slice(0, 300)}`);
+  await has(lazy, 'What stands now is not known, and neither is whether the engine runs', 'and later it does not blame the engine', 40000);
+  check(await fine(lazy) && !/engine was last heard/.test(await text(lazy)), 'nor say when it was heard');
+  hang = false; await has(lazy, CALM, 'it goes on when the server does', 20000);
+  sleep = true; delay = 1500;
+  await has(lazy, 'or this computer slept', 'an answer from before the computer slept is not of now', 20000);
+  hang = true;
+  await lazy.goto(`${base}/_ui/devices`); await wait(300);
+  check((await mark(lazy)) === ' (not known)', 'the mark says so from the beginning', await mark(lazy));
+  await lazy.close();
+}
+
 // A sign ends, and nobody tells: the clock of the page is enough. The clocks differ.
 {
   const made = Date.now() - 7 * 3600e3;
@@ -289,7 +386,7 @@ check(['2 devices are still being learned', 'cannot be said yet', 'slowly send o
   const ok = await raw.waitForFunction(() => document.querySelectorAll('li.ended').length === 1 && /has ended, so the level may be lower/.test(document.querySelector('main').textContent), null, { timeout: 15000 }).then(() => true, () => false);
   check(ok, 'a sign that ends is marked without the server and by the clock of the engine');
   await shot(raw, 'attention-sign-ended');
-  await has(raw, 'This page does not reach its server', 'without the server it says that it does not know', 45000);
+  await has(raw, 'This page got no answer from its server', 'without the server it says that it does not know', 45000);
   check(await fine(raw) && (await text(raw)).includes('This is the past'), 'and shows the past as that');
 }
 await raw.goto(`${base}/_ui/devices`); await raw.goto(`${base}/_ui/attention`);

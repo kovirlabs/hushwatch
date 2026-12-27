@@ -32,7 +32,7 @@ user = "engine"
 password_file = "$work/password"
 ca_file = "$work/ca"
 T
-for f in zeek-dhcp decoys suricata-eve wazuh-alerts; do
+for f in zeek-dhcp zeek-conn decoys suricata-eve wazuh-alerts; do
   : > "$work/$f"
   printf '[[input]]\npath = "%s"\nformat = "%s"\nsource = "from-%s"\n' "$work/$f" "$f" "$f" >> "$work/off.toml"
 done
