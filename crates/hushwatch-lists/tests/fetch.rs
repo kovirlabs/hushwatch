@@ -205,6 +205,21 @@ fn a_clock_that_was_ahead_does_not_stop_it() {
     assert_eq!(h.server.asked(), 2);
 }
 
+/// It is wrong more than once. Each time the pause begins again, and only for that time.
+#[test]
+fn a_clock_that_is_set_again_and_again() {
+    let h = Home::new(|_, _, s| say(s, 200, "", &list(&[BAD])));
+    let due = |wall| Fetcher::new(h.set.clone()).unwrap().due("feodo", wall);
+    assert_eq!(h.ask(NOW + 240 * HOUR), Outcome::Taken);
+    // Still ahead, only less, and then right: what was noted in between is ahead as well.
+    assert!(!due(NOW + 100 * HOUR) && !due(NOW));
+    assert!(due(NOW + 2 * HOUR));
+    assert_eq!(h.ask(NOW + 2 * HOUR), Outcome::Unchanged);
+    // Ahead once more. The note of the first time says nothing about this one.
+    assert_eq!(h.ask(NOW + 240 * HOUR), Outcome::Unchanged);
+    assert!(!due(NOW + 5 * HOUR) && due(NOW + 7 * HOUR));
+}
+
 /// A clock that is behind does not make it ask more often than every five minutes.
 #[test]
 fn a_clock_that_is_behind_does_not_hurry_it() {
@@ -260,7 +275,10 @@ fn a_clock_that_is_set_forward_does_not_end_a_wait() {
         f.fetch("feodo", NOW - 240 * HOUR, false),
         Ok(Outcome::Failed(_))
     ));
-    assert!(!f.due("feodo", NOW));
+    let start = Instant::now();
+    let later = |hours: u64| start + Duration::from_secs(hours * 3600);
+    assert!(!f.due("feodo", NOW) && !f.due_at("feodo", NOW + 119 * HOUR, later(119)));
+    assert!(f.due_at("feodo", NOW + 151 * HOUR, later(151)));
     // Somebody else has asked since then, so what this one knows is over.
     let other = Fetch {
         tried_at: NOW - 2 * HOUR,
@@ -269,7 +287,7 @@ fn a_clock_that_is_set_forward_does_not_end_a_wait() {
     };
     h.store().write_fetch("feodo", &other).unwrap();
     // But five minutes are five minutes.
-    assert!(!f.due("feodo", NOW));
+    assert!(!f.due("feodo", NOW) && f.due_at("feodo", NOW, later(1)));
     assert!(Fetcher::new(h.set.clone()).unwrap().due("feodo", NOW));
 }
 

@@ -134,6 +134,12 @@ struct Asked {
     pause: i64,
 }
 
+impl Asked {
+    fn ago(&self, now: Instant) -> i64 {
+        micros(now.saturating_duration_since(self.at))
+    }
+}
+
 /// What is left of `pause` after the last question. `None` if that lies ahead of the clock and
 /// nobody has noted that yet.
 fn left(f: &Fetch, pause: i64, wall: i64) -> Option<i64> {
@@ -207,10 +213,10 @@ impl Fetcher {
     }
 
     /// Seconds until a list may be asked for at all, whoever wants it.
-    fn too_early(&self, name: &str, f: &Fetch, wall: i64) -> Option<u64> {
+    fn too_early(&self, name: &str, f: &Fetch, wall: i64, now: Instant) -> Option<u64> {
         let least = micros(LEAST);
         let here = self.asked.get(name);
-        let here = here.map_or(0, |a| least.saturating_sub(micros(a.at.elapsed())));
+        let here = here.map_or(0, |a| least.saturating_sub(a.ago(now)));
         let left = left(f, least, wall).unwrap_or(least).max(here);
         (left > 0).then(|| u64::try_from(left).unwrap_or(0).div_ceil(1_000_000))
     }
@@ -233,14 +239,19 @@ impl Fetcher {
     /// Whether it is time to ask for a list. `wall` is this machine's clock, in
     /// microseconds since 1970.
     pub fn due(&self, name: &str, wall: i64) -> bool {
+        self.due_at(name, wall, Instant::now())
+    }
+
+    /// The same with this machine's other clock, which nobody can set.
+    pub fn due_at(&self, name: &str, wall: i64, now: Instant) -> bool {
         // If the disk does not take a note, `fetch` says so and asks nobody.
         let Ok(f) = self.noted(name, wall) else {
             return true;
         };
         let wait = left(&f, pause(&f), wall).is_none_or(|t| t > 0);
         let here = self.asked.get(name).filter(|a| a.tried_at == f.tried_at);
-        let here = here.is_some_and(|a| micros(a.at.elapsed()) < a.pause);
-        !wait && !here && self.too_early(name, &f, wall).is_none()
+        let here = here.is_some_and(|a| a.ago(now) < a.pause);
+        !wait && !here && self.too_early(name, &f, wall, now).is_none()
     }
 
     /// Whether the last question lies ahead of the clock, so that the pause began again.
@@ -262,7 +273,7 @@ impl Fetcher {
             if left(f, 0, wall).is_none() {
                 f.seen_at = Some(wall);
             }
-            if let Some(n) = self.too_early(name, f, wall) {
+            if let Some(n) = self.too_early(name, f, wall, Instant::now()) {
                 return Err(n);
             }
             let before = f.clone();
