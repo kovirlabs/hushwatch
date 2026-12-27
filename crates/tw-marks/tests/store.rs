@@ -55,17 +55,17 @@ fn a_faulty_list_does_not_replace_a_good_one() {
             (n.refused, n.why, n.refused_at),
             (i as u64 + 1, Some(*why), Some(NOW + DAY))
         );
-        let m = s.load();
+        let m = s.load(NOW);
         assert_eq!(marks(&m, "ips"), Some(1000));
         assert_eq!(m.status(NOW).refused["ips"], n);
     }
     // Nobody confirmed the old one in the meantime.
-    assert_eq!(s.load().status(NOW).lists[0].as_of, NOW);
+    assert_eq!(s.load(NOW).status(NOW).lists[0].as_of, NOW);
     for content in [ips(500, 500), ips(0, 1500)] {
         assert_eq!(offer(s, &content, 2), Verdict::Taken);
         assert_eq!(s.note("ips").refused, 0);
     }
-    assert!(s.load().status(NOW).refused.is_empty());
+    assert!(s.load(NOW).status(NOW).refused.is_empty());
 }
 
 #[test]
@@ -81,10 +81,10 @@ fn the_owner_can_take_it_anyway() {
     assert_eq!(anyway("<html>"), Verdict::Refused(Refusal::Format));
     assert_eq!(anyway("<html>\n"), Verdict::Refused(Refusal::Format));
     assert_eq!(anyway(""), Verdict::Refused(Refusal::Format));
-    assert_eq!(marks(&l.store.load(), "ips"), Some(1000));
+    assert_eq!(marks(&l.store.load(NOW), "ips"), Some(1000));
     assert_eq!(anyway(&ips(0, 2)), Verdict::Taken);
     assert_eq!(anyway("# nothing\n"), Verdict::Taken);
-    assert_eq!(marks(&l.store.load(), "ips"), Some(0));
+    assert_eq!(marks(&l.store.load(NOW), "ips"), Some(0));
 }
 
 #[test]
@@ -127,14 +127,14 @@ fn the_limits_of_a_list() {
 #[test]
 fn the_same_list_again_is_confirmed() {
     let l = store(set());
-    let mut m = l.store.load();
+    let mut m = l.store.load(NOW);
     assert_eq!(m.status(NOW).missing.len(), 2);
-    assert_eq!(l.store.refresh(&mut m), [""; 0]);
+    assert_eq!(l.store.refresh(&mut m, NOW), [""; 0]);
     offer(&l.store, &ips(0, 200), 0);
-    assert_eq!(l.store.refresh(&mut m), ["ips"]);
-    assert_eq!(l.store.refresh(&mut m), [""; 0]);
+    assert_eq!(l.store.refresh(&mut m, NOW), ["ips"]);
+    assert_eq!(l.store.refresh(&mut m, NOW), [""; 0]);
     assert_eq!(offer(&l.store, &ips(0, 200), 5), Verdict::Unchanged);
-    assert_eq!(l.store.refresh(&mut m), ["ips"]);
+    assert_eq!(l.store.refresh(&mut m, NOW + 5 * DAY), ["ips"]);
     assert_eq!(
         m.status(NOW)
             .lists
@@ -152,7 +152,7 @@ fn a_damaged_file_is_said_and_not_used() {
     offer(&l.store, &ips(0, 200), 0);
     let p = l.dir.path().join("ips.list");
     let good = std::fs::read(&p).unwrap();
-    let mut running = l.store.load();
+    let mut running = l.store.load(NOW);
     let mut wrong = vec![vec![], b"{}\n".to_vec()];
     wrong.extend((1..40).map(|i| good[..good.len() * i / 40].to_vec()));
     for i in [10, 200, good.len() - 2] {
@@ -162,17 +162,17 @@ fn a_damaged_file_is_said_and_not_used() {
     }
     for w in &wrong {
         std::fs::write(&p, w).unwrap();
-        let m = l.store.load();
+        let m = l.store.load(NOW);
         assert_eq!(marks(&m, "ips"), None);
         assert!(m.status(NOW).missing.contains_key("ips"));
     }
     // Who runs keeps what he has, and says it.
     std::fs::write(&p, &wrong[5]).unwrap();
-    l.store.refresh(&mut running);
+    l.store.refresh(&mut running, NOW);
     assert_eq!(marks(&running, "ips"), Some(200));
     assert!(running.status(NOW).missing.contains_key("ips"));
     assert_eq!(offer(&l.store, &ips(0, 7), 0), Verdict::Taken);
-    l.store.refresh(&mut running);
+    l.store.refresh(&mut running, NOW);
     assert_eq!(marks(&running, "ips"), Some(7));
     assert!(!running.status(NOW).missing.contains_key("ips"));
 }
@@ -248,7 +248,7 @@ fn entries_of_the_owner() {
     assert_eq!(l.store.remove("hxxp://bad.example").unwrap(), None);
     assert_eq!(l.store.remove("Bad[.]example").unwrap().unwrap().by, "me");
     assert_eq!(l.store.remove("bad.example").unwrap(), None);
-    assert_eq!(marks(&l.store.load(), "local"), Some(2));
+    assert_eq!(marks(&l.store.load(NOW), "local"), Some(2));
 }
 
 /// Written by hand, or allowed under other settings.
@@ -263,7 +263,7 @@ fn a_local_file_with_mistakes() {
         format!("[{},{},{}]", e("bad.example"), e("10.0.0.1"), e("*")),
     )
     .unwrap();
-    let m = l.store.load();
+    let m = l.store.load(NOW);
     let r = &m.status(NOW).lists[0].report;
     assert_eq!(
         (r.entries, r.used, r.not_used["no_longer_allowed"]),
@@ -278,7 +278,7 @@ fn a_local_file_with_mistakes() {
     std::fs::write(&p, format!("[{odd}]")).unwrap();
     let h = l
         .store
-        .load()
+        .load(NOW)
         .look(&ssl("bad.example", true), NOW)
         .remove(0);
     let shown = h.what + h.by.as_deref().unwrap();
@@ -291,10 +291,10 @@ fn a_local_file_with_mistakes() {
         let e =
             format!(r#"[{{"mark":"bad.example","by":"me","at":{at},"why":"x","until":{until}}}]"#);
         std::fs::write(&p, e).unwrap();
-        assert_eq!(l.store.load().status(NOW).lists[0].report.entries, 1);
+        assert_eq!(l.store.load(NOW).status(NOW).lists[0].report.entries, 1);
         let e = format!(r#"[{{"mark":"45.0.0.1","by":"me","at":{at},"why":"x","until":null}}]"#);
         std::fs::write(&p, e).unwrap();
-        assert_eq!(l.store.load().status(NOW).lists[0].report.entries, 1);
+        assert_eq!(l.store.load(NOW).status(NOW).lists[0].report.entries, 1);
     }
     // What cannot be read is never written over.
     std::fs::write(&p, "[{").unwrap();
@@ -306,7 +306,7 @@ fn a_local_file_with_mistakes() {
     };
     assert!(l.store.add(w, NOW).is_err() && l.store.remove("bad.example").is_err());
     assert_eq!(std::fs::read(&p).unwrap(), b"[{");
-    assert!(l.store.load().status(NOW).missing.contains_key("local"));
+    assert!(l.store.load(NOW).status(NOW).missing.contains_key("local"));
 }
 
 #[test]
@@ -363,7 +363,7 @@ fn killed_while_replacing() {
         .and_then(|r| r.parse().ok())
         .unwrap_or(40);
     let (mut half, mut aimed, mut seen) = (0, 0, [0; 2]);
-    let mut m = l.store.load();
+    let mut m = l.store.load(NOW);
     for i in 0..rounds {
         let mut c = run(if i % 2 == 0 { "a" } else { "b" });
         if i % 4 < 2 {
@@ -384,12 +384,12 @@ fn killed_while_replacing() {
             c.kill().unwrap();
             aimed += 1;
         }
-        l.store.refresh(&mut m);
+        l.store.refresh(&mut m, NOW);
         assert!(marks(&m, "ips").is_some() && !m.status(NOW).missing.contains_key("ips"));
         c.kill().unwrap();
         c.wait().unwrap();
         half += u32::from(dir.join("ips.list.new").exists());
-        let mut now = l.store.load();
+        let mut now = l.store.load(NOW);
         let n = marks(&now, "ips").expect("a whole list");
         assert!([30_000, 25_000].contains(&n), "{n}");
         let first = now.look(&conn("198.18.0.0", 22, "tcp", DONE), NOW).len();
@@ -404,7 +404,7 @@ fn killed_while_replacing() {
     );
     std::thread::sleep(Duration::from_millis(10));
     assert!(run("a").wait().unwrap().success() && run("b").wait().unwrap().success());
-    assert_eq!(marks(&l.store.load(), "ips"), Some(25_000));
+    assert_eq!(marks(&l.store.load(NOW), "ips"), Some(25_000));
 }
 
 /// Two at once: none of the entries is lost.
@@ -479,7 +479,7 @@ fn feodo_tracker_may_become_empty_and_others_not() {
     let private = feodo(5).replace("198.18.", "10.0.");
     assert_eq!(offer("feodo", &private), Verdict::Refused(Refusal::Empty));
     assert_eq!(offer("feodo", &feodo(0)), Verdict::Taken);
-    let m = s.load();
+    let m = s.load(NOW);
     assert!(!m.status(NOW).missing.contains_key("feodo"));
     assert_eq!(marks(&m, "feodo"), Some(0));
     assert_eq!(offer("feodo", &feodo(300)), Verdict::Taken);
@@ -523,7 +523,7 @@ fn pipes_links_and_folders_are_not_read() {
         let tx = tx.clone();
         std::thread::spawn(move || {
             let s = Store::open(&dir, set()).unwrap();
-            let _ = tx.send(s.load().status(NOW).missing);
+            let _ = tx.send(s.load(NOW).status(NOW).missing);
         });
         rx.recv_timeout(Duration::from_secs(10)).expect("it waits")
     };
@@ -555,7 +555,7 @@ fn two_folders() {
     let d = tempfile::tempdir().unwrap();
     let (feeds, own) = (d.path().join("feeds"), d.path().join("own"));
     let s = Store::reading(&feeds, &own, set()).unwrap();
-    let mut m = s.load();
+    let mut m = s.load(NOW);
     assert!(!feeds.exists() && !own.exists());
     assert_eq!(m.status(NOW).missing["ips"], tw_marks::NEVER_FETCHED);
     let w = Wanted {
@@ -569,14 +569,59 @@ fn two_folders() {
     writer
         .offer("ips", ips(0, 3).as_bytes(), NOW, false)
         .unwrap();
-    assert_eq!(s.refresh(&mut m), ["ips", "local"]);
+    assert_eq!(s.refresh(&mut m, NOW), ["ips", "local"]);
     assert_eq!(marks(&m, "local"), Some(1));
     assert!(own.join("local.json").exists() && !feeds.join("local.json").exists());
     // What lies in the folder of the fetched ones is not the owner's word.
     std::fs::copy(own.join("local.json"), feeds.join("local.json")).unwrap();
     s.remove("bad.example").unwrap();
-    s.refresh(&mut m);
+    s.refresh(&mut m, NOW);
     assert_eq!(marks(&m, "local"), Some(0));
+}
+
+/// The clock was ahead when a list was taken. The first who confirms it puts that right.
+#[test]
+fn a_date_ahead_of_the_clock_is_not_believed() {
+    let l = store(set());
+    let e = conn("198.18.0.1", 22, "tcp", DONE);
+    offer(&l.store, &ips(0, 200), 300);
+    let mut m = l.store.load(NOW);
+    let of = |m: &Matcher, now: i64| {
+        let s = m.status(now).lists.remove(0);
+        (s.as_of, s.age_secs, s.clock_wrong)
+    };
+    assert_eq!(of(&m, NOW), (NOW, 0, true));
+    // It is not read again each time, and ends as if it were from now.
+    assert_eq!(l.store.refresh(&mut m, NOW + 1_000_000), [""; 0]);
+    assert_eq!(of(&m, NOW + DAY), (NOW, 86_400, true));
+    assert_eq!(m.look(&e, NOW + 29 * DAY).len(), 1);
+    assert_eq!(m.look(&e, NOW + 30 * DAY).len(), 0);
+    // The clock is set, and is still behind that date: the entries did not get older.
+    assert_eq!(l.store.refresh(&mut m, NOW + 40 * DAY), ["ips"]);
+    assert_eq!(of(&m, NOW + 40 * DAY), (NOW + 40 * DAY, 0, true));
+    for again in [false, true] {
+        let t = NOW + DAY + i64::from(again);
+        match again {
+            // The same content, or the word that nothing has changed.
+            true => l.store.unchanged("ips", t).unwrap(),
+            false => assert_eq!(offer(&l.store, &ips(0, 200), 1), Verdict::Unchanged),
+        }
+        assert_eq!(l.store.refresh(&mut m, t), ["ips"]);
+        assert_eq!(of(&m, t), (t, 0, false));
+    }
+    // Nor does the wrong date come back on the day when it would be right.
+    let m = l.store.load(NOW + 301 * DAY);
+    assert_eq!(
+        of(&m, NOW + 301 * DAY),
+        (NOW + DAY + 1, 300 * 86_400 - 1, false)
+    );
+    // The clock was ahead at a confirmation, of a list that was taken with the right one.
+    l.store.unchanged("ips", NOW + 900 * DAY).unwrap();
+    let m = l.store.load(NOW + 2 * DAY);
+    assert_eq!(of(&m, NOW + 2 * DAY), (NOW + 2 * DAY, 0, true));
+    // A little is what two clocks differ by.
+    l.store.unchanged("ips", NOW + tw_marks::AHEAD).unwrap();
+    assert!(!of(&l.store.load(NOW), NOW).2 && of(&l.store.load(NOW - 1), NOW).2);
 }
 
 /// Lists go from one matcher to another without being copied, and the numbers stay.
@@ -584,7 +629,7 @@ fn two_folders() {
 fn lists_are_handed_over() {
     let l = store(set());
     offer(&l.store, &ips(0, 200), 0);
-    let mut loader = l.store.load();
+    let mut loader = l.store.load(NOW);
     let mut running = Matcher::new(set()).unwrap();
     let e = conn("198.18.0.1", 22, "tcp", DONE);
     assert!(running.look(&e, NOW).is_empty());
@@ -592,7 +637,7 @@ fn lists_are_handed_over() {
     assert_eq!(running.look(&e, NOW).len(), 1);
     drop(old);
     offer(&l.store, &ips(100, 200), 0);
-    l.store.refresh(&mut loader);
+    l.store.refresh(&mut loader, NOW);
     assert_eq!(running.look(&e, NOW).len(), 1);
     drop(running.take(loader.lists()));
     assert!(running.look(&e, NOW).is_empty());
@@ -638,7 +683,7 @@ fn a_file_that_says_it_is_huge_is_not_read() {
         ..set()
     });
     offer(&l.store, &ips(0, 200), 0);
-    let mut running = l.store.load();
+    let mut running = l.store.load(NOW);
     let p = l.dir.path().join("ips.list");
     let good = std::fs::read_to_string(&p).unwrap();
     let head: serde_json::Value = serde_json::from_str(good.lines().next().unwrap()).unwrap();
@@ -654,15 +699,15 @@ fn a_file_that_says_it_is_huge_is_not_read() {
         assert!(sparse || bytes > 1 << 20);
         let start = std::time::Instant::now();
         assert_eq!(l.store.version("ips"), None);
-        let m = l.store.load().status(NOW).missing;
+        let m = l.store.load(NOW).status(NOW).missing;
         assert!(m["ips"].contains("larger than"), "{bytes}: {m:?}");
-        l.store.refresh(&mut running);
+        l.store.refresh(&mut running, NOW);
         assert_eq!(marks(&running, "ips"), Some(200));
         assert!(start.elapsed() < Duration::from_secs(5), "it was read");
     }
     // It does not keep a good one out.
     assert_eq!(offer(&l.store, &ips(0, 7), 0), Verdict::Taken);
-    assert_eq!(marks(&l.store.load(), "ips"), Some(7));
+    assert_eq!(marks(&l.store.load(NOW), "ips"), Some(7));
 }
 
 /// The lock is a file of the store's own, or there is none.

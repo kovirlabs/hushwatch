@@ -22,6 +22,10 @@ use std::time::{Duration, Instant};
 use tw_event::clean;
 
 const SECOND: i64 = 1_000_000;
+/// A stored time that lies further ahead than this, in microseconds, is not believed: the
+/// clock was wrong when it was written, or is now. Clocks that are set right all the time
+/// differ by less.
+pub const AHEAD: i64 = 300 * SECOND;
 /// How long to wait for somebody else who is writing. A busy disk may need a second
 /// for each of them.
 const WAIT: Duration = Duration::from_secs(60);
@@ -42,6 +46,23 @@ struct Head {
     crc32: u32,
 }
 
+impl Head {
+    fn version(&self) -> String {
+        format!("{}-{}-{:08x}", self.taken_at, self.bytes, self.crc32)
+    }
+
+    /// When the source last gave or confirmed this list. `None` if that is not to be believed.
+    fn as_of(&self, n: &Note, now: i64) -> Option<i64> {
+        // The note is written after the list, so what it says of this one is newer, even if
+        // its time is not: then the clock was ahead when the list was taken.
+        let t = match n.of.as_ref() == Some(&self.version()) {
+            true => n.unchanged_at.unwrap_or(self.taken_at),
+            false => self.taken_at,
+        };
+        (t <= now.saturating_add(AHEAD)).then_some(t)
+    }
+}
+
 /// What is remembered of a list beside its content.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -52,6 +73,8 @@ pub struct Note {
     pub refused: u64,
     pub refused_at: Option<i64>,
     pub why: Option<Refusal>,
+    /// The list on the disk that this is about, see [`Store::version`].
+    pub of: Option<String>,
 }
 
 /// What the program that fetches remembers of a list, and says to whoever shows it.
@@ -63,6 +86,10 @@ pub struct Fetch {
     pub tried_at: i64,
     pub good_at: Option<i64>,
     pub next_at: i64,
+    /// When somebody first saw that `tried_at` lies ahead of the clock. The pause between
+    /// the other two counts from here as long as it does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen_at: Option<i64>,
     /// Failures in a row.
     pub failed: u32,
     /// The number the server answered with, if it did.
@@ -265,16 +292,42 @@ impl Store {
         Ok(Some((h, line, b.ok_or("its content is damaged")?)))
     }
 
+    /// Names the last good list by its first line alone.
+    fn there(&self, l: &List) -> Option<String> {
+        let f = open(&self.file(&l.name)).ok()??;
+        let (h, _) = self.head(&mut BufReader::new(f), l).ok()?;
+        Some(h.version())
+    }
+
     /// Names the last good list, checked to its end. `None` if there is none.
     pub fn version(&self, name: &str) -> Option<String> {
         let (h, ..) = self.body(self.list(name).ok()?).ok()??;
-        Some(format!("{}-{}-{:08x}", h.taken_at, h.bytes, h.crc32))
+        Some(h.version())
     }
 
     /// What was remembered of the fetching. A file that is broken is as good as none.
     pub fn fetch(&self, name: &str) -> Option<Fetch> {
         let f = open(&self.dir.join(format!("{name}.fetch"))).ok()??;
         serde_json::from_slice(&read(f, HEAD as usize).ok()??).ok()
+    }
+
+    /// Changes it in one step: nobody else does between the reading and the writing. Returns
+    /// what `change` does.
+    pub fn change_fetch<T>(
+        &self,
+        name: &str,
+        change: impl FnOnce(&mut Fetch) -> T,
+    ) -> Result<T, String> {
+        self.list(name)?;
+        let _lock = Self::lock(&self.dir)?;
+        let old = self.fetch(name).unwrap_or_default();
+        let mut new = old.clone();
+        let r = change(&mut new);
+        if new != old {
+            let b = serde_json::to_vec(&new).map_err(|e| e.to_string())?;
+            write_whole(&self.dir, &format!("{name}.fetch"), &[&b])?;
+        }
+        Ok(r)
     }
 
     pub fn write_fetch(&self, name: &str, f: &Fetch) -> Result<(), String> {
@@ -341,12 +394,13 @@ impl Store {
         if r.bad() > 0 && r.bad() == r.entries {
             return refuse(Refusal::Format, Some(r));
         }
-        let confirmed = Note {
+        let confirmed = |h: &Head| Note {
             unchanged_at: Some(now),
+            of: Some(h.version()),
             ..Note::default()
         };
-        if old.as_ref().is_some_and(|o| o.2 == new) {
-            self.write_note(name, &confirmed)?;
+        if let Some((h, ..)) = old.as_ref().filter(|o| o.2 == new) {
+            self.write_note(name, &confirmed(h))?;
             return Ok(Offer {
                 verdict: Verdict::Unchanged,
                 before,
@@ -368,7 +422,7 @@ impl Store {
         let mut line = serde_json::to_vec(&head).map_err(|e| e.to_string())?;
         line.push(b'\n');
         write_whole(&self.dir, &format!("{name}.list"), &[&line, &new])?;
-        self.write_note(name, &confirmed)?;
+        self.write_note(name, &confirmed(&head))?;
         Ok(Offer {
             verdict: Verdict::Taken,
             before,
@@ -405,10 +459,11 @@ impl Store {
     /// The source says that nothing has changed since the last good list. With that, a
     /// newer one that was refused is over.
     pub fn unchanged(&self, name: &str, now: i64) -> Result<(), String> {
-        self.list(name)?;
+        let l = self.list(name)?;
         let _lock = Self::lock(&self.dir)?;
         let n = Note {
             unchanged_at: Some(now),
+            of: self.there(l),
             ..Note::default()
         };
         self.write_note(name, &n)
@@ -477,23 +532,25 @@ impl Store {
         Ok(Some(gone))
     }
 
-    /// All lists as they are now. What is missing or damaged is in the status.
-    pub fn load(&self) -> Matcher {
+    /// All lists as they are at `now` (microseconds). What is missing or damaged is in the
+    /// status.
+    pub fn load(&self, now: i64) -> Matcher {
         let mut m = Matcher {
             set: self.set.clone(),
             never: self.never.clone(),
             lists: Default::default(),
             counts: Default::default(),
         };
-        self.refresh(&mut m);
+        self.refresh(&mut m, now);
         m
     }
 
     /// Reads again what has changed on the disk, and returns the names of those
     /// lists. A list that cannot be read stays in memory as it was, and is named
     /// in the status. `m` has to come from [`Store::load`] of a store with the same
-    /// settings.
-    pub fn refresh(&self, m: &mut Matcher) -> Vec<String> {
+    /// settings. `now` is this machine's clock, in microseconds: a list whose date lies ahead
+    /// of it is used as if it were from now, and the status says so.
+    pub fn refresh(&self, m: &mut Matcher, now: i64) -> Vec<String> {
         let mut new = vec![];
         m.lists.refused.clear();
         m.lists.fetched.clear();
@@ -512,7 +569,7 @@ impl Store {
                 };
                 m.lists.fetched.insert(l.name.clone(), f);
             }
-            let x = self.newer(l, m);
+            let x = self.newer(l, m, now);
             new.extend(m.lists.now(&l.name, x));
         }
         let x = self.newer_local(m);
@@ -520,9 +577,9 @@ impl Store {
         new
     }
 
-    fn newer(&self, l: &List, m: &Matcher) -> Result<Option<Loaded>, String> {
+    fn newer(&self, l: &List, m: &Matcher, now: i64) -> Result<Option<Loaded>, String> {
         let there = m.lists.all.iter().find(|x| x.name == l.name);
-        let seen = self.note(&l.name).unchanged_at;
+        let note = self.note(&l.name);
         let Some(f) = open(&self.file(&l.name))? else {
             return Err(NEVER_FETCHED.into());
         };
@@ -535,14 +592,16 @@ impl Store {
         if line.len().checked_add(h.bytes).map(|n| n as u64) != Some(long) {
             return Err("its content is damaged".into());
         }
-        if there.is_some_and(|x| x.version == version((&line, seen))) {
+        let v = version((&line, h.as_of(&note, now)));
+        if there.is_some_and(|x| x.version == v && !x.wrongly_dated(now)) {
             return Ok(None);
         }
         // Maybe another one than a moment ago.
         let Some((h, line, b)) = self.body(l)? else {
             return Err(NEVER_FETCHED.into());
         };
-        let as_of = h.taken_at.max(seen.unwrap_or(i64::MIN));
+        let known = h.as_of(&note, now);
+        let as_of = known.unwrap_or(now);
         let t = u32::try_from(as_of / SECOND).unwrap_or(0);
         let p = parse(&b, l.format, t, &self.set, &self.never);
         let p = p.map_err(|_| "it cannot be used with these settings")?;
@@ -550,8 +609,10 @@ impl Store {
             name: l.name.clone(),
             origin: Origin::Feed,
             format: Some(l.format),
-            version: version((&line, seen)),
+            version: version((&line, known)),
             as_of,
+            clock_wrong: known.is_none(),
+            read_at: Instant::now(),
             set: p.set,
             names: p.names,
             local: vec![],

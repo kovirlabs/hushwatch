@@ -790,11 +790,79 @@ fn a_list_that_was_taken_away_is_reported_and_so_is_its_age() {
     assert!(last.summary.contains("nothing is compared with it"));
 }
 
+/// The clock was a year ahead during one fetch. What it wrote down is not believed.
+#[test]
+fn a_clock_that_was_ahead_hides_no_age() {
+    let mut s = Sim::new();
+    let c = feodo(&[BAD, "198.51.100.8"]);
+    let o = s
+        .store()
+        .offer("feodo", c.as_bytes(), START + 300 * DAY, false);
+    assert_eq!(o.unwrap().verdict, Verdict::Taken);
+    s.refresh();
+    // In use, and the owner hears that nobody knows how old it is.
+    assert_eq!(s.state("feodo"), "clock_wrong");
+    let t = s.found("list_trouble");
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(t[0].summary.contains("feodo: its date lies ahead"), "{t:?}");
+    s.conn("10.0.0.5", (BAD, 8443), DONE);
+    assert_eq!(s.hits().len(), 1);
+    // The source confirms it, with the right clock. From then on its age is known.
+    s.wall += HOUR;
+    s.store().unchanged("feodo", s.wall).unwrap();
+    s.refresh();
+    assert_eq!(s.state("feodo"), "good");
+    let age = s.b().status(s.wall)["lists"][0]["list"]["age_secs"].clone();
+    assert_eq!(age, 0);
+    // Its addresses end 30 days after that, and it is called too old: also on the day that the
+    // wrong clock had.
+    for days in [100, 301] {
+        s.wall = START + days * DAY;
+        s.refresh();
+        assert_eq!(s.state("feodo"), "too_old", "{days}");
+        s.conn("10.0.0.6", (BAD, 8443), DONE);
+        assert_eq!(s.hits().len(), 1, "{days}");
+    }
+}
+
+/// A clock that is behind now, as after a start without a battery, throws nothing away.
+#[test]
+fn a_clock_that_is_behind_keeps_the_lists() {
+    let mut s = Sim::new();
+    for back in [400 * DAY, 10 * 60 * SECOND] {
+        s.wall = START - back;
+        // The same whether it was running or starts.
+        for start in [false, true] {
+            let hits = s.hits().len();
+            match start {
+                true => s.open(),
+                false => s.refresh(),
+            }
+            assert_eq!(s.state("feodo"), "clock_wrong");
+            s.conn(
+                &format!("10.0.{}.{}", back / DAY % 200, 5 + u8::from(start)),
+                (BAD, 8443),
+                DONE,
+            );
+            assert_eq!(s.hits().len(), hits + 1);
+        }
+    }
+    // A few minutes are nothing.
+    s.wall = START - 60 * SECOND;
+    s.refresh();
+    assert_eq!(s.state("feodo"), "good");
+    assert_eq!(s.b().status(s.wall)["lists"][0]["list"]["age_secs"], 0);
+    s.wall = START + HOUR;
+    s.refresh();
+    assert_eq!(s.state("feodo"), "good");
+    assert_eq!(s.b().status(s.wall)["lists"][0]["list"]["age_secs"], 3600);
+}
+
 /// Each state is made once, and all but those in which nothing is wrong are reported.
 #[test]
 fn every_state_but_the_harmless_is_reported() {
     type Way = (&'static str, bool, fn(&mut Sim));
-    let ways: [Way; 7] = [
+    let ways: [Way; 8] = [
         ("good", false, |_| ()),
         ("empty", false, |s| s.take("feodo", FEODO)),
         ("never_fetched", true, |s| {
@@ -807,6 +875,9 @@ fn every_state_but_the_harmless_is_reported() {
         }),
         ("damaged", true, |s| {
             std::fs::write(s.set.dir.join("feodo.list"), "{}\n").unwrap();
+        }),
+        ("clock_wrong", true, |s| {
+            s.store().unchanged("feodo", s.wall + DAY).unwrap();
         }),
         ("too_old", true, |s| s.wall += 49 * HOUR),
         ("newer_ones_refused", true, |s| {

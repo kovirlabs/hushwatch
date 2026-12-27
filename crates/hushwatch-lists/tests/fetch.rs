@@ -134,7 +134,7 @@ fn a_new_list_is_taken_and_then_only_asked_after() {
         (Some(304), Some(NOW + HOUR), 0)
     );
     // The store knows it too, or a list that never changes would be called too old.
-    let s = h.store().load().status(NOW + HOUR);
+    let s = h.store().load(NOW + HOUR).status(NOW + HOUR);
     let l = s.lists.iter().find(|l| l.name == "feodo").unwrap();
     assert_eq!(l.age_secs, 0);
 }
@@ -181,14 +181,94 @@ fn it_never_asks_twice_within_five_minutes() {
     assert!(!f.due("feodo", NOW + least) && !f.due("feodo", NOW + HOUR - SECOND));
     assert!(f.due("feodo", NOW + HOUR + HOUR / 4));
     assert_eq!(h.ask(NOW + least), Outcome::Unchanged);
-    // A note from the future holds nothing up.
-    let f = Fetcher::new(h.set.clone()).unwrap();
-    assert!(f.due("feodo", NOW - 1000 * HOUR));
     let short = Settings {
         every: Duration::from_secs(299),
         ..h.set.clone()
     };
     assert!(Fetcher::new(short).is_err());
+}
+
+/// One question while the clock was ten days ahead. When it is right again, it goes on after
+/// the usual pause, not after ten days and not at once.
+#[test]
+fn a_clock_that_was_ahead_does_not_stop_it() {
+    let h = Home::new(|_, _, s| say(s, 200, "", &list(&[BAD])));
+    assert_eq!(h.ask(NOW + 240 * HOUR), Outcome::Taken);
+    // Each time as after a start: nothing but the disk knows of it.
+    let due = |wall| Fetcher::new(h.set.clone()).unwrap().due("feodo", wall);
+    assert!(!due(NOW));
+    assert!(!due(NOW + 5 * 60 * SECOND) && !due(NOW + HOUR - SECOND));
+    assert!(due(NOW + HOUR + HOUR / 4));
+    assert!(matches!(h.ask(NOW + 299 * SECOND), Outcome::TooEarly(1)));
+    assert_eq!(h.ask(NOW + 2 * HOUR), Outcome::Unchanged);
+    assert!(h.note().tried_at == NOW + 2 * HOUR && !due(NOW + 2 * HOUR + SECOND));
+    assert_eq!(h.server.asked(), 2);
+}
+
+/// A clock that is behind does not make it ask more often than every five minutes.
+#[test]
+fn a_clock_that_is_behind_does_not_hurry_it() {
+    let h = Home::new(|_, _, s| say(s, 200, "", &list(&[BAD])));
+    assert_eq!(h.ask(NOW), Outcome::Taken);
+    let back = NOW - 1000 * HOUR;
+    assert!(matches!(h.ask(back), Outcome::TooEarly(300)));
+    assert!(matches!(h.ask(back + 100 * SECOND), Outcome::TooEarly(200)));
+    // It is right again: the first note is the one that counts.
+    let f = Fetcher::new(h.set.clone()).unwrap();
+    assert!(!f.due("feodo", NOW + 60 * SECOND));
+    assert!(matches!(h.ask(NOW + 60 * SECOND), Outcome::TooEarly(240)));
+    assert_eq!(h.server.asked(), 1);
+    // Behind for longer, and somebody asks for it by hand.
+    assert_eq!(h.ask(back + 300 * SECOND), Outcome::Unchanged);
+}
+
+/// What the source asked for holds, whichever way the clock was wrong.
+#[test]
+fn a_wait_that_the_source_wants_survives_a_wrong_clock() {
+    let more = "Retry-After: 432000\r\n";
+    for (status, more, hours) in [(503, more, 120), (429, more, 120), (403, "", 24)] {
+        let h = Home::new(move |_, _, s| say(s, status, more, ""));
+        let due = |wall| Fetcher::new(h.set.clone()).unwrap().due("feodo", wall);
+        // Ahead when it was asked, and right again after.
+        h.fails(NOW + 240 * HOUR);
+        for later in [0, 1, hours - 1] {
+            assert!(!due(NOW + later * HOUR), "{status}: {later}");
+        }
+        assert!(due(NOW + hours * HOUR * 5 / 4));
+        // Behind for a while, and right again: it ends when it would have ended.
+        let h = Home::new(move |_, _, s| say(s, status, more, ""));
+        let due = |wall| Fetcher::new(h.set.clone()).unwrap().due("feodo", wall);
+        h.fails(NOW);
+        for wall in [
+            NOW - 1000 * HOUR,
+            NOW - 999 * HOUR,
+            NOW + (hours - 1) * HOUR,
+        ] {
+            assert!(!due(wall), "{status}");
+        }
+        assert!(due(NOW + hours * HOUR * 5 / 4));
+    }
+}
+
+/// Numbers in the note that no clock and no source could have made.
+#[test]
+fn a_note_without_sense_holds_nothing_up_for_ever() {
+    let h = Home::new(|_, _, s| say(s, 200, "", &list(&[BAD])));
+    let all = [i64::MIN, i64::MIN + 1, -1, 0, NOW, i64::MAX - 1, i64::MAX];
+    for tried_at in all {
+        for next_at in all {
+            let f = Fetch {
+                tried_at,
+                next_at,
+                ..Fetch::default()
+            };
+            std::fs::create_dir_all(&h.set.dir).unwrap();
+            h.store().write_fetch("feodo", &f).unwrap();
+            let f = Fetcher::new(h.set.clone()).unwrap();
+            f.due("feodo", NOW);
+            assert!(f.due("feodo", NOW + 15 * 24 * HOUR), "{tried_at} {next_at}");
+        }
+    }
 }
 
 /// What is on the disk while it waits for the answer keeps the next one from asking.

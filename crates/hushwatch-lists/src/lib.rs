@@ -13,6 +13,10 @@
 //! even after a crash, and more and more seldom if that fails. The source is told which
 //! version is here already.
 //!
+//! **The clock can be wrong.** If the last question lies ahead of it, nobody knows how long
+//! ago that was, so the whole pause that followed it counts from when this is first seen. While
+//! the program runs, its pauses are also measured with a clock that nobody can set.
+//!
 //! **No address in a message.** Some sources want a key in it, so none is ever printed,
 //! also not as part of an error of a library.
 
@@ -26,7 +30,7 @@ use std::collections::BTreeMap;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use tw_marks::{Fetch, Format, List, OPEN_LISTS, Store, Verdict};
+use tw_marks::{AHEAD, Fetch, Format, List, OPEN_LISTS, Store, Verdict};
 
 const SECOND: i64 = 1_000_000;
 const MINUTE: i64 = 60 * SECOND;
@@ -118,7 +122,36 @@ pub struct Fetcher {
     store: Store,
     client: Client,
     /// By this machine's other clock, which nobody can put back.
-    asked: BTreeMap<String, Instant>,
+    asked: BTreeMap<String, Asked>,
+}
+
+/// A question of this program itself.
+struct Asked {
+    at: Instant,
+    /// What the note on the disk calls that moment, and the pause after it.
+    tried_at: i64,
+    pause: i64,
+}
+
+/// What is left of `pause` after the last question. `None` if that lies ahead of the clock and
+/// nobody has noted that yet.
+fn left(f: &Fetch, pause: i64, wall: i64) -> Option<i64> {
+    let believed = |t: &i64| *t <= wall.saturating_add(AHEAD);
+    let from = Some(f.tried_at).filter(believed);
+    let from = from.or(f.seen_at.filter(believed))?;
+    Some(
+        pause
+            .saturating_sub(wall.saturating_sub(from))
+            .clamp(0, pause),
+    )
+}
+
+/// The pause that was decided on after the last question. One that is longer than any comes
+/// from a broken note.
+fn pause(f: &Fetch) -> i64 {
+    f.next_at
+        .saturating_sub(f.tried_at)
+        .clamp(0, 2 * MOST_ASKED)
 }
 
 fn micros(d: Duration) -> i64 {
@@ -174,21 +207,44 @@ impl Fetcher {
     /// Seconds until a list may be asked for at all, whoever wants it.
     fn too_early(&self, name: &str, f: &Fetch, wall: i64) -> Option<u64> {
         let least = micros(LEAST);
-        // A time in the future is from a clock that was put back.
-        let ago = Some(wall.saturating_sub(f.tried_at)).filter(|t| (0..least).contains(t));
-        let here = self.asked.get(name).map(|t| micros(t.elapsed()));
-        let ago = ago.into_iter().chain(here).min()?;
-        let left = least.saturating_sub(ago);
+        let here = self.asked.get(name);
+        let here = here.map_or(0, |a| least.saturating_sub(micros(a.at.elapsed())));
+        let left = left(f, least, wall).unwrap_or(least).max(here);
         (left > 0).then(|| u64::try_from(left).unwrap_or(0).div_ceil(1_000_000))
+    }
+
+    /// The note about a list. That its last question lies ahead of the clock is noted in it
+    /// the first time that somebody sees it.
+    fn noted(&self, name: &str, wall: i64) -> Result<Fetch, String> {
+        let f = self.store.fetch(name).unwrap_or_default();
+        if left(&f, 0, wall).is_some() {
+            return Ok(f);
+        }
+        self.store.change_fetch(name, |f| {
+            if left(f, 0, wall).is_none() {
+                f.seen_at = Some(wall);
+            }
+            f.clone()
+        })
     }
 
     /// Whether it is time to ask for a list. `wall` is this machine's clock, in
     /// microseconds since 1970.
     pub fn due(&self, name: &str, wall: i64) -> bool {
+        // If the disk does not take a note, `fetch` says so and asks nobody.
+        let Ok(f) = self.noted(name, wall) else {
+            return true;
+        };
+        let wait = left(&f, pause(&f), wall).is_none_or(|t| t > 0);
+        let here = self.asked.get(name).filter(|a| a.tried_at == f.tried_at);
+        let here = here.is_some_and(|a| micros(a.at.elapsed()) < a.pause);
+        !wait && !here && self.too_early(name, &f, wall).is_none()
+    }
+
+    /// Whether the last question lies ahead of the clock, so that the pause began again.
+    pub fn clock_was_wrong(&self, name: &str, wall: i64) -> bool {
         let f = self.store.fetch(name).unwrap_or_default();
-        // One that is further away than any pause is from a clock that was put back.
-        let wait = wall < f.next_at && f.next_at - wall <= 2 * MOST_ASKED;
-        !wait && self.too_early(name, &f, wall).is_none()
+        f.seen_at.is_some() && f.tried_at > wall.saturating_add(AHEAD)
     }
 
     /// Asks for a list now, if it was not asked for just before. With `anyway` the owner
@@ -197,7 +253,7 @@ impl Fetcher {
     pub fn fetch(&mut self, name: &str, wall: i64, anyway: bool) -> Result<Outcome, String> {
         let source = self.set.sources.iter().find(|s| s.name == name);
         let source = source.ok_or_else(|| format!("{name:?} is not one of the lists"))?;
-        let before = self.store.fetch(name).unwrap_or_default();
+        let before = self.noted(name, wall)?;
         if let Some(n) = self.too_early(name, &before, wall) {
             return Ok(Outcome::TooEarly(n));
         }
@@ -206,10 +262,17 @@ impl Fetcher {
         let mut f = Fetch {
             tried_at: wall,
             next_at: wall.saturating_add(about(micros(LEAST))),
+            seen_at: None,
             ..before.clone()
         };
         self.store.write_fetch(name, &f)?;
-        self.asked.insert(name.into(), Instant::now());
+        let asked = |f: &Fetch, at| Asked {
+            at,
+            tried_at: wall,
+            pause: pause(f),
+        };
+        let start = Instant::now();
+        self.asked.insert(name.into(), asked(&f, start));
         // What was remembered counts only if the list it is about is here and whole.
         let same = before.of.is_some() && before.of == self.store.version(name);
         let (etag, last) = match same && !anyway {
@@ -271,6 +334,7 @@ impl Fetcher {
                 Outcome::Failed(p.text)
             }
         };
+        self.asked.insert(name.into(), asked(&f, start));
         self.store.write_fetch(name, &f)?;
         Ok(outcome)
     }

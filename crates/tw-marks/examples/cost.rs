@@ -165,7 +165,7 @@ fn main() {
     };
     let dir = tempfile::tempdir().expect("a folder");
     let store = Store::open(dir.path(), set).expect("a store");
-    let mut none = store.load();
+    let mut none = store.load(NOW);
     let without = time(&mut none, &ordinary, 0);
 
     let content = list(entries);
@@ -180,11 +180,11 @@ fn main() {
 
     let before = memory();
     let t = Instant::now();
-    let mut m = store.load();
+    let mut m = store.load(NOW);
     let read = t.elapsed().as_secs_f64();
     let after = memory();
     let t = Instant::now();
-    assert!(store.refresh(&mut m).is_empty());
+    assert!(store.refresh(&mut m, NOW).is_empty());
     let again = t.elapsed().as_secs_f64();
     let s = m.status(NOW);
     let l = s

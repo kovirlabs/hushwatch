@@ -7,12 +7,13 @@ use crate::never::Never;
 use crate::parse::{Format, Report};
 use crate::seen::{End, Exchange, Seen, Way};
 use crate::set::{Facts, NEVER, Set, Space, address};
-use crate::store::{Fetch, Note};
+use crate::store::{AHEAD, Fetch, Note};
 use serde::Serialize;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::Instant;
 use tw_event::{Event, clean};
 
 /// Longest mark that a hit shows, in bytes.
@@ -66,10 +67,23 @@ pub struct Loaded {
     /// Tells one version of a list from the next.
     pub(crate) version: u64,
     pub(crate) as_of: i64,
+    /// Its own date lies ahead of the clock; `as_of` is when it was read instead.
+    pub(crate) clock_wrong: bool,
+    pub(crate) read_at: Instant,
     pub(crate) set: Set,
     pub(crate) names: Vec<Box<str>>,
     pub(crate) local: Vec<Entry>,
     pub(crate) report: Report,
+}
+
+impl Loaded {
+    /// It was dated by a clock that has been set since. `now` is what that says, in
+    /// microseconds.
+    pub(crate) fn wrongly_dated(&self, now: i64) -> bool {
+        let passed = i64::try_from(self.read_at.elapsed().as_micros()).unwrap_or(i64::MAX);
+        let is = now.saturating_sub(self.as_of);
+        self.clock_wrong && is.saturating_sub(passed).saturating_abs() > AHEAD
+    }
 }
 
 /// Numbers about one list; none of its marks.
@@ -81,6 +95,9 @@ pub struct ListStatus {
     /// When it was fetched, or last confirmed to be unchanged. Microseconds.
     pub as_of: i64,
     pub age_secs: i64,
+    /// Its date lies ahead of the clock, so its age is not known. The two above count from
+    /// when it was read.
+    pub clock_wrong: bool,
     /// Marks that count now, and those that are over.
     pub live: usize,
     pub expired: usize,
@@ -511,7 +528,8 @@ impl Lists {
                 origin: l.origin,
                 format: l.format,
                 as_of: l.as_of,
-                age_secs: now.saturating_sub(l.as_of) / SECOND,
+                age_secs: now.saturating_sub(l.as_of).max(0) / SECOND,
+                clock_wrong: l.clock_wrong,
                 live,
                 expired: l.set.len() - live,
                 memory: l.set.memory(),

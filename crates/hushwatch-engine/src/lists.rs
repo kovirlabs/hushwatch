@@ -236,17 +236,19 @@ pub enum State {
     NeverFetched,
     Gone,
     Damaged,
+    ClockWrong,
     TooOld,
     NewerOnesRefused,
 }
 
 impl State {
-    pub const ALL: [State; 7] = [
+    pub const ALL: [State; 8] = [
         State::Good,
         State::Empty,
         State::NeverFetched,
         State::Gone,
         State::Damaged,
+        State::ClockWrong,
         State::TooOld,
         State::NewerOnesRefused,
     ];
@@ -258,6 +260,7 @@ impl State {
             State::NeverFetched => "never_fetched",
             State::Gone => "gone",
             State::Damaged => "damaged",
+            State::ClockWrong => "clock_wrong",
             State::TooOld => "too_old",
             State::NewerOnesRefused => "newer_ones_refused",
         }
@@ -536,7 +539,7 @@ impl Book {
         kept.guests = site.guests.clone();
         let found = std::mem::take(&mut kept.found).into_iter();
         let found = found.map(|f| (f.key(), f)).collect();
-        let loader = store.load();
+        let loader = store.load(wall);
         let mut matcher = Matcher::new(set.all(&site.internal))?;
         drop(matcher.take(loader.lists()));
         let b = Book {
@@ -577,7 +580,7 @@ impl Book {
     /// thread of its own: it can take seconds, and no event waits for it.
     pub fn refresh(&self, wall: i64, now: Instant) {
         let mut loader = lock(&self.loader);
-        self.store.refresh(&mut loader);
+        self.store.refresh(&mut loader, wall);
         let new = loader.lists();
         drop(loader);
         let old = lock(&self.matcher).take(new);
@@ -625,10 +628,16 @@ impl Book {
                     missing.map_or("", |m| m.as_str())
                 )),
                 // Told below, whatever else is the matter.
-                State::TooOld | State::NewerOnesRefused => None,
+                State::ClockWrong | State::TooOld | State::NewerOnesRefused => None,
             };
             if let Some(text) = matter {
                 bad(state.name(), text);
+            }
+            if there.is_some_and(|l| l.clock_wrong) {
+                bad(
+                    State::ClockWrong.name(),
+                    "its date lies ahead of this machine's clock, so nobody knows how old it is: the clock is wrong, or was when it was fetched; it is still used".into(),
+                );
             }
             if let Some(l) = there.filter(|l| self.too_old(l)) {
                 let hours = l.age_secs / 3600;
@@ -682,6 +691,7 @@ impl Book {
             (None, _) if !was_there => State::NeverFetched,
             // Somebody took it away.
             (None, _) | (Some(_), Some(_)) => State::Gone,
+            (Some(l), _) if l.clock_wrong => State::ClockWrong,
             (Some(l), _) if self.too_old(l) => State::TooOld,
             _ if refused => State::NewerOnesRefused,
             (Some(l), _) if l.report.entries == 0 => State::Empty,

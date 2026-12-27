@@ -106,6 +106,7 @@ fn run() -> Result<(), String> {
     let names = f.names();
     eprintln!("hushwatch-lists: fetching {}", names.join(" "));
     let mut last = std::collections::BTreeMap::new();
+    let mut ahead = std::collections::BTreeSet::new();
     loop {
         // A new file each time, so that nothing is written through a link.
         let alive = f.dir().join(ALIVE);
@@ -115,8 +116,14 @@ fn run() -> Result<(), String> {
         }
         for n in &names {
             if !f.due(n, now()) {
+                if f.clock_was_wrong(n, now()) && ahead.insert(n.clone()) {
+                    eprintln!(
+                        "hushwatch-lists: {n}: it was last asked for at a time that lies ahead of this machine's clock, which is wrong or was; the pause begins again"
+                    );
+                }
                 continue;
             }
+            ahead.remove(n);
             let said = match f.fetch(n, now(), false) {
                 Ok(Outcome::TooEarly(_)) => continue,
                 Ok(Outcome::Taken) => "a new list".into(),

@@ -210,9 +210,16 @@ fn main() {
         }
         all
     };
-    let matcher = Mutex::new(store.load());
+    let matcher = Mutex::new(store.load(NOW));
     let before = merged(
-        &|| assert_eq!(store.refresh(&mut matcher.lock().expect("a lock")).len(), 1),
+        &|| {
+            assert_eq!(
+                store
+                    .refresh(&mut matcher.lock().expect("a lock"), NOW)
+                    .len(),
+                1
+            )
+        },
         &|e| drop(matcher.lock().expect("a lock").look(e, NOW)),
     );
     let after = merged(&|| book.refresh(NOW, Instant::now()), &|e| {
