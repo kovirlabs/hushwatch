@@ -80,7 +80,7 @@ them into a folder with `Store::offer`; the engine only reads that. It has no pa
   **One that says neither how long it is nor comes in chunks is refused**: the HTTP library takes a connection that somebody cut for its end.
 - It asks once an hour and up to a quarter more, by chance; never twice within 5 minutes, also after `kill -9` or when the
   clock jumps, and also when several programs want it at once: the look at the last question and the note of the new one are
-  one step under a lock, which is not held while the source answers.
+  one step under a lock, which is not held while the source answers. The one exception is under Limits.
   After failures 1, 2, 4 hours and so on up to a day. `Retry-After` counts, in seconds or as a date, up to 7 days.
   401, 403 and 410 wait a day, 429 at least 6 hours, and the engine reports them.
 - It asks whether there is something newer (`If-None-Match`, `If-Modified-Since`) only if the list that this is
@@ -195,7 +195,9 @@ The README has those of the matching. Beside them:
   be settled with a real file.** If not, the list is refused and the owner is told.
 - Whether abuse.ch always says how long an answer is, is not known either. If not, nothing is fetched, and the status says why.
 - Was the clock behind when the source asked for a wait, and is it set right while `hushwatch-lists` does not run, then nobody knows
-  how much of that wait is left, and it can end early. While it runs, another clock measures it.
+  how much of that wait is left, and it can end early. In the same way the 5 minutes can: it can ask again at once when it starts.
+  While it runs, another clock measures both.
+- `hushwatch-lists` has no setting for `max_marks`: a list with more than 300,000 marks is refused there, whatever the engine allows.
 - A list whose date lies ahead of the clock counts as new again at each start of the engine, until its source confirms it. It is reported each day.
 - A connection's own event and its TLS event can each be evidence for reflex. They are the same sign, so they count once.
 - The time was measured on a machine that did other work, with generated events.

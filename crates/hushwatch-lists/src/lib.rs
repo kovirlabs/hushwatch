@@ -15,7 +15,8 @@
 //!
 //! **The clock can be wrong.** If the last question lies ahead of it, nobody knows how long
 //! ago that was, so the whole pause that followed it counts from when this is first seen. While
-//! the program runs, its pauses are also measured with a clock that nobody can set.
+//! the program runs, its pauses are also measured with a clock that nobody can set. Only a
+//! clock that was behind, and is set right while the program does not run, can end one early.
 //!
 //! **No address in a message.** Some sources want a key in it, so none is ever printed,
 //! also not as part of an error of a library.
