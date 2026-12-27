@@ -75,6 +75,17 @@ impl Address {
                 None => used,
             }
     }
+
+    /// Whether [`Address::live`] holds at any time from `from` to `to`.
+    fn overlaps(&self, from: i64, to: i64) -> bool {
+        // The latest time at which it can hold that is not after `to`.
+        let end = match self.until {
+            Some(u) if self.to <= u => u.saturating_sub(1),
+            _ => self.to.saturating_add(DAY),
+        };
+        let t = end.min(to);
+        t >= from && self.live(t)
+    }
 }
 
 /// Whose an address is.
@@ -340,6 +351,12 @@ impl Device {
     pub(crate) fn uses(&self, a: IpAddr, t: i64) -> Option<How> {
         let live = self.addresses.iter().filter(|x| x.addr == a && x.live(t));
         live.map(|x| x.how).max_by_key(|h| *h == How::Given)
+    }
+
+    /// Whether it may have been using an address at any time from `from` to `to`.
+    pub(crate) fn used(&self, a: IpAddr, from: i64, to: i64) -> bool {
+        let mut all = self.addresses.iter();
+        all.any(|x| x.addr == a && x.overlaps(from, to))
     }
 
     /// Whether it had a lease for the address lately.

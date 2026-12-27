@@ -941,6 +941,28 @@ impl Register {
         all.filter(move |d| d.uses(a, t).is_some())
     }
 
+    /// Every device that may have had an address at any time from `from` to `to`, and
+    /// whether it passes on the traffic of others. None if it is a guest's, or if nobody
+    /// here knows. As with [`Register::user_of`], what the settings call a router has
+    /// none.
+    ///
+    /// The past is known as far as the periods go that are kept of each device, so not of
+    /// one that was deleted, nor of an address that made way for newer ones. A device
+    /// counts until its lease ends, or for a day after it was last seen: that it gave the
+    /// address back sooner is not kept, because anybody can say so in its name.
+    pub fn had(&self, a: IpAddr, from: i64, to: i64) -> Vec<(&Device, bool)> {
+        let a = folded(a);
+        if self.who(Some(a), None) != Who::Home {
+            return vec![];
+        }
+        let all = self.by_addr.get(&a).map_or(&[][..], |v| v).iter();
+        let all = all.filter(|m| !self.set.routers.contains(m));
+        let all = all.filter_map(|m| self.get(*m));
+        all.filter(|d| d.used(a, from, to))
+            .map(|d| (d, self.passes_on(d.mac)))
+            .collect()
+    }
+
     fn hold(&mut self, p: &mut Pass, new_line: bool, m: Mac, a: Address) {
         let addr = a.addr;
         if let Some(d) = self.visit(p, new_line, m, true) {

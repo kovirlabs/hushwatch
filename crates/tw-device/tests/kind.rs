@@ -268,3 +268,55 @@ fn a_time_that_cannot_be_is_now() {
     assert_eq!(time_of(&e, WALL - hour), WALL - hour);
     assert_eq!(time_of(&e, WALL + 24 * 30 * hour), WALL + 24 * 30 * hour);
 }
+
+/// Whose an address was at a time that is over, as far as the periods tell.
+#[test]
+fn who_had_an_address_is_known_for_the_time_that_it_was_theirs() {
+    let set = Settings {
+        guest_networks: vec!["10.50.0.0/24".parse().unwrap()],
+        routers: vec![GATEWAY],
+        ..Settings::default()
+    };
+    let mut s = Sim::new(set);
+    let (a, b) = (mac(false, 5), mac(false, 6));
+    let had = |s: &Sim, ip: &str, from: i64, to: i64| -> Vec<u8> {
+        let r = s.b().register();
+        let all = r.had(ip.parse().unwrap(), from, to);
+        let mut all: Vec<u8> = all.iter().map(|d| d.0.mac.0[5]).collect();
+        all.sort_unstable();
+        all
+    };
+    let hour = 3600 * SECOND;
+    let before = s.wall() - hour;
+    s.dhcp(a, "10.20.0.5", "a");
+    s.wait(3600);
+    let first = s.wall();
+    // Its lease ends, and two days later another one gets the address.
+    s.wait(3 * DAY);
+    let gap = s.wall();
+    s.dhcp(b, "10.20.0.5", "b");
+    s.wait(3600);
+    let now = s.wall();
+    assert_eq!(had(&s, "10.20.0.5", first, first), [5]);
+    assert_eq!(had(&s, "::ffff:10.20.0.5", now, now), [6]);
+    // Something that went on all the time was of both.
+    assert_eq!(had(&s, "10.20.0.5", first, now), [5, 6]);
+    // Nobody is known for the time before and between.
+    assert!(had(&s, "10.20.0.5", before, before).is_empty());
+    assert!(had(&s, "10.20.0.5", gap - hour, gap - hour).is_empty());
+    // While a lease runs that may have been given back, it may be either.
+    s.wait(60);
+    s.dhcp(a, "10.20.0.5", "a");
+    s.wait(60);
+    assert_eq!(had(&s, "10.20.0.5", s.wall(), s.wall()), [5, 6]);
+    // It says the same as the other question where that has an answer.
+    assert_eq!(who(&s, "10.20.0.5"), "disputed");
+    // Guests, and what a router of the settings passes on, are nobody's.
+    s.conn((GATEWAY, "10.20.0.9"), (a, "10.20.0.5"), 80, 10);
+    for ip in ["10.20.0.9", "10.50.0.3", OUT] {
+        assert!(had(&s, ip, before, s.wall()).is_empty(), "{ip}");
+    }
+    // One that is deleted has no past either.
+    assert!(give(&mut s, "1", Order::Delete { mac: b }).0);
+    assert_eq!(had(&s, "10.20.0.5", now, now), Vec::<u8>::new());
+}
