@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod api;
+pub mod attention;
 pub mod auth;
 pub mod counts;
 pub mod devices;
@@ -28,6 +29,8 @@ pub struct App {
     pub cursors: Mutex<search::Cursors>,
     /// What the engine reports about devices, and orders for it.
     pub desk: Mutex<devices::Desk>,
+    /// What it reports about hosts that need attention.
+    pub board: Mutex<attention::Board>,
     /// Bounds how many requests work at once; the rest wait.
     pub slots: Semaphore,
 }
@@ -42,6 +45,7 @@ impl App {
             address: "127.0.0.1:9200".into(),
             cursors: Mutex::default(),
             desk: Mutex::default(),
+            board: Mutex::new(attention::Board::new()),
             slots: Semaphore::new(32),
         }
     }
