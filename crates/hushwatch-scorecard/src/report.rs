@@ -1,0 +1,183 @@
+//! A stored report, with what can be compared with a step.
+//!
+//! Its texts can hold names that strangers chose. Addresses are only taken from
+//! places that the engine or a sensor filled in, never out of such a text.
+
+use crate::journal::folded;
+use serde_json::Value;
+use std::net::IpAddr;
+use tw_event::{clean, parse_timestamp, parse_zeek_ts};
+
+/// Something the report shows as evidence: who reached whom, and when.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub ts: Option<i64>,
+    pub from: Vec<IpAddr>,
+    pub to: Vec<IpAddr>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub id: String,
+    pub rule: String,
+    pub confidence: String,
+    pub entity: String,
+    /// The address it is about, if that is what it is about.
+    pub who: Option<IpAddr>,
+    /// The time of the event that made the rule fire, by the clock of what saw it.
+    /// Of a report that grows, that of the first one.
+    pub ts: i64,
+    pub summary: String,
+    pub counted: String,
+    pub threshold: i64,
+    pub values: Vec<IpAddr>,
+    pub seen: Vec<Seen>,
+}
+
+fn addr(v: &Value) -> Option<IpAddr> {
+    v.as_str()?.parse().ok().map(folded)
+}
+
+/// Follows a path with dots, but takes a name with dots first, as Zeek has them.
+fn at<'a>(v: &'a Value, path: &str) -> &'a Value {
+    match v.get(path) {
+        Some(x) => x,
+        None => path.split('.').fold(v, |v, k| &v[k]),
+    }
+}
+
+fn addrs(v: &Value, paths: &[&str]) -> Vec<IpAddr> {
+    let mut out: Vec<IpAddr> = paths.iter().filter_map(|p| addr(at(v, p))).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The two sides of an original event of any source, or of an entry that the
+/// engine wrote itself.
+fn seen(v: &Value) -> Seen {
+    let text = |k: &str| v[k].as_str().and_then(parse_timestamp);
+    let ts = (v["at_micros"].as_i64())
+        .or_else(|| v.get("ts").and_then(parse_zeek_ts))
+        .or_else(|| text("timestamp"))
+        .or_else(|| text("utc_time"))
+        .or_else(|| {
+            let ms = v["fields"]["flowStartMilliseconds"].as_i64()?;
+            ms.checked_mul(1000)
+        });
+    Seen {
+        ts,
+        from: addrs(
+            v,
+            &[
+                "from",
+                "id.orig_h",
+                "src_ip",
+                "src_host",
+                "fields.sourceIPv4Address",
+                "fields.sourceIPv6Address",
+                "data.srcip",
+                "data.src",
+                "data.unifi_src_client_ip",
+                "data.unifi_client_ip",
+                "data.win.eventdata.ipAddress",
+                "data.win.eventdata.sourceIp",
+            ],
+        ),
+        to: addrs(
+            v,
+            &[
+                "to",
+                "id.resp_h",
+                "dest_ip",
+                "dst_host",
+                "fields.destinationIPv4Address",
+                "fields.destinationIPv6Address",
+                "data.dstip",
+                "data.dst",
+                "data.win.eventdata.destinationIp",
+                "agent.ip",
+            ],
+        ),
+    }
+}
+
+impl Report {
+    /// `None` if it is no report as the engine writes them.
+    pub fn read(hit: &Value) -> Option<Report> {
+        let s = &hit["_source"];
+        let text = |k: &str, most: usize| s[k].as_str().map(|t| clean(t, most));
+        let rule = text("rule", 64)?;
+        let entity = s["entity"].as_str()?;
+        let ts = parse_timestamp(s["@timestamp"].as_str()?)?;
+        let who = entity.strip_prefix("addr:").and_then(|a| a.parse().ok());
+        let list = |k: &str| s[k].as_array().map_or(&[][..], |v| v);
+        let mut r = Report {
+            id: clean(hit["_id"].as_str()?, 128),
+            confidence: text("confidence", 16).unwrap_or_default(),
+            entity: clean(entity, 200),
+            who: who.map(folded),
+            ts,
+            summary: text("summary", 400).unwrap_or_default(),
+            counted: text("counted", 64).unwrap_or_default(),
+            threshold: s["threshold"].as_i64().unwrap_or(0),
+            values: list("values").iter().filter_map(addr).collect(),
+            seen: list("evidence").iter().take(100).map(seen).collect(),
+            rule,
+        };
+        // Evidence can be refused, or left out for lack of room. The text of this rule
+        // is the engine's own, and holds nothing but addresses and numbers.
+        if r.rule == "port_sweep" {
+            let to = r.summary.rsplit_once(" ports of ").map(|x| x.1);
+            let to = to.and_then(|t| t.split(' ').next()?.parse().ok());
+            r.values.extend(to.map(folded));
+        }
+        Some(r)
+    }
+
+    /// Whether this address did what is reported.
+    pub fn by(&self, a: IpAddr) -> bool {
+        let shown = || self.seen.iter().any(|s| s.from.contains(&a));
+        match self.who {
+            Some(w) if w == a => true,
+            // It is about the host inside, also if that one was attacked.
+            Some(_) => self.rule == "signature" && shown(),
+            // About an account or a hardware address. What was counted for an account
+            // are the addresses it was tried from.
+            None => self.counted == "sources" && self.values.contains(&a) || shown(),
+        }
+    }
+
+    /// Whether it names this address in any part.
+    pub fn names(&self, a: IpAddr) -> bool {
+        self.who == Some(a)
+            || self.values.contains(&a)
+            || (self.seen.iter()).any(|s| s.from.contains(&a) || s.to.contains(&a))
+    }
+
+    /// The addresses that were reached, as far as it says.
+    pub fn reached(&self) -> impl Iterator<Item = IpAddr> {
+        let values = self.values.iter().filter(|_| self.counted != "sources");
+        let to = self.seen.iter().flat_map(|s| &s.to);
+        values.chain(to).copied().filter(|a| self.who != Some(*a))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn names_of_strangers_are_no_addresses() {
+        let hit = json!({"_id": "a", "_source": {"@timestamp": "2026-12-27T10:00:00.000Z",
+            "rule": "canary", "entity": "claimed:192.0.2.66", "counted": "canary touches",
+            "summary": "claimed:192.0.2.66 tried 9 ports of 192.0.2.7 in 1 s\u{1b}[2J",
+            "values": ["canary 192.0.2.66"], "evidence": [{"cut": true, "start": "192.0.2.66"}, 7, null]}});
+        let r = Report::read(&hit).unwrap();
+        assert!(!r.names("192.0.2.66".parse().unwrap()));
+        assert_eq!(r.reached().count(), 0);
+        assert!(!r.summary.contains('\u{1b}'));
+        assert!(Report::read(&json!({"_id": "a", "_source": {"rule": 7}})).is_none());
+    }
+}

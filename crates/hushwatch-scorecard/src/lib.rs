@@ -1,0 +1,285 @@
+//! hushwatch-scorecard: after a test of the own network, what did hushwatch report,
+//! how soon, and what did it miss?
+//!
+//! It reads a journal of the test and what is stored in hushwatch-index. It writes
+//! nothing there, and nothing in hushwatch reads its result: a test must not
+//! change what is reported.
+
+#![forbid(unsafe_code)]
+
+pub mod index;
+pub mod journal;
+pub mod judge;
+pub mod kinds;
+pub mod platform;
+pub mod record;
+pub mod report;
+pub mod show;
+pub mod time;
+
+use index::Index;
+use journal::{Journal, Step};
+use judge::{Card, Clock, Known, Settings, Trace};
+use record::{Record, Status};
+use report::Report;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use time::{DAY, SECOND, iso};
+use tw_event::clean;
+
+/// Fields of a Wazuh alert that hold an address.
+const ALERT: [&str; 9] = [
+    "data.srcip",
+    "data.src",
+    "data.unifi_src_client_ip",
+    "data.unifi_client_ip",
+    "data.win.eventdata.ipAddress",
+    "data.win.eventdata.sourceIp",
+    "data.dstip",
+    "data.dst",
+    "agent.ip",
+];
+
+/// The whole result, as it is in the JSON file.
+#[derive(Serialize)]
+pub struct Outcome {
+    pub made: String,
+    pub clocks: String,
+    pub clocks_known: bool,
+    pub hushwatch_ahead_secs: time::Secs,
+    pub notes: Vec<String>,
+    #[serde(flatten)]
+    pub card: Card,
+    pub journal_bad_lines: usize,
+    pub journal_bad: Vec<(usize, String)>,
+    pub journal_entries_left_out: usize,
+    /// Whether the index could be read.
+    #[serde(skip)]
+    pub seen: bool,
+    #[serde(skip)]
+    pub text: String,
+}
+
+/// Refuses a user who could do more than read.
+pub fn only_reads(index: &Index) -> Result<(), String> {
+    let v = index.get("/_plugins/_security/authinfo")?;
+    let roles = v.as_ref().and_then(|v| v["backend_roles"].as_array());
+    match roles {
+        Some(r) if r.iter().any(|r| r == "admin") => {
+            Err("this user may change the index; use one that may only read".into())
+        }
+        Some(_) => Ok(()),
+        None => Err("the index does not say what this user may do".into()),
+    }
+}
+
+/// Reads a journal from a file that may be anything.
+pub fn read_journal(p: &Path, stated: Option<i64>, now: i64) -> Result<(Journal, Clock), String> {
+    let named = |e: std::io::Error| format!("{}: {e}", p.display());
+    let f = std::fs::File::open(p).map_err(named)?;
+    let mut bytes = Vec::new();
+    let mut f = std::io::Read::take(f, journal::MAX_BYTES + 1);
+    std::io::Read::read_to_end(&mut f, &mut bytes).map_err(named)?;
+    if bytes.len() as u64 > journal::MAX_BYTES {
+        return Err(format!(
+            "{} is too large for a journal (more than {} bytes)",
+            p.display(),
+            journal::MAX_BYTES
+        ));
+    }
+    let j = Journal::read(&bytes, |r| now - Clock::new(r, stated).ahead.from);
+    let clock = Clock::new(&j.clocks, stated);
+    Ok((j, clock))
+}
+
+/// All reports that can matter, and why some may be missing.
+fn reports(
+    index: &Index,
+    j: &Journal,
+    clock: &Clock,
+) -> Result<(Vec<Report>, Option<String>), String> {
+    let from = j
+        .steps
+        .iter()
+        .map(|s| s.start.from + clock.ahead.from)
+        .min();
+    let to = j.steps.iter().map(|s| s.end.to + clock.ahead.to).max();
+    let (Some(from), Some(to)) = (from, to) else {
+        return Ok((vec![], None));
+    };
+    let mut any = vec![json!({"range": {"@timestamp":
+        {"gte": iso(from - record::BACK), "lte": iso(to + 2 * DAY)}}})];
+    let once: Vec<&str> = kinds::all()
+        .iter()
+        .flat_map(|k| k.rules)
+        .copied()
+        .filter(|r| kinds::once(r))
+        .collect();
+    any.push(json!({"terms": {"rule": once}}));
+    let q = json!({"bool": {"should": any, "minimum_should_match": 1}});
+    let f = index.all("hushwatch-detections-*", &q, &json!(true))?;
+    let all: Vec<Report> = f.hits.iter().filter_map(Report::read).collect();
+    let odd = f.hits.len() - all.len();
+    let blind = if !f.whole {
+        Some("there are more reports in the index than can be looked at".into())
+    } else if odd > 0 {
+        Some(format!("{odd} stored report(s) cannot be read"))
+    } else {
+        None
+    };
+    Ok((all, blind))
+}
+
+/// What the stored alerts of Wazuh show of a step.
+fn trace(index: &Index, s: &Step, clock: &Clock, sensor: i64) -> Result<Trace, String> {
+    let from = s.start.from + clock.ahead.from - sensor;
+    // An alert comes a little later than what it is about.
+    let to = s.end.to + clock.ahead.to + sensor + 60 * SECOND;
+    let names = |all: &[IpAddr]| -> Value {
+        let all: Vec<String> = all.iter().map(|a| a.to_string()).collect();
+        let of = ALERT.iter().map(|f| json!({"terms": {*f: all}}));
+        json!({"bool": {"should": of.collect::<Vec<_>>(), "minimum_should_match": 1}})
+    };
+    let hosts: Vec<IpAddr> = s
+        .nets()
+        .filter(|n| n.prefix_len() == n.max_prefix_len())
+        .map(|n| n.addr())
+        .collect();
+    let time = json!({"range": {"timestamp": {"gte": iso(from), "lte": iso(to)}}});
+    let ask = |must: Value, not: Value| {
+        index.search(
+            "wazuh-alerts-*",
+            &json!({"query": {"bool": {"filter": must, "must_not": not}}, "size": 5,
+                "track_total_hits": true, "sort": [{"timestamp": "asc"}],
+                "_source": ["timestamp", "rule.id", "rule.description"]}),
+        )
+    };
+    let n = |v: &Value| v["hits"]["total"]["value"].as_u64().unwrap_or(0);
+    let v = ask(json!([time, names(&s.source)]), json!([]))?;
+    let say = |h: &Value| {
+        let s = &h["_source"];
+        let t = |v: &Value, n| clean(v.as_str().unwrap_or("?"), n);
+        format!(
+            "{} rule {}: {}",
+            t(&s["timestamp"], 30),
+            t(&s["rule"]["id"], 12),
+            t(&s["rule"]["description"], 160)
+        )
+    };
+    let mut out = Trace {
+        of_source: n(&v),
+        of_target: 0,
+        examples: v["hits"]["hits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(say)
+            .collect(),
+    };
+    if !hosts.is_empty() {
+        out.of_target = n(&ask(
+            json!([time, names(&hosts)]),
+            json!([names(&s.source)]),
+        )?);
+    }
+    Ok(out)
+}
+
+/// When the devices were first seen, by their addresses of now.
+fn devices(index: &Index) -> Vec<(IpAddr, i64)> {
+    let v = index.get("/_hushwatch/devices").ok().flatten();
+    let v = v.unwrap_or_default();
+    let list = v["list"]["devices"].as_array();
+    let one = |d: &Value| {
+        let a = d["address"].as_str()?.parse().ok()?;
+        Some((journal::folded(a), d["first"].as_i64()?.checked_mul(1000)?))
+    };
+    list.into_iter().flatten().filter_map(one).collect()
+}
+
+/// Makes the card. Without the index nothing is known, and that is what it says.
+pub fn card(
+    index: Result<&Index, String>,
+    j: &Journal,
+    clock: Clock,
+    record: &Record,
+    set: &Settings,
+    mut notes: Vec<String>,
+) -> Outcome {
+    let got = index.clone().and_then(|i| reports(i, j, &clock));
+    let seen = got.is_ok();
+    let (reports, blind) = got.unwrap_or_else(|e| {
+        let e = format!("the index could not be read: {e}");
+        notes.push(e.clone());
+        (vec![], Some(e))
+    });
+    let index = index.ok().filter(|_| seen);
+    let one = |s: &Step| index.and_then(|i| trace(i, s, &clock, set.sensor).ok());
+    let traces: Vec<Option<Trace>> = j.steps.iter().map(one).collect();
+    let status: Option<Status> = index.and_then(|i| record::status(i).ok());
+    let devices = index.map(devices).unwrap_or_default();
+    if record.is_empty() {
+        notes.push("nobody watched hushwatch during the test, so no step can be called missed, and it is not known when a report was stored".into());
+    }
+    if record.bad_lines > 0 {
+        notes.push(format!(
+            "{} line(s) of the watch files cannot be read",
+            record.bad_lines
+        ));
+    }
+    let known = Known {
+        journal: j,
+        clock,
+        reports: &reports,
+        blind: blind.as_deref(),
+        record,
+        status: status.as_ref(),
+        devices: &devices,
+        traces: &traces,
+    };
+    let card = judge::judge(&known, set);
+    let made = time::show(time::now());
+    let text = show::text(&card, j, &clock, &made, &notes);
+    Outcome {
+        made,
+        clocks: clock.text(),
+        clocks_known: clock.known,
+        hushwatch_ahead_secs: clock.ahead.secs(),
+        notes,
+        card,
+        journal_bad_lines: j.bad_lines,
+        journal_bad: j.shown.clone(),
+        journal_entries_left_out: j.too_many,
+        seen,
+        text,
+    }
+}
+
+/// Whether results may be written there: they hold real addresses, and must not end
+/// up in a repository. In hushwatch's own, git ignores `deploy/local`.
+pub fn fit_folder(dir: &Path) -> Result<PathBuf, String> {
+    let named = |e: std::io::Error| format!("{}: {e}", dir.display());
+    // What is not there yet is made in the nearest folder that is.
+    let whole = std::path::absolute(dir).map_err(named)?;
+    if whole
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        return Err(format!("{}: write it without ..", dir.display()));
+    }
+    let there = whole.ancestors().find(|p| p.exists());
+    let there = there.ok_or("there is no such place")?;
+    let rest = whole.strip_prefix(there).unwrap_or(Path::new(""));
+    let real = there.canonicalize().map_err(named)?.join(rest);
+    // The innermost one decides, as for git.
+    let top = real.ancestors().find(|p| p.join(".git").exists());
+    if top.is_some_and(|t| !real.starts_with(t.join("deploy").join("local"))) {
+        return Err(format!(
+            "{} is inside a git repository. The result holds addresses of your network: use deploy/local/scorecard, or a folder outside",
+            dir.display()
+        ));
+    }
+    Ok(real)
+}
