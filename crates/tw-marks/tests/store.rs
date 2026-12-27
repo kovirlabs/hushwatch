@@ -579,6 +579,40 @@ fn two_folders() {
     assert_eq!(marks(&m, "local"), Some(0));
 }
 
+/// Ended between the writing of a good list and of its note, which still tells of one that was
+/// refused before. That is over.
+#[test]
+fn a_refusal_from_before_a_good_list_is_over() {
+    let l = store(set());
+    offer(&l.store, &ips(0, 200), 0);
+    let refuse = || assert!(matches!(offer(&l.store, "<html>", 1), Verdict::Refused(_)));
+    refuse();
+    refuse();
+    assert_eq!(
+        l.store.load(NOW + DAY).status(NOW).refused["ips"].refused,
+        2
+    );
+    let note = l.dir.path().join("ips.note");
+    let before = std::fs::read(&note).unwrap();
+    assert_eq!(offer(&l.store, &ips(0, 210), 2), Verdict::Taken);
+    std::fs::write(&note, before).unwrap();
+    let t = NOW + 2 * DAY;
+    let s = l.store.load(t).status(t);
+    assert!(s.refused.is_empty(), "{:?}", s.refused);
+    assert_eq!((s.lists[0].as_of, s.lists[0].report.used), (t, 210));
+    // A new one counts from one again, and does not make the list look older.
+    refuse();
+    let s = l.store.load(t).status(t);
+    assert_eq!((s.refused["ips"].refused, s.lists[0].as_of), (1, t));
+    // Of a list that is damaged or was never there, it is said.
+    std::fs::write(l.dir.path().join("ips.list"), "{").unwrap();
+    assert_eq!(l.store.load(t).status(t).refused.len(), 1);
+    std::fs::remove_file(l.dir.path().join("ips.list")).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    refuse();
+    assert_eq!(l.store.load(t).status(t).refused["ips"].refused, 1);
+}
+
 /// The clock was ahead when a list was taken. The first who confirms it puts that right.
 #[test]
 fn a_date_ahead_of_the_clock_is_not_believed() {

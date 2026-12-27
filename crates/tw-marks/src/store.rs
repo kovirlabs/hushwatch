@@ -370,6 +370,14 @@ impl Store {
         let before = old.as_ref().map(|o| o.0.marks);
         let refuse = |r, report| {
             let mut n = self.note(name);
+            let of = old.as_ref().map(|o| o.0.version());
+            // What is there tells of the list before, if somebody was ended in between.
+            if of.is_some() && n.of != of {
+                n = Note {
+                    of,
+                    ..Note::default()
+                };
+            }
             n.refused += 1;
             n.refused_at = Some(now);
             n.why = Some(r);
@@ -556,7 +564,9 @@ impl Store {
         m.lists.fetched.clear();
         for l in &self.set.lists {
             let n = self.note(&l.name);
-            if n.refused > 0 {
+            // A good list came after it, and whoever wrote that was ended before the note.
+            let over = self.there(l).is_some_and(|v| n.of != Some(v));
+            if n.refused > 0 && !over {
                 m.lists.refused.insert(l.name.clone(), n);
             }
             if let Some(f) = self.fetch(&l.name) {
