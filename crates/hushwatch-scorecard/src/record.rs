@@ -57,6 +57,14 @@ pub struct Status {
     /// Lines or reports that are gone for good.
     pub lost: u64,
     pub ignored: u64,
+    /// Reports stored since the start.
+    pub stored: u64,
+    /// Lines that were damaged, by kind of source.
+    pub unreadable: BTreeMap<String, u64>,
+    /// Computers that a rule had to stop following.
+    pub forgotten: u64,
+    /// Events dated in the future.
+    pub ahead: u64,
     /// `heard`, `silent` or `never_heard`, by the names of the configuration.
     pub sources: BTreeMap<String, String>,
     pub capture: BTreeMap<String, Capture>,
@@ -64,6 +72,10 @@ pub struct Status {
     pub messages: Learning,
     pub rhythms: Learning,
     pub uploads: Learning,
+    pub absence: Learning,
+    pub habits: Learning,
+    pub reflex: Learning,
+    pub profiles: Learning,
 }
 
 fn n(v: &Value) -> u64 {
@@ -76,6 +88,34 @@ fn map<T>(v: &Value, f: impl Fn(&Value) -> T) -> BTreeMap<String, T> {
 }
 
 impl Status {
+    /// What only grows while the engine runs.
+    fn counters(&self) -> impl Iterator<Item = (&str, &str, u64)> {
+        let one = [
+            ("events", self.events),
+            ("lost", self.lost),
+            ("ignored", self.ignored),
+            ("stored", self.stored),
+            ("forgotten", self.forgotten),
+            ("ahead", self.ahead),
+        ];
+        let many = [
+            ("lines", &self.lines),
+            ("repeats", &self.repeats),
+            ("unreadable", &self.unreadable),
+        ];
+        let many = many.into_iter();
+        many.flat_map(|(k, m)| m.iter().map(move |(n, v)| (k, n.as_str(), *v)))
+            .chain(one.into_iter().map(|(k, v)| (k, "", v)))
+    }
+
+    /// Whether the engine was started again between these two.
+    fn before_restart_of(&self, next: &Status) -> bool {
+        let then: HashMap<_, _> = next.counters().map(|(k, n, v)| ((k, n), v)).collect();
+        // One that is gone has fallen, too.
+        let fell = |(k, n, v)| then.get(&(k, n)).copied().unwrap_or(0) < v;
+        self.counters().any(fell)
+    }
+
     /// `None` if this is no status as the engine writes it.
     pub fn pick(v: &Value) -> Option<Status> {
         let at = |v: &Value| v.as_str().and_then(parse_timestamp);
@@ -110,6 +150,19 @@ impl Status {
             .map(|k| n(&v[k]))
             .sum(),
             ignored: n(&v["rules"]["not_used"]["ignored_source"]),
+            stored: n(&v["detections_stored"]),
+            unreadable: map(&v["sources"], |c| {
+                let all = c["rejects"].as_object().into_iter().flatten();
+                // Those that are left out on purpose are none.
+                let bad = all.filter(|(why, _)| !why.starts_with("skipped"));
+                bad.map(|(_, x)| n(x)).sum()
+            }),
+            forgotten: n(&v["rules"]["window_losses"]["entities"]),
+            ahead: n(&v["rules"]["clock_ahead"]),
+            absence: off(&v["absence"], Learning::default()),
+            habits: off(&v["habits"], Learning::default()),
+            reflex: off(&v["reflex"], Learning::default()),
+            profiles: off(&v["profiles"], Learning::default()),
             sources: map(&v["heard"], |s| {
                 clean(s["state"].as_str().unwrap_or("unknown"), 20)
             }),
@@ -294,6 +347,10 @@ pub struct Proof {
     pub repeats: Option<BTreeMap<String, u64>>,
     /// The last status of that time.
     pub last: Option<Status>,
+    /// The engine was started again, and so has forgotten what it had reported.
+    pub restarted: bool,
+    /// It left out events of addresses in `ignore_sources`.
+    pub left_out: bool,
 }
 
 /// What counts as working.
@@ -315,13 +372,35 @@ impl Default for Limits {
 }
 
 /// Which kind of source a name in the configuration stands for, if it says so.
-fn is_source(name: &str, kind: &str) -> bool {
+pub fn is_source(name: &str, kind: &str) -> bool {
     let name = name.to_lowercase();
     let all = ["zeek", "suricata", "flowlanes", "wazuh", "canary"];
     let known = all.iter().any(|k| name.contains(k));
     let kind = kind.trim_start_matches("open");
     // One that does not say may be the one that is needed.
     !known || name.contains(kind)
+}
+
+/// A time without anything new that takes in all that is surely of the step, or that touches it and
+/// lasts longer than `most`.
+fn quiet(
+    during: &[Status],
+    step: Span,
+    sure: Span,
+    most: i64,
+    read: impl Fn(&Status) -> u64,
+) -> Option<(i64, i64)> {
+    let mut from = during.first()?;
+    for s in during.iter().skip(1) {
+        if read(s) > read(from) {
+            from = s;
+        } else if from.at <= sure.from && s.at >= sure.to
+            || from.at <= step.to && s.at >= step.from && s.at - from.at > most
+        {
+            return Some((from.at, s.at));
+        }
+    }
+    None
 }
 
 impl Record {
@@ -383,10 +462,12 @@ impl Record {
             .map(|x| x.0)
     }
 
-    /// Whether the engine worked from `from` on, and had read by the end everything
+    /// Whether the engine worked during `step`, of which `sure` is the part that is
+    /// certain however the clocks differ, and had read by the end everything
     /// up to `to` of the sources in `needs`. `to` has the time in it that a report may
-    /// take. `heard` says that something of these sources about the step is stored.
-    pub fn proof(&self, from: i64, to: i64, needs: &[&str], heard: bool, set: &Limits) -> Proof {
+    /// take.
+    pub fn proof(&self, step: Span, sure: Span, to: i64, needs: &[&str], set: &Limits) -> Proof {
+        let from = step.from;
         let mut p = Proof::default();
         let show = |t| time::show(t);
         let begin = self.status.iter().rposition(|s| s.at <= from);
@@ -426,8 +507,8 @@ impl Record {
                     show(w[0].at), show(w[1].at)
                 ));
             }
-            let less = |k: &String, n: &u64| w[1].lines.get(k).is_none_or(|m| m < n);
-            if w[1].events < w[0].events || w[0].lines.iter().any(|(k, n)| less(k, n)) {
+            if w[0].before_restart_of(&w[1]) {
+                p.restarted = true;
                 p.doubts.push(format!(
                     "the engine was started again before {}",
                     show(w[1].at)
@@ -439,8 +520,21 @@ impl Record {
                     show(w[1].at)
                 ));
             }
-            if w[1].ignored > w[0].ignored {
-                p.notes.push("the engine left out events of addresses in ignore_sources at that time; is one of them that of the red node?".into());
+            p.left_out |= w[1].ignored > w[0].ignored;
+            if w[1].forgotten > w[0].forgotten {
+                p.doubts.push(format!("before {}, so many computers were active that the engine had to stop following some", show(w[1].at)));
+            }
+            if w[1].ahead > w[0].ahead {
+                p.doubts.push(format!("before {}, events came that are dated in the future: the clock of a sensor is wrong", show(w[1].at)));
+            }
+            for k in needs {
+                let n = |s: &Status| s.unreadable.get(*k).copied().unwrap_or(0);
+                if n(&w[1]) > n(&w[0]) {
+                    p.doubts.push(format!(
+                        "before {}, lines from {k} were damaged and could not be read",
+                        show(w[1].at)
+                    ));
+                }
             }
         }
         let (first, last) = (&self.status[a], &self.status[b]);
@@ -471,30 +565,32 @@ impl Record {
         }
         let read = |s: &Status, k: &str| s.lines.get(k).copied().unwrap_or(0);
         let used: Vec<&&str> = needs.iter().filter(|k| read(last, k) > 0).collect();
-        if used.is_empty() && !heard {
+        if used.is_empty() {
             p.doubts.push(format!(
                 "the engine has read nothing from {}",
                 needs.join(", ")
             ));
         }
-        if last.at >= to {
-            for k in used {
-                // A decoy speaks only when it is touched: that has to be in the step.
-                let alone = needs == ["opencanary"];
-                let grown = if alone {
-                    read(last, k) > read(first, k)
-                } else if *k == "opencanary" {
-                    true
-                } else {
-                    after.iter().any(|s| read(s, k) > read(last, k))
-                };
-                if !grown && !heard {
-                    p.doubts.push(if alone {
-                        "nothing came from a decoy: it does not show whether the decoy or the way from it works".into()
-                    } else {
-                        format!("nothing came from {k} after {}, so it is not shown that it was working (go on watching for longer)", show(last.at))
-                    });
+        // A decoy speaks only when it is touched: that has to be in the step.
+        let alone = needs == ["opencanary"];
+        for k in used {
+            if alone {
+                if read(last, k) <= read(first, k) {
+                    p.doubts.push("nothing came from a decoy: it does not show whether the decoy or the way from it works".into());
                 }
+                continue;
+            }
+            if *k == "opencanary" {
+                continue;
+            }
+            // Another source that did speak may not be the one that saw the step.
+            if let Some((x, y)) = quiet(during, step, sure, set.gap, |s| read(s, k)) {
+                p.doubts.push(format!(
+                    "nothing came from {k} between {} and {}, so it is not shown that it was working during the step",
+                    show(x), show(y)
+                ));
+            } else if last.at >= to && !after.iter().any(|s| read(s, k) > read(last, k)) {
+                p.doubts.push(format!("nothing came from {k} after {}, so it is not shown that it was working (go on watching for longer)", show(last.at)));
             }
         }
         self.captured(during, needs, set, &mut p);
@@ -559,10 +655,10 @@ mod tests {
 
     fn doubts(r: &Record, needs: &[&str]) -> String {
         let p = r.proof(
-            T + 60 * SECOND,
+            Span::new(T + 60 * SECOND, T + 65 * SECOND),
+            Span::new(T + 60 * SECOND, T + 65 * SECOND),
             T + 120 * SECOND,
             needs,
-            false,
             &Limits::default(),
         );
         p.doubts.join("; ")
@@ -585,6 +681,20 @@ mod tests {
             ("begins only", |v| drop(v.drain(..3))),
             ("ends at", |v| v.truncate(4)),
             ("started again", |v| v[3].events = 0),
+            ("started again", |v| {
+                v[3].repeats = [("canary".into(), 1)].into()
+            }),
+            ("had to stop following", |v| {
+                v[3..].iter_mut().for_each(|s| s.forgotten = 1)
+            }),
+            ("dated in the future", |v| {
+                v[3..].iter_mut().for_each(|s| s.ahead = 1)
+            }),
+            ("from zeek were damaged", |v| {
+                v[3..]
+                    .iter_mut()
+                    .for_each(|s| s.unreadable = [("zeek".into(), 1)].into())
+            }),
             ("were lost", |v| v[3..].iter_mut().for_each(|s| s.lost = 1)),
             ("was behind", |v| {
                 v.iter_mut().for_each(|s| s.not_read_yet = 9)
@@ -674,7 +784,13 @@ mod tests {
         r.read(&p).unwrap();
         assert_eq!(r.bad_lines, 1);
         let s = |a, b| Some(Span::new(T + a * SECOND, T + b * SECOND));
-        let p = r.proof(T, T, &["zeek"], false, &Limits::default());
+        let p = r.proof(
+            Span::new(T, T),
+            Span::new(T, T),
+            T,
+            &["zeek"],
+            &Limits::default(),
+        );
         assert!(p.doubts[0].contains("could never see") && p.doubts[0].contains("away"));
         assert_eq!(r.stored("old"), None);
         assert_eq!(r.stored("a"), s(0, 11));

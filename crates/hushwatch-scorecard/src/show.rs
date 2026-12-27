@@ -102,6 +102,10 @@ fn step(o: &mut String, l: &Line) {
         o.push_str("   the other report:\n");
         report(o, r);
     }
+    if !l.unclear.is_empty() {
+        o.push_str("   came at that time, and may belong to the step or not:\n");
+        some(o, &l.unclear);
+    }
     if !l.something_else.is_empty() {
         o.push_str("   something else was reported (not counted as caught):\n");
         some(o, &l.something_else);

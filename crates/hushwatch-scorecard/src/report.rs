@@ -14,6 +14,9 @@ pub struct Seen {
     pub ts: Option<i64>,
     pub from: Vec<IpAddr>,
     pub to: Vec<IpAddr>,
+    /// Of an entry about a device: its hardware address, and the address it uses.
+    pub device: Option<String>,
+    pub uses: Vec<IpAddr>,
 }
 
 #[derive(Clone, Debug)]
@@ -24,6 +27,8 @@ pub struct Report {
     pub entity: String,
     /// The address it is about, if that is what it is about.
     pub who: Option<IpAddr>,
+    /// Or the hardware address.
+    pub mac: Option<String>,
     /// The time of the event that made the rule fire, by the clock of what saw it.
     /// Of a report that grows, that of the first one.
     pub ts: i64,
@@ -32,6 +37,8 @@ pub struct Report {
     pub threshold: i64,
     pub values: Vec<IpAddr>,
     pub seen: Vec<Seen>,
+    /// Whether all that was counted is shown in it. Only the first ones are.
+    pub whole: bool,
 }
 
 fn addr(v: &Value) -> Option<IpAddr> {
@@ -67,6 +74,8 @@ fn seen(v: &Value) -> Seen {
         });
     Seen {
         ts,
+        device: v["device"].as_str().map(|m| clean(m, 32)),
+        uses: addrs(v, &["address"]),
         from: addrs(
             v,
             &[
@@ -102,6 +111,9 @@ fn seen(v: &Value) -> Seen {
     }
 }
 
+/// Entries of evidence looked at.
+const MOST: usize = 1000;
+
 impl Report {
     /// `None` if it is no report as the engine writes them.
     pub fn read(hit: &Value) -> Option<Report> {
@@ -112,7 +124,16 @@ impl Report {
         let ts = parse_timestamp(s["@timestamp"].as_str()?)?;
         let who = entity.strip_prefix("addr:").and_then(|a| a.parse().ok());
         let list = |k: &str| s[k].as_array().map_or(&[][..], |v| v);
+        let seen: Vec<Seen> = list("evidence").iter().take(MOST).map(seen).collect();
+        // Each hit of a signature is an entry, and what is counted is the signatures.
+        let (n, shown) = if rule.starts_with("signature") {
+            (s["weight"][3].as_u64(), seen.len())
+        } else {
+            (s["observed"].as_u64(), seen.len().max(list("values").len()))
+        };
         let mut r = Report {
+            whole: n.is_some_and(|n| n <= shown as u64),
+            mac: entity.strip_prefix("mac:").map(|m| clean(m, 32)),
             id: clean(hit["_id"].as_str()?, 128),
             confidence: text("confidence", 16).unwrap_or_default(),
             entity: clean(entity, 200),
@@ -122,7 +143,7 @@ impl Report {
             counted: text("counted", 64).unwrap_or_default(),
             threshold: s["threshold"].as_i64().unwrap_or(0),
             values: list("values").iter().filter_map(addr).collect(),
-            seen: list("evidence").iter().take(100).map(seen).collect(),
+            seen,
             rule,
         };
         // Evidence can be refused, or left out for lack of room. The text of this rule
@@ -152,7 +173,7 @@ impl Report {
     pub fn names(&self, a: IpAddr) -> bool {
         self.who == Some(a)
             || self.values.contains(&a)
-            || (self.seen.iter()).any(|s| s.from.contains(&a) || s.to.contains(&a))
+            || (self.seen.iter()).any(|s| [&s.from, &s.to, &s.uses].iter().any(|v| v.contains(&a)))
     }
 
     /// The addresses that were reached, as far as it says.

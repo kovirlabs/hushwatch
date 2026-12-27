@@ -39,6 +39,8 @@ pub struct Step {
     pub end: Span,
     pub exit: Option<i64>,
     pub source: Vec<IpAddr>,
+    /// Hardware addresses of the red node, if they were written down.
+    pub macs: Vec<String>,
     pub target: Vec<Target>,
     pub expect: Vec<String>,
 }
@@ -85,8 +87,8 @@ struct Block {
     bad: Option<String>,
 }
 
-const STEP: [&str; 9] = [
-    "id", "label", "kind", "source", "target", "expect", "start", "end", "exit",
+const STEP: [&str; 10] = [
+    "id", "label", "kind", "source", "mac", "target", "expect", "start", "end", "exit",
 ];
 const CLOCK: [&str; 3] = ["here", "hushwatch", "within"];
 
@@ -280,10 +282,16 @@ impl Block {
         if source.is_empty() {
             return Err("source is missing".into());
         }
+        let macs = list(self.get("mac").unwrap_or("")).map(|m| {
+            let m = m.parse::<tw_event::Mac>().ok()?;
+            Some(m.to_string())
+        });
+        let macs: Option<Vec<String>> = macs.collect();
+        let macs = macs.ok_or("mac is no hardware address")?;
         let target: Option<Vec<Target>> =
             list(self.get("target").unwrap_or("")).map(target).collect();
         let target = target.ok_or("a target is no address, network or name")?;
-        if source.len() > MAX_TARGETS || target.len() > MAX_TARGETS {
+        if source.len().max(macs.len()) > MAX_TARGETS || target.len() > MAX_TARGETS {
             return Err(format!("more than {MAX_TARGETS} addresses"));
         }
         let expect: Vec<String> = list(self.get("expect").unwrap_or(""))
@@ -306,6 +314,7 @@ impl Block {
             end,
             exit,
             source: source.into_iter().map(folded).collect(),
+            macs,
             target,
             expect,
         })
@@ -370,6 +379,7 @@ mod tests {
             ("not known", &format!("{TIMES}\ncommand = secret")),
             ("name = value", &format!("{TIMES}\nsecret")),
             ("a target", &format!("{TIMES}\ntarget = 192.0.2.300")),
+            ("hardware", &format!("{TIMES}\nmac = 00:00:5e:00:53")),
             ("expect", &format!("{TIMES}\nexpect = <b>")),
             ("exit", &format!("{TIMES}\nexit = no")),
             (

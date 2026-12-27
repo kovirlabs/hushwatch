@@ -3,11 +3,12 @@
 //! "Missed" is the last thing said, and only if nothing speaks against it: it is a
 //! statement about hushwatch, and a wrong one would hide a feed that was dead.
 
-use crate::journal::{Journal, Step, Unusable};
-use crate::kinds::{self, Kind, Part};
-use crate::record::{Learning, Limits, Proof, Record, Status};
-use crate::report::Report;
+use crate::journal::{Journal, Step, Target, Unusable};
+use crate::kinds::{self, Kind, Needs, Part};
+use crate::record::{Learning, Limits, Proof, Record, Status, is_source};
+use crate::report::{Report, Seen};
 use crate::time::{DAY, SECOND, Secs, Span, show};
+use ipnet::IpNet;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
@@ -22,6 +23,8 @@ pub enum Verdict {
     Caught,
     /// Every report that fits belongs to another step just as well.
     CaughtOrOther,
+    /// All fits but the target, which the journal has only by name.
+    TargetNotCompared,
     /// A report made shortly before stands for this one, too.
     CoveredByEarlier,
     StillLearning,
@@ -30,9 +33,10 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    pub const ALL: [Verdict; 6] = [
+    pub const ALL: [Verdict; 7] = [
         Verdict::Caught,
         Verdict::CaughtOrOther,
+        Verdict::TargetNotCompared,
         Verdict::CoveredByEarlier,
         Verdict::StillLearning,
         Verdict::Missed,
@@ -43,6 +47,7 @@ impl Verdict {
         match self {
             Verdict::Caught => "caught",
             Verdict::CaughtOrOther => "caught, or another step",
+            Verdict::TargetNotCompared => "reported, target unclear",
             Verdict::CoveredByEarlier => "covered by earlier report",
             Verdict::StillLearning => "still learning",
             Verdict::Missed => "MISSED",
@@ -120,6 +125,8 @@ pub struct Settings {
     pub sensor: i64,
     /// Instead of the usual time for each kind.
     pub wait: Option<i64>,
+    /// `ignore_sources` of the engine's `[rules]`, if it was told here.
+    pub ignored: Option<Vec<IpNet>>,
     pub limits: Limits,
 }
 
@@ -129,6 +136,7 @@ impl Default for Settings {
             quiet: 600 * SECOND,
             sensor: 10 * SECOND,
             wait: None,
+            ignored: None,
             limits: Limits::default(),
         }
     }
@@ -145,6 +153,15 @@ pub struct Trace {
     pub examples: Vec<String>,
 }
 
+/// A device in hushwatch's record.
+#[derive(Clone, Debug)]
+pub struct Device {
+    pub mac: String,
+    pub first: i64,
+    /// The addresses it had, and between which times.
+    pub had: Vec<(IpAddr, Span)>,
+}
+
 /// All that is known when the card is made.
 pub struct Known<'a> {
     pub journal: &'a Journal,
@@ -155,8 +172,7 @@ pub struct Known<'a> {
     pub record: &'a Record,
     /// The status now, which says little about earlier.
     pub status: Option<&'a Status>,
-    /// When a device with this address was first seen.
-    pub devices: &'a [(IpAddr, i64)],
+    pub devices: &'a [Device],
     /// For each step; `None` if it could not be asked.
     pub traces: &'a [Option<Trace>],
 }
@@ -199,6 +215,9 @@ pub struct Line {
     pub reports: Vec<Shown>,
     /// The one before, if that covers this step or kept a report back.
     pub earlier: Option<Shown>,
+    /// Reports that came at that time, and of which it cannot be said whether they
+    /// belong to the step.
+    pub unclear: Vec<Shown>,
     pub something_else: Vec<Shown>,
     pub alerts: Option<Trace>,
     pub notes: Vec<String>,
@@ -212,11 +231,37 @@ pub struct Card {
     pub counts: BTreeMap<&'static str, BTreeMap<Verdict, usize>>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Fit {
     Yes,
+    /// It names these, and the journal has its target by name.
+    Unnamed(String),
+    /// It may belong to the step or not.
+    Unclear(&'static str),
     No(&'static str),
 }
+
+/// Whether the red node did what is reported.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Who {
+    Red,
+    Other,
+    Unclear,
+}
+
+/// How the target of a report stands to that of a step.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Same {
+    Yes,
+    No,
+    /// The step has names, and one of them may be it.
+    Name,
+    /// The report does not say it, or the step does not.
+    Unsaid,
+}
+
+const WRONG_CLOCK: &str = "it came during the step or soon after, and is dated outside of it: the clock of the sensor seems wrong, or it is about something before";
+const MORE: &str = "it takes in more than it shows, so the step may be in it";
 
 /// A step with its times by hushwatch's clock.
 struct At<'a> {
@@ -225,8 +270,31 @@ struct At<'a> {
     end: Span,
     /// When an event of it can be dated.
     window: Span,
+    /// From the beginning until the last time that a report of it can come.
+    until: Span,
     /// The kinds whose reports it can have: its own, or those of what is expected.
     kinds: Vec<&'static Kind>,
+    /// Hardware addresses of the red node.
+    macs: Vec<String>,
+    /// Addresses it had besides those in the journal.
+    besides: Vec<IpAddr>,
+}
+
+/// Those that had an address of the red node during the step. If two had it, it is not
+/// known which of them is meant.
+fn macs(step: &Step, during: Span, devices: &[Device]) -> Vec<String> {
+    let mut out = step.macs.clone();
+    for a in &step.source {
+        let had = |d: &&Device| {
+            let then = |s: &Span| s.from <= during.to && s.to >= during.from;
+            d.had.iter().any(|(x, s)| x == a && then(s))
+        };
+        let mut all = devices.iter().filter(had);
+        if let (Some(d), None) = (all.next(), all.next()) {
+            out.push(d.mac.clone());
+        }
+    }
+    out
 }
 
 impl<'a> At<'a> {
@@ -242,18 +310,28 @@ impl<'a> At<'a> {
         if kinds.is_empty() {
             kinds.push(step.kind);
         }
+        let usual = kinds.iter().map(|k| k.wait_secs).max().unwrap_or(600);
+        let wait = set.wait.unwrap_or(usual * SECOND);
+        let window = Span::new(start.from, end.to).wider(set.sensor);
+        let macs = macs(step, window, k.devices);
+        let own = k.devices.iter().filter(|d| macs.contains(&d.mac));
+        let then = |s: &Span| s.from <= window.to && s.to >= window.from;
+        let besides = own.flat_map(|d| &d.had).filter(|(_, s)| then(s));
         At {
+            besides: besides.map(|x| x.0).collect(),
             step,
             start,
             end,
-            window: Span::new(start.from, end.to).wider(set.sensor),
+            window,
+            until: Span::new(start.from, end.to + wait),
             kinds,
+            macs,
         }
     }
 
-    fn wait(&self, set: &Settings) -> i64 {
-        let usual = self.kinds.iter().map(|k| k.wait_secs).max();
-        set.wait.unwrap_or(usual.unwrap_or(600) * SECOND)
+    /// Nothing is expected, and the kind says nothing.
+    fn open(&self) -> bool {
+        self.step.kind.name == "other" && self.step.expect.is_empty()
     }
 
     fn kind_fits(&self, r: &Report) -> bool {
@@ -265,48 +343,206 @@ impl<'a> At<'a> {
         k.rules.contains(&r.rule.as_str()) || late
     }
 
-    fn by_source(&self, r: &Report) -> bool {
-        self.step.source.iter().any(|a| r.by(*a))
+    /// Whether the engine can hold back a report of this step because of this rule.
+    /// All that comes late has one rule, whatever was counted.
+    fn holds_back(&self, rule: &str) -> bool {
+        if !kinds::stays_quiet(rule) {
+            return false;
+        }
+        if !self.step.expect.is_empty() {
+            return self.step.expect.iter().any(|e| e == rule);
+        }
+        let k = self.step.kind;
+        self.open() || k.rules.contains(&rule) || rule == "late_events" && !k.late.is_empty()
     }
 
-    fn same_target(&self, r: &Report) -> bool {
-        let told = kinds::names_target(&r.rule) && r.reached().next().is_some();
-        let reached = || {
-            r.reached()
-                .any(|a| self.step.nets().any(|n| n.contains(&a)))
-        };
-        !told || self.step.nets().next().is_none() || reached()
-    }
-
-    fn at_time(&self, r: &Report, span: Span) -> bool {
-        let named = |a: &IpAddr| self.step.source.contains(a);
-        let later = || {
-            r.seen
-                .iter()
-                .any(|s| s.ts.is_some_and(|t| span.has(t)) && s.from.iter().chain(&s.to).any(named))
-        };
-        span.has(r.ts) || kinds::grows(&r.rule) && later()
-    }
-
-    /// How a report of that time stands to the step, if it has to do with it.
-    fn fit(&self, r: &Report) -> Option<Fit> {
-        let source = self.by_source(r);
-        let hosts = || {
-            self.step
-                .nets()
-                .filter(|n| n.prefix_len() == n.max_prefix_len())
-        };
-        Some(if source && self.kind_fits(r) && self.same_target(r) {
-            Fit::Yes
-        } else if source && self.kind_fits(r) {
-            Fit::No("of the right kind, but about another target")
-        } else if self.step.source.iter().any(|a| r.names(*a)) {
-            Fit::No("about the red node, but of another kind")
-        } else if hosts().any(|n| r.names(n.addr())) {
-            Fit::No("names the target, and not the red node")
+    fn compare(&self, reached: impl Iterator<Item = IpAddr>) -> Same {
+        let mut reached = reached.peekable();
+        if self.step.target.is_empty() || reached.peek().is_none() {
+            Same::Unsaid
+        } else if reached.any(|a| self.step.nets().any(|n| n.contains(&a))) {
+            Same::Yes
+        } else if self.step.nets().count() < self.step.target.len() {
+            Same::Name
         } else {
+            Same::No
+        }
+    }
+
+    fn same_target(&self, r: &Report) -> Same {
+        if kinds::names_target(&r.rule) {
+            self.compare(r.reached())
+        } else {
+            Same::Unsaid
+        }
+    }
+
+    /// Whether this entry is about the red node, and which target it has. A hit of a
+    /// signature can be on the question or on the answer.
+    fn piece(&self, r: &Report, s: &Seen) -> Option<Same> {
+        let red = |a: &IpAddr| self.step.source.contains(a);
+        let ends = || s.from.iter().chain(&s.to).copied().filter(|a| !red(a));
+        let of_red = s.from.iter().any(red);
+        if r.rule.starts_with("signature") {
+            let answers = s.to.iter().any(red) && self.compare(ends()) == Same::Yes;
+            return (of_red || answers).then(|| self.compare(ends()));
+        }
+        let mac = || r.mac.as_ref().is_some_and(|m| self.macs.contains(m));
+        let unsaid = s.from.is_empty() && (r.who.is_some_and(|w| red(&w)) || mac());
+        (of_red || unsaid).then(|| self.compare(s.to.iter().copied()))
+    }
+
+    fn who(&self, r: &Report) -> Who {
+        let named = |m: &Option<String>| m.as_ref().is_some_and(|m| self.macs.contains(m));
+        let red = self.step.source.iter().any(|a| r.by(*a));
+        if red || named(&r.mac) || r.seen.iter().any(|s| named(&s.device)) {
+            return Who::Red;
+        }
+        let signature = r.rule.starts_with("signature");
+        if signature && r.seen.iter().any(|s| self.piece(r, s).is_some()) {
+            return Who::Red;
+        }
+        if self.besides.iter().any(|a| r.by(*a)) {
+            return Who::Unclear;
+        }
+        if let Some(w) = r.who {
+            // Of a signature it is the computer inside, which may be the target.
+            let nets = self.step.nets().count();
+            let mine = self.step.nets().any(|n| n.contains(&w));
+            let could = mine || nets < self.step.target.len() || nets == 0;
+            let shown = r.whole && r.seen.iter().any(|s| !s.from.is_empty());
+            return if signature && could && !shown {
+                Who::Unclear
+            } else {
+                Who::Other
+            };
+        }
+        if r.mac.is_some() && !self.macs.is_empty() {
+            return Who::Other;
+        }
+        let sources = r.counted == "sources" && !r.values.is_empty();
+        let all = !r.seen.is_empty() && r.seen.iter().all(|s| !s.from.is_empty());
+        if r.whole && (sources || all) {
+            Who::Other
+        } else {
+            Who::Unclear
+        }
+    }
+
+    /// A report of the right kind about the red node, by what it is dated and by its
+    /// target. One piece of it has to fit in both: it can have grown for hours.
+    fn dated(&self, r: &Report) -> Option<Fit> {
+        let of = |s: Same| match s {
+            Same::Yes | Same::Unsaid => Fit::Yes,
+            Same::Name => {
+                let mut all: Vec<String> = r.reached().map(|a| a.to_string()).collect();
+                all.sort();
+                all.dedup();
+                all.truncate(5);
+                Fit::Unnamed(all.join(", "))
+            }
+            Same::No => Fit::No("of the right kind, but about another target"),
+        };
+        let has = |s: &&Seen| s.ts.is_some_and(|t| self.window.has(t));
+        let dated = r.seen.iter().any(|s| s.ts.is_some());
+        let counted = r.counted == "sources";
+        if !dated || !kinds::grows(&r.rule) && !counted {
+            return self.window.has(r.ts).then(|| of(self.same_target(r)));
+        }
+        let now: Vec<Same> = (r.seen.iter().filter(has))
+            .filter_map(|s| self.piece(r, s))
+            .collect();
+        if counted {
+            // Each source is shown once, whenever that was; it counts when the last came.
+            return self.window.has(r.ts).then(|| match now.first() {
+                Some(_) => Fit::Yes,
+                None => Fit::Unclear("it shows the red node only at another time, or not when"),
+            });
+        }
+        let best = [Same::Yes, Same::Unsaid, Same::Name, Same::No];
+        let best = best.into_iter().find(|s| now.contains(s));
+        match best {
+            Some(Same::No) | None if !r.whole => {
+                let near = !now.is_empty() || self.window.has(r.ts);
+                near.then_some(Fit::Unclear(MORE))
+            }
+            Some(s) => Some(of(s)),
+            None if self.window.has(r.ts) => Some(Fit::No("about something else at that time")),
+            None => None,
+        }
+    }
+
+    /// Whether a report that hushwatch could not see is about what the step needs.
+    fn blinded(&self, r: &Report) -> bool {
+        let of = r.entity.split_once(':').map_or("", |x| x.1);
+        if r.rule == "table_full" {
+            let own = |k: &&Kind| k.rules.iter().any(|x| x.starts_with(of));
+            return self.open() || self.kinds.iter().any(own);
+        }
+        let needs = |k: &&Kind| k.needs.sources().iter().any(|n| is_source(of, n));
+        r.entity.starts_with("many:") || self.kinds.iter().any(needs)
+    }
+
+    /// Whether the report, or a part of it about the red node, is dated in the step.
+    fn is_dated(&self, r: &Report) -> bool {
+        let named = |a: &IpAddr| self.step.source.contains(a);
+        let ts = |s: &Seen| {
+            s.ts.is_some_and(|t| self.window.has(t)) && s.from.iter().chain(&s.to).any(named)
+        };
+        self.window.has(r.ts) || kinds::grows(&r.rule) && r.seen.iter().any(ts)
+    }
+
+    /// How a report stands to the step, if it has to do with it.
+    fn fit(&self, r: &Report, k: &Known) -> Option<Fit> {
+        let dated = self.is_dated(r);
+        let touches = |s: Span| s.to >= self.until.from && s.from <= self.until.to;
+        let came = k.record.stored(&r.id).is_some_and(touches);
+        if !dated && !came {
             return None;
-        })
+        }
+        if kinds::part_of(&r.rule).is_none() && !self.step.expect.contains(&r.rule) {
+            return Some(Fit::Unclear("this program does not know such a report"));
+        }
+        if kinds::blinds(&r.rule) && self.blinded(r) {
+            return Some(Fit::Unclear("hushwatch did not see all of that time"));
+        }
+        let who = self.who(r);
+        let fits = self.kind_fits(r);
+        if fits && who == Who::Red {
+            // Whatever its date, what is wholly about another target is not of this step.
+            let other = r.whole || !kinds::grows(&r.rule);
+            let late = if other && self.same_target(r) == Same::No {
+                Fit::No("of the right kind, but about another target")
+            } else {
+                Fit::Unclear(WRONG_CLOCK)
+            };
+            return self.dated(r).or(came.then_some(late));
+        }
+        if who == Who::Unclear && (fits || self.open()) {
+            return Some(Fit::Unclear(
+                "it does not say whether it is about the red node",
+            ));
+        }
+        // Of another kind, or about others.
+        if !dated && !self.open() {
+            return None;
+        }
+        let mut hosts = (self.step.nets()).filter(|n| n.prefix_len() == n.max_prefix_len());
+        if who == Who::Red || self.step.source.iter().any(|a| r.names(*a)) {
+            Some(Fit::No("about the red node, but of another kind"))
+        } else if hosts.any(|n| r.names(n.addr())) {
+            Some(Fit::No("names the target, and not the red node"))
+        } else {
+            None
+        }
+    }
+
+    /// Whether this report can have kept back another of the same rule during the step.
+    /// If a clock is wrong, it is when it came that counts.
+    fn quiets(&self, r: &Report, k: &Known, set: &Settings) -> bool {
+        let span = Span::new(self.window.from - set.quiet, self.until.to);
+        let touches = |s: Span| s.to >= span.from && s.from <= span.to;
+        span.has(r.ts) || k.record.stored(&r.id).is_some_and(touches)
     }
 
     fn shown(&self, r: &Report, k: &Known, set: &Settings, note: &str) -> Shown {
@@ -345,11 +581,15 @@ fn both(s: Span) -> [String; 2] {
 
 fn part(s: &Status, p: Part) -> Option<(Learning, &'static str)> {
     Some(match p {
-        Part::Rules => return None,
+        Part::Rules | Part::Sources => return None,
         Part::Devices => (s.devices, "reports about devices"),
         Part::Messages => (s.messages, "reports about new messages"),
         Part::Rhythms => (s.rhythms, "reports about regular contacts"),
         Part::Uploads => (s.uploads, "reports about slow uploads"),
+        Part::Absence => (s.absence, "reports about what is missing"),
+        Part::Habits => (s.habits, "reports about habits"),
+        Part::Reflex => (s.reflex, "levels of each computer"),
+        Part::Profiles => (s.profiles, "profiles of devices"),
     })
 }
 
@@ -376,20 +616,22 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
     let near: Vec<Vec<(usize, Fit)>> = all
         .iter()
         .map(|a| {
-            let of = |(i, r): (usize, &Report)| {
-                a.at_time(r, a.window)
-                    .then(|| a.fit(r))
-                    .flatten()
-                    .map(|f| (i, f))
-            };
+            let of = |(i, r): (usize, &Report)| a.fit(r, k).map(|f| (i, f));
             k.reports.iter().enumerate().filter_map(of).collect()
         })
         .collect();
-    let mut used: HashSet<usize> = near.iter().flatten().map(|x| x.0).collect();
+    // One that only came at that time, and is dated elsewhere, still belongs to no step.
+    let mut used: HashSet<usize> = HashSet::new();
+    for (a, near) in all.iter().zip(&near) {
+        let own =
+            |(i, f): &&(usize, Fit)| matches!(f, Fit::Unclear(_)) || a.is_dated(&k.reports[*i]);
+        used.extend(near.iter().filter(own).map(|x| x.0));
+    }
     let mut steps = Vec::new();
     for (n, a) in all.iter().enumerate() {
         let shared = |i: usize| -> Vec<usize> {
-            let fits = |v: &Vec<(usize, Fit)>| v.contains(&(i, Fit::Yes));
+            let yes = |f: &Fit| matches!(f, Fit::Yes | Fit::Unnamed(_));
+            let fits = |v: &Vec<(usize, Fit)>| v.iter().any(|(x, f)| *x == i && yes(f));
             let others = near.iter().enumerate();
             others
                 .filter(|(m, v)| *m != n && fits(v))
@@ -397,41 +639,57 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
                 .collect()
         };
         let mut reports = Vec::new();
+        let mut unnamed = Vec::new();
+        let mut unclear = Vec::new();
         let mut something_else = Vec::new();
+        // Came at that time and is dated before, and is that of another step.
+        let mut before = None;
         for (i, fit) in &near[n] {
             let r = &k.reports[*i];
+            let with = |note: &str| a.shown(r, k, set, note);
             match fit {
                 Fit::Yes => {
-                    let silent = kinds::names_target(&r.rule) && r.reached().next().is_none();
-                    let note = if silent {
-                        "it does not say which target"
-                    } else {
+                    let said = a.step.target.is_empty() || a.same_target(r) != Same::Unsaid;
+                    let note = if said {
                         ""
+                    } else {
+                        "it does not say for certain which target"
                     };
                     reports.push(Shown {
                         fits_also: shared(*i),
-                        ..a.shown(r, k, set, note)
+                        ..with(note)
                     });
                 }
-                Fit::No(why) => something_else.push(a.shown(r, k, set, why)),
+                Fit::Unnamed(names) => unnamed.push(Shown {
+                    fits_also: shared(*i),
+                    ..with(&format!(
+                        "its target is {names}; whether that is yours is not known, as the journal has a name"
+                    ))
+                }),
+                Fit::Unclear(why) if *why == WRONG_CLOCK && !shared(*i).is_empty() => {
+                    before = Some(with(why));
+                }
+                Fit::Unclear(why) => unclear.push(with(why)),
+                Fit::No(why) => something_else.push(with(why)),
             }
         }
         let trace = k.traces.get(n).cloned().flatten();
-        let heard = trace.as_ref().is_some_and(|t| t.of_source > 0);
-        let to = a.end.to + a.wait(set);
+        let to = a.until.to;
         let mut proof = Proof::default();
         for kind in &a.kinds {
-            let wazuh = kind.needs == kinds::Needs::Wazuh;
             let needs = kind.needs.sources();
-            let p = k
-                .record
-                .proof(a.start.from, to, needs, heard && wazuh, &set.limits);
+            let step = Span::new(a.start.from, a.end.to);
+            let middle = step.from + (step.to - step.from) / 2;
+            let sure = Span::new(a.start.to.min(middle), a.end.from.max(middle));
+            let p = k.record.proof(step, sure, to, needs, &set.limits);
             proof.doubts.extend(p.doubts);
             proof.notes.extend(p.notes);
             proof.repeats = p.repeats.or(proof.repeats);
             proof.last = p.last.or(proof.last);
+            proof.restarted |= p.restarted;
+            proof.left_out |= p.left_out;
         }
-        doubts(a, k, to, &mut proof);
+        doubts(a, k, set, &mut proof);
         let found = if reports.iter().any(|r| r.fits_also.is_empty()) {
             Found {
                 verdict: Verdict::Caught,
@@ -443,9 +701,20 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
                 Verdict::CaughtOrOther,
                 "the steps overlap, and each report fits another one just as well",
             )
+        } else if !unnamed.is_empty() {
+            reports.append(&mut unnamed);
+            Found::new(
+                Verdict::TargetNotCompared,
+                "all fits but the target: the journal has a name, and reports have addresses. Give the address with -t",
+            )
         } else {
-            silent(a, k, set, &proof, !something_else.is_empty(), &mut used)
+            let other = !something_else.is_empty();
+            silent(a, k, set, &proof, &unclear, before, other, &mut used)
         };
+        // Shown once.
+        if let Some(e) = &found.earlier {
+            something_else.retain(|s| s.id != e.id);
+        }
         let mut notes = Vec::new();
         if found.verdict != Verdict::Caught {
             notes.append(&mut proof.notes);
@@ -454,7 +723,7 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
             notes.extend(traces(trace.as_ref()));
         }
         for r in &a.step.expect {
-            if !kinds::all().iter().any(|k| k.rules.contains(&r.as_str())) {
+            if kinds::part_of(r).is_none() {
                 notes.push(format!(
                     "this program does not know a report named {r}; is it spelled right?"
                 ));
@@ -465,11 +734,9 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
         }
         notes.dedup();
         let target = a.step.target.iter().map(|t| match t {
-            crate::journal::Target::Net(n) if n.prefix_len() == n.max_prefix_len() => {
-                n.addr().to_string()
-            }
-            crate::journal::Target::Net(n) => n.to_string(),
-            crate::journal::Target::Name(n) => n.clone(),
+            Target::Net(n) if n.prefix_len() == n.max_prefix_len() => n.addr().to_string(),
+            Target::Net(n) => n.to_string(),
+            Target::Name(n) => n.clone(),
         });
         steps.push(Line {
             number: n + 1,
@@ -486,6 +753,7 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
             why: found.why,
             reports,
             earlier: found.earlier,
+            unclear,
             something_else,
             alerts: trace,
             notes,
@@ -495,9 +763,13 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
         steps.push(unusable(u, steps.len() + 1));
     }
     let red: HashSet<IpAddr> = all.iter().flat_map(|a| &a.step.source).copied().collect();
+    let macs: HashSet<&String> = all.iter().flat_map(|a| &a.macs).collect();
+    let about_red = |r: &Report| {
+        red.iter().any(|a| r.by(*a)) || r.mac.as_ref().is_some_and(|m| macs.contains(m))
+    };
     let since = all.iter().map(|a| a.window.from - DAY).min().unwrap_or(0);
     let without_step = (k.reports.iter().enumerate())
-        .filter(|(i, r)| r.ts >= since && !used.contains(i) && red.iter().any(|a| r.by(*a)))
+        .filter(|(i, r)| r.ts >= since && !used.contains(i) && about_red(r))
         .map(|(_, r)| plain(r, k, set, ""))
         .collect();
     let mut counts: BTreeMap<_, BTreeMap<_, usize>> = BTreeMap::new();
@@ -516,7 +788,7 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
 }
 
 /// What else keeps a missing report from meaning something.
-fn doubts(a: &At, k: &Known, to: i64, p: &mut Proof) {
+fn doubts(a: &At, k: &Known, set: &Settings, p: &mut Proof) {
     if !k.clock.known {
         p.doubts.push("the clocks were not compared (`red-step.sh clock`), so a report could be dated outside of the step".into());
     }
@@ -525,30 +797,108 @@ fn doubts(a: &At, k: &Known, to: i64, p: &mut Proof) {
         return;
     }
     let there: HashSet<&String> = k.reports.iter().map(|r| &r.id).collect();
-    let span = Span::new(a.start.from, to);
-    let gone = k.record.came(span).filter(|id| !there.contains(id)).count();
+    let came = k.record.came(a.until);
+    let gone = came.filter(|id| !there.contains(id)).count();
     if gone > 0 {
         p.doubts.push(format!(
             "{gone} report(s) that came at that time are no longer in the index"
         ));
     }
+
+    // The status counts what was left out, and not of whom.
+    let mine = |n: &IpNet| {
+        let target = |t: &IpNet| n.contains(t) || t.contains(n);
+        a.step.source.iter().any(|s| n.contains(s)) || a.step.nets().any(target)
+    };
+    match &set.ignored {
+        Some(all) if all.iter().any(mine) => p.doubts.push("an address of this step is in ignore_sources, so hushwatch leaves out what it does".into()),
+        Some(all) if p.left_out && !all.is_empty() => p.notes.push("the engine left out events of addresses in ignore_sources at that time, and as you gave them, none is of this step".into()),
+        _ if p.left_out => p.doubts.push("the engine left out events of addresses in ignore_sources at that time, and it does not say of which: say with --ignore-sources what is there".into()),
+        _ => (),
+    }
+
+    // A router writes flow records only of what goes through it.
+    let read = |s: &str| {
+        let l = p.last.as_ref().and_then(|l| l.lines.get(s));
+        l.is_some_and(|n| *n > 0)
+    };
+    let seen = |k: &&Kind| match k.needs {
+        Needs::Connections => true,
+        Needs::Any => !read("wazuh"),
+        _ => false,
+    };
+    let flows = read("flowlanes") && !read("zeek") && !read("suricata");
+    if flows && a.kinds.iter().any(seen) && !elsewhere(a.step) {
+        p.doubts.push("only flow records came, and a router makes none of what stays inside of one subnet: the target may be in that of the red node".into());
+    }
+
+    // What was held back has to be explained by reports about others.
+    let Some(repeats) = &p.repeats else { return };
+    let mut unclear = Vec::new();
+    for (rule, _) in repeats.iter().filter(|(r, n)| **n > 0 && a.holds_back(r)) {
+        let near = |r: &&Report| r.rule == *rule && a.quiets(r, k, set);
+        let all: Vec<Who> = k.reports.iter().filter(near).map(|r| a.who(r)).collect();
+        if all.is_empty() || all.contains(&Who::Unclear) {
+            unclear.push(format!("a report ({rule}) was held back at that time, as the same had been reported shortly before, and it cannot be seen whether it was about the red node"));
+        }
+    }
+    p.doubts.append(&mut unclear);
+}
+
+/// Whether the targets are surely in another subnet than the red node. How large those
+/// are is not known, so what begins alike counts as the same.
+fn elsewhere(s: &Step) -> bool {
+    let near = |a: &IpAddr, n: &IpNet| {
+        let most = if a.is_ipv4() { 16 } else { 48 };
+        let wide = IpNet::new(*a, most).map(|w| w.trunc());
+        wide.is_ok_and(|w| w.contains(n) || n.contains(&w))
+    };
+    let names = s.nets().count() < s.target.len();
+    let alike = s.nets().any(|n| s.source.iter().any(|a| near(a, n)));
+    !(s.target.is_empty() || names || alike)
 }
 
 /// No report of its time fits.
+#[allow(clippy::too_many_arguments)]
 fn silent(
     a: &At,
     k: &Known,
     set: &Settings,
     proof: &Proof,
+    unclear: &[Shown],
+    placed: Option<Shown>,
     others: bool,
     used: &mut HashSet<usize>,
 ) -> Found {
     use Verdict::*;
     let known = proof.doubts.is_empty();
-    let fits = |r: &Report| a.kind_fits(r) && a.by_source(r);
+    let mut why = "hushwatch was working and had data of that time, and reported nothing that fits";
+    // Something came, and nobody can say what it means for the step.
+    if !unclear.is_empty() {
+        let mut why: Vec<String> = Vec::new();
+        for r in unclear {
+            let w = format!("a report ({}) cannot be placed: {}", r.rule, r.note);
+            if !why.contains(&w) && why.len() < 5 {
+                why.push(w);
+            }
+        }
+        return Found {
+            verdict: NotKnown,
+            why,
+            earlier: None,
+        };
+    }
+    if a.open() && others {
+        return Found::new(
+            NotKnown,
+            "something was reported; for this kind you have to see yourself whether it fits (or name the report with expect)",
+        );
+    }
+    let fits = |r: &Report| a.kind_fits(r) && a.who(r) != Who::Other;
     let all = || k.reports.iter().enumerate().filter(|(_, r)| fits(r));
-    let after = Span::new(a.window.to + 1, a.end.to + a.wait(set));
-    if let Some((i, r)) = all().find(|(_, r)| after.has(r.ts) && a.same_target(r)) {
+    let after = Span::new(a.window.to + 1, a.until.to);
+    let other = |r: &Report| a.same_target(r) == Same::No;
+    if let Some((i, r)) = all().find(|(_, r)| after.has(r.ts) && !other(r)) {
         used.insert(i);
         let mut f = Found::new(
             NotKnown,
@@ -557,36 +907,101 @@ fn silent(
         f.earlier = Some(a.shown(r, k, set, "dated after the step"));
         return f;
     }
+    // Then it has forgotten what it had reported, and holds nothing back.
+    if proof.restarted {
+        return Found {
+            verdict: NotKnown,
+            why: proof.doubts.clone(),
+            earlier: None,
+        };
+    }
 
     // Held back, as the same source was reported a short time before.
     // One of its own time is about another target, or it would have fitted.
-    let before = |r: &Report| r.ts <= a.window.to && r.ts + set.quiet > a.window.from;
-    let quiet = all().filter(|(_, r)| kinds::stays_quiet(&r.rule) && before(r));
-    if let Some((_, r)) = quiet.max_by_key(|(_, r)| r.ts) {
-        let held = proof.repeats.as_ref().filter(|_| known);
-        let held = held.map(|h| h.get(&r.rule).copied().unwrap_or(0));
-        let whole = r.ts <= a.window.from && a.window.to <= r.ts + set.quiet;
-        let quiet = set.quiet / SECOND;
-        let (verdict, why) = match held {
+    let quiet = |r: &&Report| {
+        a.holds_back(&r.rule) && r.ts <= a.window.to && a.quiets(r, k, set) && a.who(r) == Who::Red
+    };
+    let held = |r: &Report| {
+        let all = proof.repeats.as_ref()?;
+        Some(all.get(&r.rule).copied().unwrap_or(0))
+    };
+    // Of several, one that did hold something back.
+    let last = k.reports.iter().filter(quiet);
+    let last = last.max_by_key(|r| (held(r) > Some(0), r.ts));
+    let mut earlier = None;
+    if let Some(r) = last {
+        let shown = a.shown(r, k, set, "");
+        if known && held(r) == Some(0) {
             // It would have been counted, so there was nothing to hold back.
-            Some(0) => (Missed, "a report made shortly before would have kept this one back, but the engine held nothing back at that time: it did not find it".to_string()),
-            _ if whole && a.same_target(r) => (CoveredByEarlier, format!(
-                "after a report the same source is not reported again for {quiet} s; the one before is about the same computers. Whether this step alone would have been reported is not known"
-            )),
-            _ if whole => (NotKnown, format!(
-                "a report about another target kept this one back, if there was one: the same source is not reported again for {quiet} s. Wait that long between such steps"
-            )),
-            _ => (NotKnown, format!(
-                "another report about the same source kept back anything in a part of this step: for {quiet} s after it the same source is not reported again"
-            )),
-        };
-        let mut f = Found::new(verdict, why);
-        f.earlier = Some(a.shown(r, k, set, ""));
+            why = "a report made shortly before would have kept this one back, but the engine held nothing back at that time: it did not find it";
+            earlier = Some(shown);
+        } else {
+            let whole = r.ts <= a.window.from && a.window.to <= r.ts + set.quiet;
+            let quiet = set.quiet / SECOND;
+            let (verdict, why) = match a.same_target(r) {
+                _ if !whole => (
+                    NotKnown,
+                    format!(
+                        "another report about the same source kept back anything in a part of this step: for {quiet} s after it the same source is not reported again"
+                    ),
+                ),
+                _ if !a.kind_fits(r) => (
+                    NotKnown,
+                    format!(
+                        "a report about something else of the same source kept this one back, if there was one: for {quiet} s after a report ({}) there is no other",
+                        r.rule
+                    ),
+                ),
+                Same::Yes => (
+                    CoveredByEarlier,
+                    format!(
+                        "after a report the same source is not reported again for {quiet} s; the one before is about the same computers. Whether this step alone would have been reported is not known"
+                    ),
+                ),
+                Same::Unsaid => (
+                    CoveredByEarlier,
+                    format!(
+                        "after a report the same source is not reported again for {quiet} s. The one before does not say whether it was the same target. Whether this step alone would have been reported is not known"
+                    ),
+                ),
+                Same::Name => (
+                    NotKnown,
+                    format!(
+                        "a report kept this one back, if there was one: the same source is not reported again for {quiet} s. Whether that was about the same target is not known, as the journal has a name"
+                    ),
+                ),
+                Same::No => (
+                    NotKnown,
+                    format!(
+                        "a report about another target kept this one back, if there was one: the same source is not reported again for {quiet} s. Wait that long between such steps"
+                    ),
+                ),
+            };
+            let mut f = Found::new(verdict, why);
+            f.earlier = Some(shown);
+            return f;
+        }
+    }
+    // One that goes on taking in what comes, and does not show all of it.
+    let long = Span::new(a.window.from - DAY, a.window.to);
+    let more = |r: &Report| kinds::grows(&r.rule) && !r.whole && long.has(r.ts);
+    if let Some((_, r)) = all().find(|(_, r)| more(r)) {
+        let mut f = Found::new(
+            NotKnown,
+            "an earlier report takes in what comes later, and does not show all of it",
+        );
+        f.earlier = Some(a.shown(r, k, set, MORE));
         return f;
     }
     let once = all().filter(|(_, r)| kinds::once(&r.rule) && r.ts < a.window.from);
+    // About which target must be known, unless there is none.
+    let same = |r: &Report| {
+        a.step.target.is_empty()
+            || kinds::part_of(&r.rule) == Some(Part::Devices) && !kinds::names_target(&r.rule)
+            || a.same_target(r) == Same::Yes
+    };
     if let Some((_, r)) = once
-        .filter(|(_, r)| a.same_target(r))
+        .filter(|(_, r)| a.who(r) == Who::Red && same(r))
         .max_by_key(|(_, r)| r.ts)
     {
         let mut f = Found::new(
@@ -598,6 +1013,30 @@ fn silent(
     }
 
     let then = proof.last.as_ref();
+    // What is expected, and not always due.
+    for e in a.step.expect.iter().filter(|e| !kinds::always_due(e)) {
+        let Some(p) = kinds::part_of(e) else {
+            return Found::new(
+                NotKnown,
+                format!(
+                    "this program does not know a report named {e}, so it cannot say whether one was due"
+                ),
+            );
+        };
+        if a.kinds.iter().any(|k| k.rules.contains(&e.as_str())) {
+            continue;
+        }
+        let l = then.or(k.status).and_then(|s| part(s, p));
+        return Found::new(
+            NotKnown,
+            match l {
+                Some((l, name)) if l.off => format!("{e} was not due: the {name} are switched off"),
+                _ => format!(
+                    "nothing in the index tells whether {e} was due: that depends on what hushwatch had learned before, or on other things than this step"
+                ),
+            },
+        );
+    }
     if let Some(kind) = a.kinds.iter().find(|k| k.only_new) {
         if let Some((l, name)) = then.or(k.status).and_then(|s| part(s, kind.part)) {
             if l.off {
@@ -618,8 +1057,8 @@ fn silent(
             }
         }
         if kind.part == Part::Devices {
-            let first = k.devices.iter().filter(|(d, _)| a.step.source.contains(d));
-            let first = first.map(|x| x.1).min();
+            let first = k.devices.iter().filter(|d| a.macs.contains(&d.mac));
+            let first = first.map(|d| d.first).min();
             if let Some(f) = first {
                 if kind.name == "new-device" && f < a.window.from {
                     return Found::new(
@@ -649,12 +1088,6 @@ fn silent(
         f.why.extend(proof.doubts.iter().cloned());
         return f;
     }
-    if a.step.kind.name == "other" && a.step.expect.is_empty() && others {
-        return Found::new(
-            NotKnown,
-            "something was reported; for this kind you have to see yourself whether it fits (or name the report with expect)",
-        );
-    }
     if !known {
         return Found {
             verdict: NotKnown,
@@ -662,10 +1095,18 @@ fn silent(
             earlier: None,
         };
     }
-    Found::new(
-        Missed,
-        "hushwatch was working and had data of that time, and reported nothing that fits",
-    )
+    if let Some(r) = placed {
+        let mut f = Found::new(
+            NotKnown,
+            "a report that would fit came during the step or soon after. It is dated as if it belonged to an earlier step, which is only right if the clock of the sensor is",
+        );
+        f.earlier = Some(r);
+        return f;
+    }
+    Found {
+        earlier,
+        ..Found::new(Missed, why)
+    }
 }
 
 fn traces(t: Option<&Trace>) -> Vec<String> {
@@ -707,6 +1148,7 @@ fn unusable(u: &Unusable, number: usize) -> Line {
         )],
         reports: vec![],
         earlier: None,
+        unclear: vec![],
         something_else: vec![],
         alerts: None,
         notes: vec![],

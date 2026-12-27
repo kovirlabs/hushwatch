@@ -39,6 +39,122 @@ pub enum Part {
     Messages,
     Rhythms,
     Uploads,
+    Absence,
+    Habits,
+    Reflex,
+    Profiles,
+    /// The engine about what it reads.
+    Sources,
+}
+
+/// All reports the engine can make, and by which part. A rule that is not here is one
+/// this program knows nothing about, and then it says so.
+const RULES: [(Part, &[&str]); 9] = [
+    (
+        Part::Rules,
+        &[
+            "canary",
+            "spraying",
+            "stuffing",
+            "host_sweep",
+            "port_sweep",
+            "late_events",
+            "table_full",
+            "signature",
+            "signature_and_canary",
+            "signature_and_spraying",
+            "signature_and_stuffing",
+            "signature_and_host_sweep",
+            "signature_and_port_sweep",
+            "signature_and_late_events",
+        ],
+    ),
+    (
+        Part::Devices,
+        &[
+            "new_device",
+            "new_contact",
+            "new_service",
+            "new_destination",
+            "device_conflict",
+            "device_returned",
+            "devices_full",
+            "devices_learned",
+        ],
+    ),
+    (
+        Part::Messages,
+        &[
+            "new_message",
+            "rare_message",
+            "signature_and_new_message",
+            "signature_and_rare_message",
+        ],
+    ),
+    (Part::Rhythms, &["regular_contact"]),
+    (Part::Uploads, &["slow_upload", "slow_upload_udp"]),
+    (
+        Part::Absence,
+        &[
+            "agent_silent",
+            "lookups_silent",
+            "sensor_deaf",
+            "events_missing",
+            "job_missed",
+            "fading",
+            "input_unusable",
+        ],
+    ),
+    (
+        Part::Habits,
+        &["habit_changed", "habit_changed_unproved", "habits_full"],
+    ),
+    (
+        Part::Reflex,
+        &[
+            "reflex_watch",
+            "reflex_act",
+            "reflex_watches",
+            "reflex_lost",
+        ],
+    ),
+    (
+        Part::Profiles,
+        &[
+            "profile_notice",
+            "profile_notices",
+            "profile_unchecked",
+            "profile_unchecked_more",
+            "profile_file",
+        ],
+    ),
+];
+
+/// The part that makes this report, if it is known here.
+pub fn part_of(rule: &str) -> Option<Part> {
+    if ["source_silent", "source_heard_again"].contains(&rule) {
+        return Some(Part::Sources);
+    }
+    let of = RULES.iter().find(|(_, all)| all.contains(&rule));
+    of.map(|(p, _)| *p)
+}
+
+/// Whether this report is always due when there is reason for it. All others depend
+/// on what was learned before, and nothing in the index shows that.
+pub fn always_due(rule: &str) -> bool {
+    part_of(rule) == Some(Part::Rules) && rule != "table_full"
+}
+
+/// Reports that say that hushwatch could not see, or had to forget.
+pub fn blinds(rule: &str) -> bool {
+    [
+        "table_full",
+        "source_silent",
+        "sensor_deaf",
+        "events_missing",
+        "input_unusable",
+    ]
+    .contains(&rule)
 }
 
 #[derive(Debug)]
@@ -143,7 +259,8 @@ const ALL: [Kind; 11] = [
     Kind {
         name: "new-connection",
         title: "First connection to another computer inside",
-        rules: &["new_contact", "new_service"],
+        // Not `new_service`: it tells who answered, and not who asked.
+        rules: &["new_contact"],
         late: &[],
         needs: Needs::Zeek,
         part: Part::Devices,

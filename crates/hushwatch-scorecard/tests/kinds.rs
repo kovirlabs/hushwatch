@@ -7,10 +7,10 @@ mod common;
 use common::{Sim, mac};
 use hushwatch_engine::index::document;
 use hushwatch_scorecard::journal::Journal;
-use hushwatch_scorecard::judge::{Clock, Known, Settings, Verdict, judge};
+use hushwatch_scorecard::judge::{Clock, Device, Known, Settings, Verdict, judge};
 use hushwatch_scorecard::record::{Learning, Record, Status};
 use hushwatch_scorecard::report::Report;
-use hushwatch_scorecard::time::SECOND;
+use hushwatch_scorecard::time::{DAY, SECOND, Span};
 use serde_json::json;
 use std::fmt::Write as _;
 use std::net::IpAddr;
@@ -42,7 +42,7 @@ struct Seen {
     why: Vec<String>,
 }
 
-fn held(journal: &str, r: &[Report], status: Option<&Status>, devices: &[(IpAddr, i64)]) -> Seen {
+fn held(journal: &str, r: &[Report], status: Option<&Status>, devices: &[Device]) -> Seen {
     let j = Journal::read(journal.as_bytes(), |_| i64::MAX);
     assert!(j.unusable.is_empty() && j.bad_lines == 0, "{j:?}");
     let k = Known {
@@ -191,6 +191,98 @@ fn each_kind_is_caught_by_its_own_reports() {
     assert!(s.why[0].contains("shortly after"), "{}", s.why[0]);
 }
 
+/// A device that has had this address since then, as in hushwatch's record.
+fn device(mac: &str, address: &str, first: i64) -> Device {
+    let had = (
+        address.parse::<IpAddr>().unwrap(),
+        Span::new(first, first + 400 * DAY),
+    );
+    Device {
+        mac: mac.into(),
+        first,
+        had: vec![had],
+    }
+}
+
+#[test]
+fn devices_are_known_by_their_hardware_address() {
+    let mut s = Sim::new(tw_device::Settings::default());
+    let router = mac(false, 1);
+    let (a, b, c) = (
+        (mac(false, 10), "10.20.0.10"),
+        (mac(false, 11), "10.20.0.11"),
+        (mac(false, 12), "10.20.0.12"),
+    );
+    let red = (mac(false, 66), "10.20.0.66");
+    let usual = |s: &mut Sim, all: &[(tw_event::Mac, &'static str)]| {
+        for (m, ip) in all {
+            s.dhcp(*m, ip, "x");
+            s.conn((*m, ip), (router, "203.0.113.7"), 443, 20);
+        }
+        s.pass(6 * 3600);
+    };
+    (0..64).for_each(|_| usual(&mut s, &[a, b, c]));
+    let at = s.wall() / SECOND;
+    s.dhcp(red.0, red.1, "red");
+    s.conn(red, (router, "203.0.113.7"), 443, 20);
+    s.pass(1200);
+    // The report names no address, only the hardware address.
+    let r = reports(&s.found("new_device"));
+    assert_eq!(r.len(), 1, "{r:?}");
+    let j = step("new-device", at - 5, red.1, "");
+    let id = red.0.to_string();
+    let red_is = device(&id, red.1, at * SECOND);
+    let other = device("00:00:5e:00:53:99", red.1, at * SECOND);
+    let h = held(&j, &r, None, std::slice::from_ref(&red_is));
+    assert_eq!(h.verdicts[0].1, Verdict::Caught, "{:?}", h.why);
+    // Written in the journal, it needs no record.
+    let own = j.clone() + &format!("mac = {}\n", id.to_uppercase());
+    assert_eq!(held(&own, &r, None, &[]).verdicts[0].1, Verdict::Caught);
+    // The address was that of another device, of two, or nobody knows.
+    let late = device(&id, red.1, (at + 3600) * SECOND);
+    for d in [
+        vec![other.clone()],
+        vec![red_is.clone(), other.clone()],
+        vec![late],
+        vec![],
+    ] {
+        let h = held(&j, &r, None, &d);
+        assert_eq!(h.verdicts[0].1, Verdict::NotKnown, "{d:?}");
+        assert!(h.rules[0].is_empty());
+    }
+
+    (0..70).for_each(|_| usual(&mut s, &[a, b, c, red]));
+    // Learned by now: a contact, and two hours later another one in the same report.
+    let t1 = s.wall() / SECOND;
+    s.conn(red, b, 445, 20);
+    s.pass(7200);
+    let t2 = s.wall() / SECOND;
+    s.conn(red, c, 445, 20);
+    s.pass(1200);
+    let r = reports(&s.found("new_contact"));
+    assert_eq!((r.len(), r[0].seen.len()), (1, 2), "{r:?}");
+    let caught = |at: i64, to: &str| {
+        let h = held(&step("new-connection", at - 5, red.1, to), &r, None, &[]);
+        h.verdicts[0].1 == Verdict::Caught
+    };
+    assert!(caught(t1, b.1) && caught(t2, c.1));
+    // At that time it was the other target.
+    assert!(!caught(t2, b.1) && !caught(t1, c.1));
+
+    // It says who answered, and not who asked.
+    let r = reports(&s.found("new_service"));
+    assert!(!r.is_empty());
+    for more in ["", "expect = new_service\n"] {
+        let j = step("new-connection", t1 - 5, red.1, b.1) + more;
+        let h = held(&j, &r, None, &[]);
+        assert_eq!(h.verdicts[0].1, Verdict::NotKnown, "{:?}", h.why);
+    }
+    // Nor did the one that answered connect to anybody.
+    let of = [device(&b.0.to_string(), b.1, at * SECOND)];
+    let h = held(&step("new-connection", t1 - 5, b.1, ""), &r, None, &of);
+    assert_ne!(h.verdicts[0].1, Verdict::Caught);
+}
+
 #[test]
 fn what_is_told_once_covers_what_follows() {
     let mut s = Sim::new(tw_device::Settings::default());
@@ -227,22 +319,12 @@ fn what_is_told_once_covers_what_follows() {
     assert_eq!(h.verdicts[0].1, Verdict::NotKnown);
 
     // Known for less than two weeks, and for longer.
-    let red: IpAddr = a.1.parse().unwrap();
     for (days, v) in [(3, Verdict::StillLearning), (20, Verdict::NotKnown)] {
         let first = (at - days * 86_400) * SECOND;
-        let h = held(
-            &step("new-connection", at, a.1, c.1),
-            &[],
-            None,
-            &[(red, first)],
-        );
+        let of = [device(&a.0.to_string(), a.1, first)];
+        let h = held(&step("new-connection", at, a.1, c.1), &[], None, &of);
         assert_eq!(h.verdicts[0].1, v, "{:?}", h.why);
-        let h = held(
-            &step("new-device", at, a.1, c.1),
-            &[],
-            None,
-            &[(red, first)],
-        );
+        let h = held(&step("new-device", at, a.1, c.1), &[], None, &of);
         assert_eq!(h.verdicts[0].1, Verdict::NotKnown);
         assert!(h.why[0].contains("known already"), "{:?}", h.why);
     }

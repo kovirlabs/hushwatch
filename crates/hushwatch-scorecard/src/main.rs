@@ -40,10 +40,13 @@ table:
   --sensor-within SECS    and those of the sensor and of hushwatch (10)
   --quiet-secs SECS       quiet_secs in [rules] of hushwatch, if it was changed (600)
   --wait SECS             how long after a step a report may come (depends on the kind)
+  --ignore-sources LIST   what ignore_sources in [rules] of hushwatch has, with commas.
+                          Without this, no step is called missed while hushwatch
+                          leaves out events for that reason
   --lost-percent N        packets a sensor may lose and still count as working (5)
 ";
 
-const OPTIONS: [&str; 12] = [
+const OPTIONS: [&str; 13] = [
     "--url",
     "--user",
     "--password-file",
@@ -56,6 +59,7 @@ const OPTIONS: [&str; 12] = [
     "--quiet-secs",
     "--wait",
     "--lost-percent",
+    "--ignore-sources",
 ];
 
 struct Args {
@@ -167,6 +171,15 @@ fn table(a: &Args, journal: &str) -> Result<bool, String> {
     set.sensor = micros("--sensor-within", 0, 3600)?.unwrap_or(set.sensor);
     set.quiet = micros("--quiet-secs", 0, 86_400)?.unwrap_or(set.quiet);
     set.wait = micros("--wait", 1, 7 * 86_400)?;
+    if let Some(l) = a.given.get("--ignore-sources") {
+        let one = |s: &str| {
+            let s = s.trim();
+            let a = s.parse::<std::net::IpAddr>().map(ipnet::IpNet::from);
+            a.ok().or(s.parse().ok())
+        };
+        let all: Option<Vec<_>> = l.split(',').map(one).collect();
+        set.ignored = Some(all.ok_or("--ignore-sources has addresses and networks, with commas")?);
+    }
     if let Some(p) = a.secs("--lost-percent", 0, 100)? {
         set.limits.lost_percent = p as f64;
     }

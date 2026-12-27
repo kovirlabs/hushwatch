@@ -54,6 +54,9 @@ fn unsafe_url(url: &str) -> bool {
     !(url.starts_with("https://") || local)
 }
 
+/// What is said if the index refuses this user.
+pub const REFUSED: &str = "this user may not read that";
+
 impl Index {
     pub fn new(a: &Access) -> Result<Index, String> {
         let read = |p: &PathBuf| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
@@ -110,7 +113,7 @@ impl Index {
             }
             404 => Ok(None),
             401 => Err("the user or the password is wrong".into()),
-            403 => Err("this user may not read that".into()),
+            403 => Err(REFUSED.into()),
             s => Err(format!("the index answered with status {s}")),
         }
     }

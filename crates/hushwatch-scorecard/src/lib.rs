@@ -19,7 +19,7 @@ pub mod time;
 
 use index::Index;
 use journal::{Journal, Step};
-use judge::{Card, Clock, Known, Settings, Trace};
+use judge::{Card, Clock, Device, Known, Settings, Trace};
 use record::{Record, Status};
 use report::Report;
 use serde::Serialize;
@@ -71,7 +71,17 @@ pub fn only_reads(index: &Index) -> Result<(), String> {
             Err("this user may change the index; use one that may only read".into())
         }
         Some(_) => Ok(()),
-        None => Err("the index does not say what this user may do".into()),
+        None => Err("the index does not say what this user may do".to_string()),
+    }?;
+    // The owner of the devices has the same roles there. Only that one may ask about
+    // orders, and asking changes nothing.
+    match index.get("/_hushwatch/devices/order/none") {
+        Err(e) if e == index::REFUSED => Ok(()),
+        Ok(Some(_)) => {
+            Err("this user may change the record of devices; use one that may only read".into())
+        }
+        Ok(None) => Err("the index does not say whether this user may change devices".into()),
+        Err(e) => Err(e),
     }
 }
 
@@ -187,16 +197,38 @@ fn trace(index: &Index, s: &Step, clock: &Clock, sensor: i64) -> Result<Trace, S
     Ok(out)
 }
 
-/// When the devices were first seen, by their addresses of now.
-fn devices(index: &Index) -> Vec<(IpAddr, i64)> {
+/// Devices whose addresses are looked up. A home has fewer.
+const DEVICES: usize = 1000;
+
+/// The devices in hushwatch's record, with the addresses each had and when.
+fn devices(index: &Index) -> Vec<Device> {
     let v = index.get("/_hushwatch/devices").ok().flatten();
     let v = v.unwrap_or_default();
     let list = v["list"]["devices"].as_array();
+    let micros = |v: &Value| v.as_i64()?.checked_mul(1000);
     let one = |d: &Value| {
-        let a = d["address"].as_str()?.parse().ok()?;
-        Some((journal::folded(a), d["first"].as_i64()?.checked_mul(1000)?))
+        let mac: tw_event::Mac = d["mac"].as_str()?.parse().ok()?;
+        let whole = index.get(&format!("/_hushwatch/devices/{mac}")).ok()??;
+        // What a router passes on has its hardware address, and is another's.
+        let own = |a: &&Value| a["how"] != "behind";
+        let had = whole["addresses"].as_array()?.iter().filter(own);
+        let had = had.filter_map(|a| {
+            let ip: IpAddr = a["address"].as_str()?.parse().ok()?;
+            // It is written down when it is seen, to the millisecond.
+            let to = micros(&a["to"])? + 1000;
+            Some((
+                journal::folded(ip),
+                time::Span::new(micros(&a["from"])?, to),
+            ))
+        });
+        Some(Device {
+            mac: mac.to_string(),
+            first: micros(&d["first"])?,
+            had: had.collect(),
+        })
     };
-    list.into_iter().flatten().filter_map(one).collect()
+    let list = list.into_iter().flatten().take(DEVICES);
+    list.filter_map(one).collect()
 }
 
 /// Makes the card. Without the index nothing is known, and that is what it says.
@@ -257,6 +289,29 @@ pub fn card(
     }
 }
 
+/// Whether git leaves out the files that are written there. Only git knows its rules.
+fn left_out(dir: &Path) -> Result<bool, String> {
+    let there = dir.ancestors().find(|p| p.is_dir()).unwrap_or(dir);
+    for name in ["card-1.txt", "card-1.json", "watch-1.jsonl"] {
+        let mut git = std::process::Command::new("git");
+        // These would make it look at another repository.
+        for v in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            git.env_remove(v);
+        }
+        git.arg("-C").arg(there);
+        git.args(["check-ignore", "-q", "--"]).arg(dir.join(name));
+        let o = git
+            .output()
+            .map_err(|e| format!("git cannot be asked: {e}"))?;
+        match o.status.code() {
+            Some(0) => (),
+            Some(1) => return Ok(false),
+            _ => return Err("git gives no answer".into()),
+        }
+    }
+    Ok(true)
+}
+
 /// Whether results may be written there: they hold real addresses, and must not end
 /// up in a repository. In hushwatch's own, git ignores `deploy/local`.
 pub fn fit_folder(dir: &Path) -> Result<PathBuf, String> {
@@ -273,13 +328,16 @@ pub fn fit_folder(dir: &Path) -> Result<PathBuf, String> {
     let there = there.ok_or("there is no such place")?;
     let rest = whole.strip_prefix(there).unwrap_or(Path::new(""));
     let real = there.canonicalize().map_err(named)?.join(rest);
-    // The innermost one decides, as for git.
-    let top = real.ancestors().find(|p| p.join(".git").exists());
-    if top.is_some_and(|t| !real.starts_with(t.join("deploy").join("local"))) {
-        return Err(format!(
-            "{} is inside a git repository. The result holds addresses of your network: use deploy/local/scorecard, or a folder outside",
-            dir.display()
-        ));
+    if !real.ancestors().any(|p| p.join(".git").exists()) {
+        return Ok(real);
     }
-    Ok(real)
+    let why = match left_out(&real) {
+        Ok(true) => return Ok(real),
+        Ok(false) => "git would take in what is written there".to_string(),
+        Err(e) => e,
+    };
+    Err(format!(
+        "{} is inside a git repository ({why}). The result holds addresses of your network: use deploy/local/scorecard, or a folder outside",
+        dir.display()
+    ))
 }

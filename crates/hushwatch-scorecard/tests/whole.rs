@@ -65,13 +65,12 @@ impl Site {
         let p = |n: &str| dir.path().join(n);
         let mut c = store::Config::new(p("index"));
         c.min_free = 0;
-        let users =
-            "reader:reader:reader-pass-1\nengine:engine:engine-pass-1\nadmin:admin:admin-pass-12\n";
+        let users = "reader:reader:reader-pass-1\nengine:engine:engine-pass-1\nadmin:admin:admin-pass-12\nowner:owner:owner-pass-12\n";
         let app = App::new(Store::open(c).unwrap(), Users::parse(users).unwrap());
         let app = http::router(Arc::new(app)).into_make_service();
         let (cert, key) = certificate(dir.path(), "ca.pem");
         certificate(dir.path(), "other-ca.pem");
-        for u in ["reader", "engine", "admin"] {
+        for u in ["reader", "engine", "admin", "owner"] {
             let pw = users
                 .lines()
                 .find_map(|l| l.strip_prefix(&format!("{u}:{u}:")));
@@ -85,7 +84,7 @@ impl Site {
         let t = tls(&cert, &key);
         rt.spawn(async move { axum_server::from_tcp_rustls(l, t).unwrap().serve(app).await });
         // The program refuses other places in a repository, and this can be in one.
-        std::fs::create_dir_all(p("repo/.git")).unwrap();
+        repo(&p("repo"));
         std::fs::create_dir_all(p(OUT)).unwrap();
         let mut s = Site {
             dir,
@@ -134,7 +133,8 @@ impl Site {
     fn conn(&self, at: i64, from: &str, to: &str, port: u16) {
         let ts = at as f64 / 1e6;
         let l = json!({"ts": ts, "uid": format!("C{at}{port}"), "id.orig_h": from, "id.orig_p": 40000,
-            "id.resp_h": to, "id.resp_p": port, "proto": "tcp"});
+            "id.resp_h": to, "id.resp_p": port, "proto": "tcp",
+            "orig_l2_addr": card_of(from), "resp_l2_addr": card_of(to)});
         let mut f = std::fs::File::options()
             .append(true)
             .open(self.path("conn.log"))
@@ -144,6 +144,15 @@ impl Site {
 
     fn scan(&self, at: i64, from: &str, to: &str, ports: u16) {
         (0..ports).for_each(|p| self.conn(at + i64::from(p) * 10_000, from, to, 1000 + p));
+    }
+
+    /// Lets the network go on for so long: without it, nothing shows that the sensor works.
+    fn go_on(&self, secs: u64) {
+        let end = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < end {
+            self.conn(now(), "192.0.2.100", "192.0.2.101", 443);
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     /// Lets the network go on until the engine has told its status after this time, and
@@ -186,6 +195,19 @@ impl Site {
         }
         c.args(more).output().unwrap()
     }
+}
+
+/// A hardware address for each address.
+fn card_of(a: &str) -> String {
+    let last: u8 = a.rsplit('.').next().unwrap().parse().unwrap();
+    format!("00:00:5e:00:53:{last:02x}")
+}
+
+/// A repository that ignores the same folder as hushwatch's own.
+fn repo(p: &Path) {
+    let o = Command::new("git").args(["init", "-q"]).arg(p).output();
+    assert!(o.unwrap().status.success());
+    std::fs::write(p.join(".gitignore"), "/deploy/local/\n").unwrap();
 }
 
 const OUT: &str = "repo/deploy/local/scorecard";
@@ -257,7 +279,7 @@ fn what_became_of_each_step() {
     // Everything below is dated from here on, one after the other.
     let t = now() + s1;
     let to = "192.0.2.10";
-    std::thread::sleep(Duration::from_secs(24));
+    s.go_on(24);
     s.scan(t, "192.0.2.66", to, 45);
     s.scan(t + 5 * s1, "192.0.2.66", to, 45);
     s.scan(t + 10 * s1, "192.0.2.66", "192.0.2.20", 45);
@@ -291,6 +313,7 @@ fn what_became_of_each_step() {
         add("decoy", "decoy", 0, "192.0.2.67", to);
         add("new", "new-connection", 0, "192.0.2.67", to);
         add("part", "port-scan", 20, "192.0.2.70", "192.0.2.12");
+        add("known", "new-device", 0, "192.0.2.100", "");
         add("free", "other", 0, "192.0.2.67", "192.0.2.13");
         add("see", "other", 0, "192.0.2.66", "192.0.2.13");
         j
@@ -369,8 +392,9 @@ fn what_became_of_each_step() {
         is(&o, "part", NotKnown, "another target");
         is(&o, "free", Missed, "");
         is(&o, "see", NotKnown, "see yourself");
-        assert_ne!(line(&o, "new").verdict, Missed);
-        assert_ne!(line(&o, "new").verdict, Caught);
+        // The record of devices has the red node with its address.
+        is(&o, "new", StillLearning, "");
+        is(&o, "known", NotKnown, "the device was known already, since");
         // The first scan of .70 is in no step.
         assert_eq!(o.card.without_step.len(), 1, "{}", o.text);
         assert_eq!(o.card.without_step[0].about, "addr:192.0.2.70");
@@ -525,6 +549,10 @@ fn program(s: &mut Site, journal: &str, engine: Engine) {
     // A user who may write is refused before anything else is asked.
     let e = only_reads(&s.index("admin")).unwrap_err();
     assert!(e.contains("may change"), "{e}");
+    // Nor one who may change what is noted of the devices.
+    let e = only_reads(&s.index("owner")).unwrap_err();
+    assert!(e.contains("may change"), "{e}");
+    only_reads(&s.index("reader")).unwrap();
     let admin = s.path("admin").display().to_string();
     let as_admin = ["--user", "admin", "--password-file", &admin];
     // The password file is given twice, which is refused, too.
@@ -615,7 +643,11 @@ fn files_that_are_no_journal_and_places_that_do_not_fit() {
     let fit = |p: PathBuf| hushwatch_scorecard::fit_folder(&p);
     #[cfg(unix)]
     assert!(fit("/tmp/new/one".into()).is_ok());
-    std::fs::create_dir_all(d.path().join("repo/.git")).unwrap();
+    repo(&d.path().join("repo"));
+    // Another repository with such a folder does not ignore it.
+    repo(&d.path().join("other"));
+    std::fs::write(d.path().join("other/.gitignore"), "*.txt\n").unwrap();
+    assert!(fit(d.path().join("other/deploy/local/scorecard")).is_err());
     assert!(fit(d.path().join("repo/runs")).unwrap_err().contains("git"));
     assert!(fit(d.path().join("repo/deploy/local/scorecard")).is_ok());
     assert!(fit(d.path().join("repo/deploy/local/../../runs")).is_err());
