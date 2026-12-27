@@ -8,7 +8,7 @@
 #   red-step.sh run -l LABEL -k KIND -s OWN-ADDRESS -t TARGET[,TARGET] [-e RULE[,RULE]] -- COMMAND...
 #
 # The journal is red-journal.txt in this folder, or the file in RED_JOURNAL.
-# How to use it and what the kinds are: deploy/README.md, "Red tests".
+# How to use it and what the kinds are: deploy/red/README.md.
 set -eu
 umask 077
 LC_ALL=C

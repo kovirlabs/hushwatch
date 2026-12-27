@@ -1,0 +1,160 @@
+# Red tests: what did hushwatch notice?
+
+You test your own network from a computer kept for that (here "the red node"), against
+another computer of yours. Afterwards this tells for each step whether hushwatch reported
+it, with which report, how soon, and what was missed.
+
+Test only what is yours or what you are allowed to test. hushwatch brings no tools for
+attacks and starts none: you run your own, and `red-step.sh` writes down when.
+
+The red node cannot reach hushwatch, and should not. You carry one file from it by hand.
+
+## Once
+
+- **On hushwatch's machine**, with hushwatch running: `deploy/scorecard.sh build`
+- **On the red node**: copy `deploy/red/red-step.sh` there. It needs only `sh`.
+- In `deploy/engine/engine.toml`, the red node's address must be in `internal` and not
+  in `ignore_sources`. Otherwise its scans are not looked at.
+- Let both computers set their clocks from the network, if the red node may do that.
+
+## Each time
+
+**1. Start the watch** on hushwatch's machine, a few minutes before the first step:
+
+```
+deploy/scorecard.sh watch
+```
+
+Leave it running. It should say "hushwatch is running, and this is being written down".
+hushwatch keeps only its latest status and does not store when a report came in. So
+without the watch, no step can be called missed, and no time until a report was stored
+can be given.
+
+**2. Compare the clocks.** On hushwatch's machine, let a clock run in a second window:
+
+```
+watch -n 0.2 date -u +%Y-%m-%dT%H:%M:%SZ
+```
+
+On the red node, `./red-step.sh clock`. Type a time that will come in a moment, and press Enter
+when the other clock shows it. If your hand is not that quick, say within how many
+seconds: `./red-step.sh clock 10`. After a long test, do it once more.
+
+**3. Do the steps** on the red node. The command comes after `--`:
+
+```
+export RED_SOURCE=192.0.2.66            # its own address
+./red-step.sh run -l "Port scan, fast" -k port-scan -t 192.0.2.10 -- YOUR-COMMAND ITS-ARGUMENTS
+```
+
+What is written down is the label, the kind, the addresses, the start, the end and the exit code.
+**The command and what it prints are not**: they can hold passwords. So do not type
+a password into the label either.
+
+| Option | |
+| --- | --- |
+| `-l` | a label, for you |
+| `-k` | the kind of step, see below |
+| `-s` | address of the red node, or several with commas; or `RED_SOURCE` |
+| `-t` | targets: addresses, networks such as `192.0.2.0/24` or names, with commas. Reports know addresses, so give those |
+| `-e` | only if you expect a certain report: its name, such as `port_sweep`. Then only that one counts as caught |
+
+Leave **ten minutes between two steps of the same kind**. After a report, hushwatch is
+quiet about the same source for that long, even if the next target is another one.
+
+**4. Wait** 15 minutes after the last step (75 after a `new-device`), then stop the watch with
+Ctrl-C. A connection is only looked at when it has ended, and a report can take minutes.
+
+**5. Carry the journal**, `red-journal.txt`, to hushwatch's machine, into
+`deploy/local/scorecard/`. Git ignores that folder. Then:
+
+```
+deploy/scorecard.sh table red-journal.txt
+```
+
+It shows the table and writes it to two files next to the journal: `card-….txt`, and
+`card-….json` for programs. Only you can read them. They hold addresses of your network: do not
+put them into a repository.
+
+## Kinds of steps
+
+| Kind | Reports that fit | |
+| --- | --- | --- |
+| `port-scan` | `port_sweep` | from 40 ports in a minute |
+| `host-scan` | `host_sweep` | from 40 computers in a minute |
+| `login-attempts` | `spraying`, `stuffing` | from 8 accounts, or 8 sources for one account, in ten minutes. Needs logs of the target in Wazuh |
+| `decoy` | `canary` | the decoys of `deploy/decoys` send their alerts themselves, and those are not in the index: look there too |
+| `listed-address` | `signature` | this version compares nothing with lists of bad addresses. Only a signature of the sensor could report it |
+| `new-device` | `new_device`, `device_returned` | |
+| `new-connection` | `new_contact`, `new_service` | only after 14 days of learning |
+| `regular-contact` | `regular_contact` | takes days; off by default |
+| `slow-upload` | `slow_upload`, `slow_upload_udp` | takes days; off by default |
+| `log-message` | `new_message`, `rare_message` | only after 14 days of learning |
+| `other` | none by itself | what was reported is listed, and you decide |
+
+The limits are those of the settings as they come. A report that joins one of these with a signature
+(`signature_and_…`) fits, too.
+
+## What the results mean
+
+| Result | Meaning |
+| --- | --- |
+| caught | a report fits by address, time and kind |
+| caught, or another step | the steps overlap, and the report fits another one just as well |
+| covered by earlier report | the same was reported a short time before, or is only told once. No second report was due, and whether this step alone would have been reported is not known |
+| still learning | that part of hushwatch needs days to learn what is usual, and they were not over |
+| MISSED | hushwatch was seen working before, during and after the step, had read everything of that time, and reported nothing that fits |
+| not known | none of the others can be said; the reason is given |
+
+"Something else was reported" lists reports about the same computers at that time which do not fit.
+They do not count as caught. Reports about the red node without any step are at the end.
+
+With each report are up to three times, each from–to, as exact as the clocks allow:
+
+- from the start of the step to the event that made hushwatch report. For a scan that is the
+  connection that reached the limit;
+- from the start of the step until the report was stored, and
+- from that event until the report was stored. These two need the watch.
+
+A time below zero means that the clocks are not known well enough, or that it was
+something else.
+
+**What it cannot tell:** whether the sensor saw a step that was missed. What the sensor sees is
+not stored, only reports and the alerts of Wazuh. If an alert shows the red node at that time, the
+table says so.
+
+## The journal by hand
+
+It is plain text, and you can write or correct it with any editor. Times need a zone (`Z` is UTC),
+and are those of the red node:
+
+```
+[clock]
+here = 2026-12-27T10:00:00Z
+hushwatch = 2026-12-27T10:00:04Z
+within = 3
+
+[step]
+label = Port scan, fast
+kind = port-scan
+source = 192.0.2.66
+target = 192.0.2.10, 192.0.2.11
+start = 2026-12-27T10:05:00Z
+end = 2026-12-27T10:05:42Z
+```
+
+`expect` and `exit` are optional. A line that begins with `#` is ignored. A step with a line that makes
+no sense is not used: it is shown as "not known", with the number of the line. `[begun]` is
+written before the command runs, so that a step is not lost if the red node is switched off
+meanwhile; to use such a step, write a `[step]` for it with the same `id` and an `end`.
+
+## Options
+
+`deploy/scorecard.sh help` shows all. The ones you may need:
+
+- `--clocks-within 5`: you did not compare the clocks, but know that they differ by at most 5 seconds.
+- `--quiet-secs`: if you changed `quiet_secs` under `[rules]`.
+- `--wait`: how many seconds after a step a report may come, if you do not want to wait for the usual time.
+
+The program signs in as `reader`, who can only read, and refuses a user who can do more. It checks the
+certificate of the index. Nothing in hushwatch reads its results.

@@ -80,6 +80,7 @@ crates/
   tw-profile/   what a kind of device should do and never does, as rules in files; the engine only logs it
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
+  hushwatch-scorecard/ after a test of the own network: which steps were reported, how soon; only reads the index
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
 deploy/         compose files and multi-arch images, one profile per size
 lab/            throwaway lab stacks and replay tooling (never the live stack)
@@ -332,6 +333,15 @@ D7a (signature hits as evidence):
 ```
 cargo test -p tw-rules --test signatures              # every match in every order; floods; forged senders
 cargo run --release -p tw-rules --example signatures -- MACHINE   # cost of a hit
+```
+
+Red tests (journal, watch and table; guide in `deploy/red/README.md`):
+
+```
+cargo test -p hushwatch-scorecard                       # about 2 minutes: the engine tells its status every 30 s
+cargo test -p hushwatch-scorecard --test kinds          # reports as the real rules make them, no index
+cargo test -p hushwatch-scorecard --test script         # the script for the red node
+cargo run -p hushwatch-scorecard -- help
 ```
 
 Restarts of the engine:

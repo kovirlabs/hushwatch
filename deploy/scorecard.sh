@@ -1,5 +1,5 @@
 #!/bin/sh
-# What hushwatch reported of a test of your own network; see README.md, "Red tests".
+# What hushwatch reported of a test of your own network; see red/README.md.
 #   ./scorecard.sh build                      once, and after an update
 #   ./scorecard.sh watch                      before the test, until 15 minutes after it
 #   ./scorecard.sh table JOURNAL [OPTIONS]    afterwards
