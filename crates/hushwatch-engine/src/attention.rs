@@ -31,6 +31,9 @@ const MOST: usize = 512 << 10;
 /// Longest text of an event, and most sources of one sign.
 const TEXT: usize = 240;
 const SOURCES: usize = 10;
+/// Most devices that are named for one address, and most sources in one doubt.
+const OWNERS: usize = 4;
+const NAMES: usize = 20;
 
 /// What we say about a kind of sign. Fixed, whatever the event was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +102,7 @@ pub fn words(e: Evidence) -> Words {
             ),
             Sign::LateEvents => (
                 "Records came too late to be judged",
-                "A wrong clock or a sensor that fell behind may be the cause. Check the clocks, and the sources at the end of this page.",
+                "A wrong clock or a sensor that fell behind may be the cause, but connections may also have been held open to hide a scan. Check the clocks, the sources at the end of this page, and the reports about this address.",
             ),
             Sign::NewDevice => (
                 "It is new on the network",
@@ -138,21 +141,39 @@ pub fn words(e: Evidence) -> Words {
     Words { title, first }
 }
 
-/// Whose an address is, as the record of devices says.
-pub enum Whose {
-    /// Of the device with this hardware address, or of something behind it.
-    One(String, bool),
-    /// More than one may be using it.
-    Disputed,
-    Unknown,
+/// A device that had an address, as the record of devices says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub mac: String,
+    /// It passes on the traffic of others, so it may have been one of those.
+    pub behind: bool,
 }
+
+/// All that may have had an address at any time between two. None if nobody knows.
+pub type Had<'a> = &'a dyn Fn(IpAddr, i64, i64) -> Vec<Owner>;
 
 fn ms(micros: i64) -> i64 {
     micros.div_euclid(1000)
 }
 
-fn host(r: &Raised, whose: &Whose, used: &mut BTreeSet<Evidence>) -> Value {
+fn owners(all: &[Owner]) -> Value {
+    let one = |o: &Owner| json!({"mac": o.mac, "behind": o.behind});
+    all.iter().take(OWNERS).map(one).collect()
+}
+
+/// Evidence belongs to whoever had the address then, and not to whoever has it now. So a host
+/// only has a `device` if the record says that it was one and the same from the first of all
+/// signs until now. Otherwise each sign says who `had` the address at its time, and whether
+/// that is known for `all` of it, and the host who has it `now`.
+fn host(r: &Raised, had: Had, wall: i64, used: &mut BTreeSet<Evidence>) -> Value {
+    let now = had(r.who, wall, wall);
+    let mut same = now.len() == 1;
     let signs = r.reasons.iter().map(|x| {
+        let from = x.about.unwrap_or(x.since).min(x.since);
+        let then = had(r.who, from, x.last);
+        let known = |t| !had(r.who, t, t).is_empty();
+        let all = known(from) && known(x.last);
+        same &= all && then == now;
         used.extend(Evidence::from_name(&x.sign));
         let mut v = json!({"name": clean(&x.sign, 64), "vote": x.vote, "since": ms(x.since),
             "last": ms(x.last), "until": ms(x.until)});
@@ -164,40 +185,73 @@ fn host(r: &Raised, whose: &Whose, used: &mut BTreeSet<Evidence>) -> Value {
         let sources = x.sources.iter().take(SOURCES);
         v["sources"] = sources.map(|s| clean(s, 64)).collect();
         v["more_sources"] = x.sources.len().saturating_sub(SOURCES).into();
+        v["had"] = json!({"by": owners(&then), "more": then.len().saturating_sub(OWNERS),
+            "all": all});
         v
     });
+    let signs: Vec<Value> = signs.collect();
     let mut v = json!({"address": r.who, "inside": r.inside, "level": name_of(r.level),
-        "since": r.since.map(ms), "signs": signs.collect::<Vec<_>>()});
-    match whose {
-        Whose::One(mac, behind) => v["device"] = json!({"mac": mac, "behind": behind}),
-        Whose::Disputed => v["disputed"] = true.into(),
-        Whose::Unknown => {}
+        "since": r.since.map(ms), "signs": signs,
+        "now": {"by": owners(&now), "more": now.len().saturating_sub(OWNERS)}});
+    if same {
+        v["device"] = owners(&now)[0].take();
     }
     v
 }
 
-/// What the page gets if reflex is switched on. `more` is what it shows beside the hosts.
-pub fn view(
-    a: &Attention,
-    whose: impl Fn(IpAddr) -> Whose,
-    more: Map<String, Value>,
-    wall: i64,
-) -> Value {
-    within(a, whose, more, wall, MOST)
+/// What takes away from "nothing needs attention", by name, for the page and for the mark at
+/// the links to it. Both only show it: what is worth a doubt is decided here.
+pub fn doubts(set: &Set, sources: &Value, reading: bool, a: &Attention) -> Vec<Value> {
+    let mut out = vec![];
+    let mut say = |yes: bool, why: &str| {
+        if yes {
+            out.push(json!({"why": why}));
+        }
+    };
+    let none = Map::new();
+    let sources = sources.as_object().unwrap_or(&none);
+    say(reading, "reading");
+    say(sources.is_empty(), "no_sources");
+    for kind in ["connections", "signatures"] {
+        say(set.without.contains(&kind), &format!("no_{kind}"));
+    }
+    say(a.votes_lost, "votes_lost");
+    say(a.placeless > 0, "placeless");
+    say(a.full.contains(&true), "full");
+    let mut name = |why: &str, fits: &dyn Fn(&Value) -> bool| {
+        let all: Vec<_> = sources.iter().filter(|(_, s)| fits(s)).collect();
+        if !all.is_empty() {
+            let names = all.iter().take(NAMES).map(|(n, _)| clean(n, TEXT));
+            out.push(json!({"why": why, "sources": names.collect::<Vec<_>>(),
+                "more": all.len().saturating_sub(NAMES)}));
+        }
+    };
+    // One that may be silent forever says nothing by that.
+    name("never_heard", &|s| {
+        s["state"] == "never_heard" && !s["limit_secs"].is_null()
+    });
+    name("silent", &|s| s["state"] == "silent");
+    // The report comes some time after the engine was started. It may have fallen silent
+    // while no engine ran.
+    name("overdue", &|s| {
+        s["state"] == "heard" && s["limit_secs"].is_u64() && {
+            s["silent_secs"].as_u64() > s["limit_secs"].as_u64()
+        }
+    });
+    out
 }
 
-fn within(
-    a: &Attention,
-    whose: impl Fn(IpAddr) -> Whose,
-    more: Map<String, Value>,
-    wall: i64,
-    most: usize,
-) -> Value {
+/// What the page gets if reflex is switched on. `more` is what it shows beside the hosts.
+pub fn view(a: &Attention, had: Had, more: Map<String, Value>, wall: i64) -> Value {
+    within(a, had, more, wall, MOST)
+}
+
+fn within(a: &Attention, had: Had, more: Map<String, Value>, wall: i64, most: usize) -> Value {
     let (mut hosts, mut used) = (vec![], BTreeSet::new());
     let [mut act, mut watch] = a.left_out;
     let mut bytes = 0;
     for r in &a.hosts {
-        let v = host(r, &whose(r.who), &mut used);
+        let v = host(r, had, wall, &mut used);
         bytes += v.to_string().len();
         if bytes <= most {
             hosts.push(v);
@@ -240,15 +294,24 @@ pub struct Set {
     pub guests: bool,
     pub ignored: usize,
     pub reports: bool,
+    pub absence: bool,
     pub slow: bool,
 }
 
 impl Set {
     pub fn new(c: &Config) -> Set {
-        let any = |f: &[&str]| c.inputs.iter().any(|i| f.contains(&&*i.format));
+        // One that may be silent by its settings, as those for a demo are, is no promise that
+        // anything is looked at.
+        let real = || c.inputs.iter().filter(|i| i.silent_secs != Some(0));
+        let any = |f: &[&str]| real().any(|i| f.contains(&&*i.format));
+        // Alerts of Wazuh count as signatures only if the settings name its rules.
+        let wazuh = !c.rules.signatures.wazuh_rules.is_empty();
         let there = [
             ("connections", any(&["zeek-conn", "flowlanes"])),
-            ("signatures", any(&["suricata-eve", "wazuh-alerts"])),
+            (
+                "signatures",
+                any(&["suricata-eve"]) || wazuh && any(&["wazuh-alerts"]),
+            ),
             ("decoys", any(&["opencanary", "decoys"])),
             ("logs", any(&["wazuh-alerts"])),
         ];
@@ -259,6 +322,7 @@ impl Set {
             guests: !(d.guest_networks.is_empty() && d.guest_vlans.is_empty()),
             ignored: c.rules.ignore_sources.len(),
             reports: d.reports,
+            absence: c.absence.enabled,
             slow: c.slow.enabled,
         }
     }
@@ -268,7 +332,7 @@ impl Set {
 /// that is switched off.
 pub fn states(
     set: &Set,
-    [devices, absence, rhythms, habits, lists]: [Option<Value>; 5],
+    [devices, absence, rhythms, habits, lists, profiles]: [Option<Value>; 6],
 ) -> Vec<Value> {
     let one = |name: &str, state: &str| json!({"name": name, "state": state});
     let learning = |name, n: u64| match n {
@@ -285,6 +349,8 @@ pub fn states(
     let waits = |v: &Value| !v["waits_for"].is_null();
     out.push(match &absence {
         None => one("absence", "off"),
+        // One part of the engine does both, and is there for either.
+        Some(_) if !set.absence => one("absence", "off"),
         Some(v) if waits(v) => one("absence", "waits"),
         Some(v) => {
             let all = v["watched"].as_object().into_iter().flatten();
@@ -316,6 +382,11 @@ pub fn states(
                 k => json!({"name": "lists", "state": "trouble", "lists": k}),
             }
         }
+    });
+    out.push(match &profiles {
+        None => one("profiles", "off"),
+        Some(v) if v == "on" => one("profiles", "on"),
+        Some(_) => one("profiles", "trouble"),
     });
     out
 }
@@ -391,6 +462,8 @@ mod tests {
         }
     }
 
+    const NOBODY: Had = &|_, _, _| vec![];
+
     fn all(hosts: Vec<Raised>) -> Attention {
         Attention {
             hosts,
@@ -405,36 +478,27 @@ mod tests {
         let mut hosts = vec![raised(1, Level::Act, &long)];
         hosts.extend((2..=9).map(|n| raised(n, Level::Watch, &long)));
         let a = all(hosts);
-        let v = view(&a, |_| Whose::Unknown, Map::new(), 0);
+        let v = view(&a, NOBODY, Map::new(), 0);
         assert_eq!(v["hosts"].as_array().unwrap().len(), 9);
         assert_eq!(v["left_out"], json!({"act": 1, "watch": 2}));
         let what = v["hosts"][0]["signs"][0]["what"].as_str().unwrap();
         assert!(what.len() <= TEXT + 3 && !what.contains(['\n', '\u{202e}']));
         let one = v["hosts"][1].to_string().len();
-        let v = within(&a, |_| Whose::Unknown, Map::new(), 0, 3 * one);
+        let v = within(&a, NOBODY, Map::new(), 0, 3 * one);
         let shown = v["hosts"].as_array().unwrap();
         assert_eq!((shown.len(), &shown[0]["level"]), (3, &json!("act")));
         assert_eq!(v["left_out"], json!({"act": 1, "watch": 8}));
-        let v = within(&a, |_| Whose::Unknown, Map::new(), 0, 0);
+        let v = within(&a, NOBODY, Map::new(), 0, 0);
         assert_eq!(v["left_out"], json!({"act": 2, "watch": 10}));
     }
 
     #[test]
-    fn a_host_comes_with_its_times_the_words_and_whose_it_may_be() {
+    fn a_host_comes_with_its_times_and_the_words() {
         let mut x = raised(1, Level::Watch, "reported as host_sweep");
         x.reasons[0].sources = (0..12).map(|n| format!("s{n:02}")).collect();
-        let a = all(vec![
-            x,
-            raised(2, Level::Watch, "y"),
-            raised(3, Level::Watch, "z"),
-        ]);
-        let whose = |a: IpAddr| match a.to_string().as_str() {
-            "192.0.2.1" => Whose::One("00:00:5e:00:53:01".into(), true),
-            "192.0.2.2" => Whose::Disputed,
-            _ => Whose::Unknown,
-        };
+        let a = all(vec![x]);
         let more = json!({"reading": true}).as_object().cloned().unwrap();
-        let v = view(&a, whose, more, 7_000);
+        let v = view(&a, NOBODY, more, 7_000);
         let h = &v["hosts"];
         let sign = &h[0]["signs"][0];
         assert_eq!((&v["made"], &h[0]["since"]), (&json!(7), &json!(5)));
@@ -448,19 +512,246 @@ mod tests {
         );
         let n = sign["sources"].as_array().unwrap().len();
         assert_eq!((n, &sign["more_sources"]), (SOURCES, &json!(2)));
-        let own = json!({"mac": "00:00:5e:00:53:01", "behind": true});
-        assert_eq!((&h[0]["device"], &h[0]["disputed"]), (&own, &Value::Null));
-        assert_eq!(
-            (&h[1]["device"], &h[1]["disputed"]),
-            (&Value::Null, &json!(true))
-        );
-        assert_eq!(
-            (&h[2]["device"], &h[2]["disputed"]),
-            (&Value::Null, &Value::Null)
-        );
         let words = v["signs"].as_object().unwrap();
         assert_eq!(words.keys().collect::<Vec<_>>(), ["decoy_touched"]);
         assert_eq!(v["reading"], true);
+    }
+
+    /// Evidence is of whoever had the address then. `then` has the periods of each device.
+    #[test]
+    fn a_device_is_only_named_if_it_was_the_same_one_all_the_time() {
+        let of = |n: u8, behind| Owner {
+            mac: format!("00:00:5e:00:53:{n:02x}"),
+            behind,
+        };
+        let see = |x: Raised, periods: &[(u8, i64, i64)]| {
+            let had = |_: IpAddr, from: i64, to: i64| {
+                let all = periods.iter().filter(|p| p.1 <= to && p.2 >= from);
+                all.map(|p| of(p.0, p.0 == 9)).collect()
+            };
+            view(&all(vec![x]), &had, Map::new(), 7_000)["hosts"][0].take()
+        };
+        // Seen from 1000 to 2000, and it is 7000 now.
+        let sign = || raised(1, Level::Watch, "x");
+        let macs = |v: &Value| -> Vec<u64> {
+            let all = v["by"].as_array().unwrap().iter();
+            let last = |v: &Value| v["mac"].as_str().unwrap()[15..].parse().unwrap();
+            all.map(last).collect()
+        };
+        let look = |h: &Value| {
+            let had = &h["signs"][0]["had"];
+            let all = had["all"].as_bool().unwrap();
+            (macs(had), all, macs(&h["now"]), h["device"].clone())
+        };
+        let own = |n: u8| json!({"mac": of(n, false).mac, "behind": n == 9});
+        let none = Value::Null;
+
+        let h = see(sign(), &[(5, 0, 9_000)]);
+        assert_eq!(look(&h), (vec![5], true, vec![5], own(5)));
+        let h = see(sign(), &[(9, 0, 9_000)]);
+        assert_eq!(look(&h).3, own(9));
+        // Somebody else has it by now, or nobody.
+        let h = see(sign(), &[(5, 0, 3_000), (6, 4_000, 9_000)]);
+        assert_eq!(look(&h), (vec![5], true, vec![6], none.clone()));
+        let h = see(sign(), &[(5, 0, 3_000)]);
+        assert_eq!(look(&h), (vec![5], true, vec![], none.clone()));
+        // It got the address after the sign, or while it went on.
+        let h = see(sign(), &[(6, 4_000, 9_000)]);
+        assert_eq!(look(&h), (vec![], false, vec![6], none.clone()));
+        let h = see(sign(), &[(6, 1_500, 9_000)]);
+        assert_eq!(look(&h), (vec![6], false, vec![6], none.clone()));
+        // A second one joined, and it does not help that it is gone again.
+        let h = see(sign(), &[(5, 0, 9_000), (6, 1_400, 1_600)]);
+        assert_eq!(look(&h), (vec![5, 6], true, vec![5], none.clone()));
+        // A second sign that is of somebody else: each says whose it was.
+        let mut two = sign();
+        let mut other = two.reasons[0].clone();
+        (other.sign, other.since, other.last) = ("canary".into(), 5_000, 6_000);
+        two.reasons.push(other);
+        let h = see(two, &[(5, 0, 3_000), (6, 4_000, 9_000)]);
+        let had = |n: usize| macs(&h["signs"][n]["had"]);
+        assert_eq!((had(0), had(1)), (vec![5], vec![6]));
+        assert_eq!(h["device"], none);
+        // A report that came late is about the time before it.
+        let mut late = sign();
+        late.reasons[0].about = Some(100);
+        let h = see(late, &[(5, 0, 500), (6, 600, 9_000)]);
+        assert_eq!(look(&h), (vec![5, 6], true, vec![6], none.clone()));
+        // Not more than fit, and the rest is counted.
+        let many: Vec<_> = (1..=7).map(|n| (n, 0, 9_000)).collect();
+        let h = see(sign(), &many);
+        assert_eq!(macs(&h["now"]).len(), OWNERS);
+        assert_eq!(h["signs"][0]["had"]["more"], 3);
+        assert_eq!(h["device"], none);
+    }
+
+    fn why(all: &[Value]) -> Vec<String> {
+        let one = |d: &Value| {
+            let names = d["sources"].as_array().into_iter().flatten();
+            let names: Vec<_> = names.map(|n| n.as_str().unwrap()).collect();
+            format!("{} {}", d["why"].as_str().unwrap(), names.join(","))
+        };
+        let all = all.iter().map(one).map(|s| s.trim().to_string());
+        all.collect()
+    }
+
+    fn set(inputs: &str) -> Set {
+        Set::new(&config(inputs))
+    }
+
+    fn config(more: &str) -> Config {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n).display().to_string();
+        std::fs::write(p("s"), "x").unwrap();
+        let toml = format!(
+            "state = '{}'\n[index]\nurl = 'https://localhost:1'\nuser = 'e'\npassword_file = '{}'\nca_file = '{}'\n{more}",
+            p("state"),
+            p("s"),
+            p("s")
+        );
+        std::fs::write(p("c.toml"), toml).unwrap();
+        Config::read(&d.path().join("c.toml")).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn sources(c: &Config, heard: &[(&str, i64)]) -> Value {
+        // As the engine does it, with what it heard before it was started.
+        let mut v = crate::watch::Watch::new(
+            &c.inputs,
+            Duration::from_secs(300),
+            Default::default(),
+            Instant::now(),
+        )
+        .status(0);
+        for (name, secs) in heard {
+            v[name]["state"] = "heard".into();
+            v[name]["silent_secs"] = (*secs).into();
+        }
+        v
+    }
+
+    #[test]
+    fn a_source_that_should_be_heard_and_never_was_is_a_doubt() {
+        let c = config(
+            "[[input]]\npath='/c'\nformat='zeek-conn'\nsource='sensor'
+             [[input]]\npath='/s'\nformat='suricata-eve'
+             [[input]]\npath='/d'\nformat='decoys'\nsource='decoy'
+             [[input]]\npath='/demo'\nformat='opencanary'\nsilent_secs=0\n",
+        );
+        let set = Set::new(&c);
+        let of = |heard: &[(&str, i64)]| {
+            why(&doubts(
+                &set,
+                &sources(&c, heard),
+                false,
+                &Attention::default(),
+            ))
+        };
+        assert_eq!(of(&[]), ["never_heard /s,sensor"]);
+        assert_eq!(of(&[("sensor", 10)]), ["never_heard /s"]);
+        // A decoy that nobody touched is none.
+        assert_eq!(of(&[("sensor", 900), ("/s", 300)]), Vec::<String>::new());
+        // Silent since before the engine was started, and there is no report of it yet.
+        let late = of(&[("sensor", 901), ("/s", 259_200)]);
+        assert_eq!(late, ["overdue /s,sensor"]);
+        let mut v = sources(&c, &[("sensor", 1000), ("/s", 1)]);
+        v["sensor"]["state"] = "silent".into();
+        let all = doubts(&set, &v, false, &Attention::default());
+        assert_eq!(why(&all), ["silent sensor"]);
+    }
+
+    #[test]
+    fn whatever_was_left_out_or_not_read_is_a_doubt() {
+        let c = config("[[input]]\npath='/d'\nformat='decoys'\n");
+        let heard = sources(&c, &[("/d", 1)]);
+        let a = Attention {
+            votes_lost: true,
+            placeless: 1,
+            full: [false, true],
+            ..Attention::default()
+        };
+        let want = [
+            "reading",
+            "no_connections",
+            "no_signatures",
+            "votes_lost",
+            "placeless",
+            "full",
+        ];
+        assert_eq!(why(&doubts(&Set::new(&c), &heard, true, &a)), want);
+        let set = Set {
+            without: vec!["decoys", "logs"],
+            ..Set::new(&c)
+        };
+        let calm = Attention::default();
+        assert!(doubts(&set, &heard, false, &calm).is_empty());
+        let nothing = doubts(&set, &json!({}), false, &calm);
+        assert_eq!(why(&nothing), ["no_sources"]);
+    }
+
+    /// The settings that we ship have inputs for a demo, which are no promise of anything.
+    #[test]
+    fn an_input_for_a_demo_is_no_input() {
+        let file = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../deploy/engine/engine.toml"
+        );
+        let text = std::fs::read_to_string(file).unwrap();
+        let inputs = |keep: &dyn Fn(&str) -> bool| {
+            let all = text.split("\n[[input]]\n").skip(1);
+            let own = all.map(|p| p.split("\n[").next().unwrap());
+            let own = own.filter(|p| keep(p)).map(|p| format!("[[input]]\n{p}\n"));
+            own.collect::<String>()
+        };
+        let demo = |p: &str| p.contains("\"/demo/");
+        assert_eq!(text.matches("\npath = \"/demo/").count(), 3);
+        let rules = "[rules.signatures]\nwazuh_rules = ['100100']\n";
+        let all = set(&(inputs(&|_| true) + rules));
+        assert_eq!(all.without, ["decoys"]);
+        let only = set(&(inputs(&demo) + rules));
+        assert_eq!(
+            only.without,
+            ["connections", "signatures", "decoys", "logs"]
+        );
+        // The whole file as it is shipped, before any sensor was ever heard.
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n).display().to_string();
+        std::fs::write(p("s"), "x").unwrap();
+        let own = text
+            .replace("/run/secrets/engine_password", &p("s"))
+            .replace("/run/secrets/ca", &p("s"));
+        std::fs::write(p("c.toml"), own).unwrap();
+        let c = Config::read(&d.path().join("c.toml")).unwrap_or_else(|e| panic!("{e}"));
+        let v = sources(&c, &[]);
+        let all = why(&doubts(&Set::new(&c), &v, false, &Attention::default()));
+        assert_eq!(
+            all,
+            ["never_heard flowlanes,sensor-suricata,sensor-zeek,wazuh"]
+        );
+        // Alerts of Wazuh are signatures only if its rules are named.
+        let wazuh = "[[input]]\npath='/w'\nformat='wazuh-alerts'\n";
+        assert_eq!(set(wazuh).without, ["connections", "signatures", "decoys"]);
+        let wazuh = set(&(wazuh.to_string() + rules));
+        assert_eq!(wazuh.without, ["connections", "decoys"]);
+    }
+
+    #[test]
+    fn one_part_does_two_things_and_each_can_be_off() {
+        let v = json!({"waits_for": null, "watched": {}, "uploads": {"learning": 0}});
+        let of = |absence: bool, slow: bool| {
+            let c = config(&format!(
+                "[[input]]\npath='/d'\nformat='decoys'\n[absence]\nenabled = {absence}\n[slow]\nenabled = {slow}\n"
+            ));
+            let all = [None, Some(v.clone()), None, None, None, None];
+            let all = states(&Set::new(&c), all);
+            let state = |n: &str| {
+                let x = all.iter().find(|x| x["name"] == n).unwrap();
+                x["state"].as_str().unwrap().to_string()
+            };
+            [state("absence"), state("uploads")]
+        };
+        assert_eq!(of(true, true), ["on", "on"]);
+        assert_eq!(of(false, true), ["off", "on"]);
+        assert_eq!(of(true, false), ["on", "off"]);
     }
 
     #[test]
@@ -470,6 +761,7 @@ mod tests {
             guests: false,
             ignored: 0,
             reports: true,
+            absence: true,
             slow: true,
         };
         let of = |all: Vec<Value>| -> Vec<String> {
@@ -479,9 +771,9 @@ mod tests {
             };
             all.iter().map(one).collect()
         };
-        let none = states(&set, [const { None }; 5]);
+        let none = states(&set, [const { None }; 6]);
         let off = [
-            "devices", "absence", "uploads", "rhythms", "habits", "lists",
+            "devices", "absence", "uploads", "rhythms", "habits", "lists", "profiles",
         ];
         let mut want = vec!["decoys none".to_string()];
         want.extend(off.map(|x| format!("{x} off")));
@@ -501,6 +793,7 @@ mod tests {
                 Some(json!({"learning": true})),
                 Some(json!({"waits_for": null, "last_day": {"learning": 2}})),
                 Some(lists("too_old")),
+                Some("failed".into()),
             ],
         );
         assert_eq!(
@@ -516,7 +809,8 @@ mod tests {
                 "uploads on",
                 "rhythms learning",
                 "habits learning",
-                "lists trouble"
+                "lists trouble",
+                "profiles trouble"
             ]
         );
         set.reports = false;
@@ -528,6 +822,7 @@ mod tests {
                 Some(json!({"learning": false})),
                 Some(json!({"waits_for": "x"})),
                 Some(lists("empty")),
+                Some("on".into()),
             ],
         );
         assert_eq!(
@@ -538,7 +833,8 @@ mod tests {
                 "uploads waits",
                 "rhythms on",
                 "habits waits",
-                "lists on"
+                "lists on",
+                "profiles on"
             ]
         );
     }

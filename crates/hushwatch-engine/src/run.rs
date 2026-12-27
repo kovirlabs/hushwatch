@@ -1,6 +1,6 @@
 //! The stages.
 
-use crate::attention::{self, Whose};
+use crate::attention::{self, Owner};
 use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::habits;
@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
-use tw_device::{Book, User};
+use tw_device::Book;
 use tw_event::{Event, Source};
 use tw_ingest::{Counts, Format, Reject, Tally, capture, read_bytes};
 use tw_rules::{Detection, Rules};
@@ -788,33 +788,37 @@ impl Shared {
                 self.rhythms.as_ref().map(rhythms::Book::status),
                 self.habits.as_ref().map(habits::Book::status),
                 self.lists.as_ref().map(|b| b.status(wall)),
+                self.profiles.as_ref().map(|b| b.state().into()),
             ];
             *states = Some((Instant::now(), attention::states(set, all)));
         }
         let looks = states.as_ref().map(|(_, v)| v.clone());
         let reading = caught.check(&lock(&self.behind), Instant::now()).is_some();
+        let sources = lock(&self.sources).clone();
+        // The lock of reflex is free again before the record is asked and any text is made.
+        let a = b.attention(wall);
         let more = json!({
-            "sources": *lock(&self.sources),
+            "doubts": attention::doubts(set, &sources, reading, &a),
+            "sources": sources,
             "looks": looks,
             "reading": reading,
             "guests_left_out": set.guests,
             "networks_ignored": set.ignored,
         });
-        // The lock of reflex is free again before the record is asked and any text is made.
-        let a = b.attention(wall);
-        let whose = |who| {
+        let had = |who, from, to| {
             let Some(d) = &self.devices else {
-                return Whose::Unknown;
+                return vec![];
             };
-            match d.register().user_of(who, None, wall) {
-                User::Sure(d) | User::Seen(d) => Whose::One(d.mac.to_string(), false),
-                User::PassesOn(d) => Whose::One(d.mac.to_string(), true),
-                User::Disputed => Whose::Disputed,
-                User::Guest | User::Unknown => Whose::Unknown,
-            }
+            let r = d.register();
+            let all = r.had(who, from, to).into_iter();
+            let one = |(d, behind): (&tw_device::Device, bool)| Owner {
+                mac: d.mac.to_string(),
+                behind,
+            };
+            all.map(one).collect()
         };
         let more = more.as_object().cloned().unwrap_or_default();
-        attention::view(&a, whose, more, wall)
+        attention::view(&a, &had, more, wall)
     }
 
     fn status(&self) -> Value {

@@ -4,7 +4,7 @@
 //!
 //! `cargo run --release -p hushwatch-engine --example attention -- MACHINE`
 
-use hushwatch_engine::attention::{Whose, view};
+use hushwatch_engine::attention::view;
 use hushwatch_engine::reflex::{Book, Line, Settings, Site};
 use serde_json::{Map, Value, json};
 use std::net::{IpAddr, Ipv4Addr};
@@ -79,7 +79,7 @@ fn main() {
     let a = book.attention(NOW);
     let raised = a.hosts.len() + a.left_out[0] + a.left_out[1];
     let lock = times(|| drop(std::hint::black_box(book.attention(NOW))));
-    let report = || view(&a, |_| Whose::Unknown, Map::new(), NOW);
+    let report = || view(&a, &|_, _, _| vec![], Map::new(), NOW);
     let text = times(|| drop(std::hint::black_box(report().to_string())));
     let v = json!({
         "what": "how long the page about attention holds the lock that events need, with all places taken",

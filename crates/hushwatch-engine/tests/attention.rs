@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const LAMP: &str = "00:00:5e:00:53:05";
+const PHONE: &str = "00:00:5e:00:53:06";
 const PLANTED: &str = "planted-name";
 const REFLEX: &str = "[reflex]\nenabled = true\n[devices]\nguest_networks = ['10.50.0.0/24']\n";
 
@@ -115,7 +116,11 @@ fn say(dir: &Path, format: &str, v: &Value) {
 }
 
 fn lamp(dir: &Path) {
-    let v = json!({"ts": now_micros() as f64 / 1e6, "uids": ["C"], "mac": LAMP, "host_name": "<b>lamp",
+    dhcp(dir, LAMP, "<b>lamp");
+}
+
+fn dhcp(dir: &Path, mac: &str, name: &str) {
+    let v = json!({"ts": now_micros() as f64 / 1e6, "uids": ["C"], "mac": mac, "host_name": name,
         "assigned_addr": "10.0.0.5", "msg_types": ["REQUEST", "ACK"]});
     say(dir, "zeek-dhcp", &v);
 }
@@ -150,6 +155,18 @@ fn from_an_event_to_the_page_and_away_again() {
     });
     assert_eq!((&v["reflex"], &v["hosts"]), (&json!("on"), &json!([])));
     assert_eq!(v["sources"]["from-decoys"]["state"], "never_heard");
+    // Nothing stands, and that is no reason to be calm.
+    let why = |v: &Value| {
+        let all = v["doubts"].as_array().unwrap().iter();
+        all.map(|d| format!("{} {}", d["why"], d["sources"]).replace('"', ""))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        why(&v),
+        ["no_connections null", "never_heard [from-suricata-eve]"]
+    );
+    let c = i.ask("owner:owner-pass-12", "GET", "attention/count");
+    assert_eq!(c["doubt"], true);
     let look = |v: &Value, name: &str| {
         let mut all = v["looks"].as_array().unwrap().iter();
         all.find(|l| l["name"] == name).cloned()
@@ -192,7 +209,26 @@ fn from_an_event_to_the_page_and_away_again() {
     let all = i.see().to_string();
     assert!(!all.contains(PLANTED) && !all.contains("10.50."), "{all}");
     let c = i.ask("owner:owner-pass-12", "GET", "attention/count");
-    assert_eq!(c, json!({"state": "on", "act": 1, "watch": 1}));
+    assert_eq!(
+        c,
+        json!({"state": "on", "act": 1, "watch": 1, "doubt": true})
+    );
+
+    // Another device gets the address, and may have had no part in it. The clocks of tools
+    // may differ by 5 seconds.
+    std::thread::sleep(Duration::from_secs(7));
+    dhcp(dir, PHONE, "phone");
+    let v = i.report("two at one address", |v| {
+        let by = v["hosts"][1]["now"]["by"].as_array();
+        by.is_some_and(|b| b.len() == 2 && b.iter().all(Value::is_object))
+    });
+    let own = &v["hosts"][1];
+    assert!(own.get("device").is_none(), "{own}");
+    let had = &own["signs"][0]["had"];
+    assert_eq!(
+        (&had["by"][0]["calls_itself"], &had["by"][1], &had["all"]),
+        (&json!("<b>lamp"), &Value::Null, &json!(true))
+    );
 
     // Whoever deletes a device deletes its name here, too.
     i.ask(
@@ -200,8 +236,17 @@ fn from_an_event_to_the_page_and_away_again() {
         "POST",
         &format!("devices/{LAMP}/delete"),
     );
-    let v = i.report("deletion", |v| v["hosts"][1]["device"].is_null());
+    let v = i.report("deletion", |v| {
+        v["hosts"][1]["now"]["by"].as_array().unwrap().len() == 1
+    });
     assert_eq!(hosts(&v).len(), 2);
+    // The one that is left did not have it then, and nobody knows who did.
+    let own = &v["hosts"][1];
+    assert!(own.get("device").is_none(), "{own}");
+    assert_eq!(
+        own["signs"][0]["had"],
+        json!({"by": [], "more": 0, "all": false})
+    );
     assert!(!v.to_string().contains(LAMP) && !v.to_string().contains("<b>lamp"));
 
     // The index starts again and knows nothing, until it is told.
