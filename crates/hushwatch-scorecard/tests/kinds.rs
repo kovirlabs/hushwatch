@@ -99,7 +99,7 @@ fn attacks(dir: &std::path::Path) -> Vec<Detection> {
         l(i, "192.0.2.63".into(), format!("user{i}"));
         l(i + 20, format!("192.0.2.{}", 70 + i), "root".into());
     }
-    let trap = json!({"dst_host": "10.9.9.9", "dst_port": 22, "src_host": "192.0.2.64", "src_port": 50000,
+    let trap = json!({"dst_host": "198.51.100.9", "dst_port": 22, "src_host": "192.0.2.64", "src_port": 50000,
         "logtype": 4002, "node_id": "trap", "utc_time": at(5, "%Y-%m-%d %H:%M:%S.000000"), "logdata": {}});
     let files = [
         (Format::ZeekConn, "conn", conn),
