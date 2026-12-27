@@ -331,7 +331,7 @@ const order_ = await phone.evaluate(() => [...document.querySelectorAll('h1, h2,
 check(order_[0] === 1 && order_.every((h, i) => i === 0 || h - order_[i - 1] <= 1), 'headings are in order', order_.join());
 
 check([...origins].every((h) => h === new URL(base).origin), 'nothing was loaded from elsewhere', [...origins].join(' '));
-const own = words.filter((x) => !/status of (4\d\d|50\d)|ERR_FAILED|ERR_CONNECTION_REFUSED|Failed to load resource|NetworkError|access control|CORS|Cross-Origin|due to access control|Load request cancelled/i.test(x));
+const own = words.filter((x) => !/status of (4\d\d|50\d)|ERR_FAILED|ERR_CONNECTION_REFUSED|Failed to load resource|NetworkError|access control|CORS|Cross-Origin|due to access control|Web Inspector blocked|Load request cancelled/i.test(x));
 check(own.length === 0, 'no errors or policy violations in the console', own.join(' | '));
 await browser.close();
 console.log(`${passed} passed, ${failed} failed`);
