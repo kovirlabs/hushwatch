@@ -253,19 +253,26 @@ impl Fetcher {
     pub fn fetch(&mut self, name: &str, wall: i64, anyway: bool) -> Result<Outcome, String> {
         let source = self.set.sources.iter().find(|s| s.name == name);
         let source = source.ok_or_else(|| format!("{name:?} is not one of the lists"))?;
-        let before = self.noted(name, wall)?;
-        if let Some(n) = self.too_early(name, &before, wall) {
-            return Ok(Outcome::TooEarly(n));
-        }
-        // On the disk first: a program that dies over an answer and is started again must
-        // not ask again at once.
-        let mut f = Fetch {
-            tried_at: wall,
-            next_at: wall.saturating_add(about(micros(LEAST))),
-            seen_at: None,
-            ..before.clone()
+        // One step under a lock, so that of several who want it only one asks. It is on the disk
+        // before the question: a program that dies over an answer and is started again must not
+        // ask again at once. The lock is not held while the source answers.
+        let turn = self.store.change_fetch(name, |f| {
+            if left(f, 0, wall).is_none() {
+                f.seen_at = Some(wall);
+            }
+            if let Some(n) = self.too_early(name, f, wall) {
+                return Err(n);
+            }
+            let before = f.clone();
+            f.tried_at = wall;
+            f.next_at = wall.saturating_add(about(micros(LEAST)));
+            f.seen_at = None;
+            Ok((before, f.clone()))
+        })?;
+        let (before, mut f) = match turn {
+            Ok(t) => t,
+            Err(n) => return Ok(Outcome::TooEarly(n)),
         };
-        self.store.write_fetch(name, &f)?;
         let asked = |f: &Fetch, at| Asked {
             at,
             tried_at: wall,

@@ -250,6 +250,71 @@ fn a_wait_that_the_source_wants_survives_a_wrong_clock() {
     }
 }
 
+/// The clock was ten days behind while the source asked for five, and is set while the program
+/// runs. Its other clock knows better.
+#[test]
+fn a_clock_that_is_set_forward_does_not_end_a_wait() {
+    let h = Home::new(|_, _, s| say(s, 429, "Retry-After: 432000\r\n", ""));
+    let mut f = Fetcher::new(h.set.clone()).unwrap();
+    assert!(matches!(
+        f.fetch("feodo", NOW - 240 * HOUR, false),
+        Ok(Outcome::Failed(_))
+    ));
+    assert!(!f.due("feodo", NOW));
+    // Somebody else has asked since then, so what this one knows is over.
+    let other = Fetch {
+        tried_at: NOW - 2 * HOUR,
+        next_at: NOW - HOUR,
+        ..Fetch::default()
+    };
+    h.store().write_fetch("feodo", &other).unwrap();
+    // But five minutes are five minutes.
+    assert!(!f.due("feodo", NOW));
+    assert!(Fetcher::new(h.set.clone()).unwrap().due("feodo", NOW));
+}
+
+/// The owner asks by hand while the program does, and several programs do.
+#[test]
+fn many_at_once_ask_once() {
+    let h = Home::new(|_, _, s| {
+        std::thread::sleep(Duration::from_millis(500));
+        say(s, 200, "", &list(&[BAD]))
+    });
+    let start = std::sync::Barrier::new(8);
+    let all: Vec<Outcome> = std::thread::scope(|t| {
+        let one = || {
+            let mut f = Fetcher::new(h.set.clone()).unwrap();
+            start.wait();
+            f.fetch("feodo", NOW, false).unwrap()
+        };
+        let all: Vec<_> = (0..8).map(|_| t.spawn(one)).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(h.server.asked(), 1, "{all:?}");
+    let early = |o: &&Outcome| matches!(o, Outcome::TooEarly(1..=300));
+    assert_eq!(all.iter().filter(early).count(), 7, "{all:?}");
+    assert!(all.contains(&Outcome::Taken));
+}
+
+/// The lock is for the notes. Nobody waits for a source that takes its time.
+#[test]
+fn nothing_is_locked_while_a_source_answers() {
+    let h = Home::new(|_, _, _| std::thread::sleep(Duration::from_secs(20)));
+    let set = h.set.clone();
+    let asks = std::thread::spawn(move || Fetcher::new(set).unwrap().fetch("feodo", NOW, false));
+    let end = Instant::now() + Duration::from_secs(10);
+    while h.server.asked() == 0 && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(h.server.asked(), 1);
+    let list = list(&[BAD]);
+    h.store()
+        .offer("feodo", list.as_bytes(), NOW, false)
+        .unwrap();
+    assert!(!asks.is_finished(), "it had to wait for the answer");
+    assert!(matches!(asks.join().unwrap(), Ok(Outcome::Failed(_))));
+}
+
 /// Numbers in the note that no clock and no source could have made.
 #[test]
 fn a_note_without_sense_holds_nothing_up_for_ever() {
