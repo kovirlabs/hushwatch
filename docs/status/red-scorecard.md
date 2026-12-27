@@ -39,6 +39,7 @@ and at most 5 percent lost; every report that came at that time still in the ind
 | Reports of the real rules for host scan, port scan, both kinds of login attempts, a decoy and a first contact fit their kind and no other | pass | `cargo test -p hushwatch-scorecard --test kinds` |
 | The script: no command line or output in the journal; exit code; Ctrl-C; killed; forged lines in a label | pass | `cargo test -p hushwatch-scorecard --test script` |
 | Journal with bad lines, control characters, a future step, an end before the start, 5 MB | pass | `cargo test -p hushwatch-scorecard` |
+| The whole workspace: 1164 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
 
 17 changes that break the code on purpose were tried one by one. The tests noticed 16. For the last one,
 a report about an account whose evidence is missing, a test was added, which notices it.
@@ -61,7 +62,8 @@ an index: it wrote its files with mode 0600 for the user who called it.
 - What is only reported when new, and what takes days, is never called missed.
 - Which reports fit which kind is a table in `src/kinds.rs`, and has to follow the rules of the engine.
 - A report that a signature joined with another finding was not made in a test here.
-- The files are private (mode 0600) on Linux and macOS only.
+- The files are private (mode 0600) on Linux and macOS only. Building for aarch64 and Windows was not
+  tried: this machine has no C compiler for them.
 
 ## Requests for other repos
 
