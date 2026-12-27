@@ -167,7 +167,9 @@ fn owners(all: &[Owner]) -> Value {
 /// that is known for `all` of it, and the host who has it `now`.
 fn host(r: &Raised, had: Had, wall: i64, used: &mut BTreeSet<Evidence>) -> Value {
     let now = had(r.who, wall, wall);
-    let mut same = now.len() == 1;
+    // Of one outside the record may have seen only the router: a stranger with an IPv6
+    // address comes with the hardware address of that, and looks like one of the home.
+    let mut same = r.inside && now.len() == 1;
     let signs = r.reasons.iter().map(|x| {
         let from = x.about.unwrap_or(x.since).min(x.since);
         let then = had(r.who, from, x.last);
@@ -550,6 +552,11 @@ mod tests {
         assert_eq!(look(&h), (vec![5], true, vec![5], own(5)));
         let h = see(sign(), &[(9, 0, 9_000)]);
         assert_eq!(look(&h).3, own(9));
+        // One outside may be a stranger that the record saw with the router's address.
+        let mut far = sign();
+        far.inside = false;
+        let h = see(far, &[(5, 0, 9_000)]);
+        assert_eq!(look(&h), (vec![5], true, vec![5], none.clone()));
         // Somebody else has it by now, or nobody.
         let h = see(sign(), &[(5, 0, 3_000), (6, 4_000, 9_000)]);
         assert_eq!(look(&h), (vec![5], true, vec![6], none.clone()));

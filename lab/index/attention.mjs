@@ -322,12 +322,12 @@ t = await text(raw);
 check(['2 devices are still being learned', 'cannot be said yet', 'slowly send out more are not looked for', 'regular times are still being learned', 'habits of 2', 'list_trouble'].every((x) => t.includes(x)), 'detectors that are off, learn or wait are named');
 
 // An address that is not in the networks of the home.
-await show(good({ hosts: [hostOf(1, { inside: false, address: '203.0.113.7' }), hostOf(2, { inside: false, address: '2001:db8:1::5' }), hostOf(3, { inside: false, address: '2001:db8:1::6', device: { mac: mac(6), label: 'Tablet' } })] }));
+await show(good({ hosts: [hostOf(1, { inside: false, address: '203.0.113.7' }), hostOf(2, { inside: false, address: '2001:db8:1::5' }), hostOf(3, { inside: false, address: '2001:db8:1::6', now: { by: [{ mac: mac(6), label: 'Tablet' }], more: 0 }, signs: [signOf({ had: { by: [{ mac: mac(6), label: 'Tablet' }], more: 0, all: true } })] })] }));
 {
   const card = (n) => raw.locator('article').nth(n).textContent();
   check(!(await text(raw)).includes('none of your devices') && !/still be one of your own/.test(await card(0)), 'an IPv4 address outside is only said not to be in the networks of the home', await card(0));
   check(/may still be one of your own devices: with IPv6/.test(await card(1)) && /internal under \[rules\]/.test(await card(1)), 'an IPv6 address may still be the owner\'s, and what to set stands there', await card(1));
-  check(/Tablet/.test(await card(2)) && /the list of devices has the address/.test(await card(2)), 'one that the list of devices knows has its name', await card(2));
+  check(!/Tablet/.test(await raw.locator('article h3').nth(2).textContent()) && /saw this address with Tablet .*or only the router through which a stranger was reached/.test(await card(2)), 'one that the list of devices saw is not named as the cause: it may only be the router', await card(2));
 }
 
 // Failed logins are told by the machine that was tried, and not by this one.

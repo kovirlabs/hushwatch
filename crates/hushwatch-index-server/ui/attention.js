@@ -87,7 +87,7 @@ function host(h) {
   const mac = MAC.test(h.device?.mac) ? h.device.mac : null;
   const notes = [];
   const by = h.now?.by || [];
-  const several = h.device === undefined && (by.length > 0 || signs.some((x) => x.had?.by?.length));
+  const several = h.inside && h.device === undefined && (by.length > 0 || signs.some((x) => x.had?.by?.length));
   if (mac && h.device.behind) notes.push(p('This device passes on the traffic of others. It may be one of those.'));
   else if (h.device === null) notes.push(p('The list of devices does not have this device yet, or it was just deleted there.'));
   else if (several) {
@@ -96,11 +96,13 @@ function host(h) {
       : by.length + (h.now.more || 0) > 1 ? p('Now it may be that of ', anyOf(by, h.now.more), '. Nobody can say which.')
         : p('Now it is that of ', called(by[0]), '. That does not mean that this one did it.'));
   } else if (h.inside && !mac) notes.push(p('The list of devices does not say who has this address, or who had it.'));
-  if (!h.inside && (h.device || several)) {
-    notes.push(p('The settings do not call this network a part of the home, but the list of devices has the address. If the network is yours, name it as internal under [rules] in the settings.'));
-  } else if (!h.inside) {
+  if (!h.inside) {
     notes.push(p('This address is not in the networks that the settings call the home. Strangers try every address on the internet, and one of your devices may also have called this one. Check which of yours it had to do with.'));
     if (/:/.test(h.address)) notes.push(p('It may still be one of your own devices: with IPv6 they often have public addresses. If this one begins as theirs do, name that network as internal under [rules] in the settings.'));
+    // A stranger comes with the hardware address of the router.
+    const seen = [h.now, ...signs.map((x) => x.had)].flatMap((x) => x?.by || []).filter((d) => d);
+    const each = seen.filter((d, i) => seen.findIndex((x) => x.mac === d.mac) === i).slice(0, 4);
+    if (each.length) notes.push(p('The list of devices saw this address with ', anyOf(each, 0), '. That is one of your own devices, or only the router through which a stranger was reached.'));
   }
   const ended = signs.filter(over).length;
   if (ended && !past()) notes.push(p(ended === signs.length ? 'All of this has ended.' : 'Something of this has ended, so the level may be lower now.'));
@@ -300,7 +302,7 @@ function draw() {
   if (MAC.test(mac)) {
     const there = (report?.hosts || []).some((h) => h.device?.mac === mac);
     const sure = report?.reflex === 'on' && !past();
-    const maybe = (report?.hosts || []).some((h) => [h.now, ...(h.signs || []).map((x) => x.had)].some((x) => x?.by?.some((d) => d?.mac === mac)));
+    const maybe = (report?.hosts || []).some((h) => h.inside && [h.now, ...(h.signs || []).map((x) => x.had)].some((x) => x?.by?.some((d) => d?.mac === mac)));
     if (!there) view.unshift(p(maybe ? `The device ${mac} has or had an address for which something stands. Whether that was its doing, nobody can say; see below.` : sure ? `Nothing stands for the device ${mac} now.` : `Whether anything stands for the device ${mac} is not known.`));
   }
   put('state', state);

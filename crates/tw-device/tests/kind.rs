@@ -320,3 +320,37 @@ fn who_had_an_address_is_known_for_the_time_that_it_was_theirs() {
     assert!(give(&mut s, "1", Order::Delete { mac: b }).0);
     assert_eq!(had(&s, "10.20.0.5", now, now), Vec::<u8>::new());
 }
+
+/// A public IPv6 address that the settings do not name. The record cannot tell one of the home
+/// from one far away, which comes with the hardware address of the router.
+#[test]
+fn a_public_ipv6_address_may_only_be_that_of_a_stranger_behind_the_router() {
+    let (own, far) = ("2001:db8:1::5", "2001:db8:ffff::7");
+    let a = mac(false, 5);
+    let had = |s: &Sim, ip: &str| -> Vec<(u8, bool)> {
+        let r = s.b().register();
+        let all = r.had(ip.parse().unwrap(), s.wall(), s.wall());
+        all.iter().map(|d| (d.0.mac.0[5], d.1)).collect()
+    };
+    let mut s = Sim::new(Settings::default());
+    s.conn((a, own), (GATEWAY, far), 443, 10);
+    assert_eq!(had(&s, own), [(5, false)]);
+    assert_eq!(had(&s, far), [(1, false)]);
+    for n in 1..100 {
+        s.conn(
+            (a, own),
+            (GATEWAY, &format!("2001:db8:ffff:{n:x}::7")),
+            443,
+            10,
+        );
+    }
+    // Only after many it is clear that this is a router.
+    assert_eq!(had(&s, far), [(1, true)]);
+    let guests = Settings {
+        guest_networks: vec!["10.50.0.0/24".parse().unwrap()],
+        ..Settings::default()
+    };
+    let mut s = Sim::new(guests);
+    s.conn((a, own), (GATEWAY, far), 443, 10);
+    assert!(had(&s, own).is_empty());
+}
