@@ -6,7 +6,7 @@ usage: python3 deploy/manager/test.py [--name NAME] [--keep] [--quick] [--alerts
 --quick   leaves out the tests that the decoder's repo brings along
 --alerts  writes what the manager stored of some of the lines, sent to it over UDP
 """
-import argparse, json, re, shlex, subprocess, sys, tempfile, time
+import argparse, json, random, re, shlex, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -31,6 +31,16 @@ def compose():
     return image, [((ROOT / "deploy" / a).resolve(), b) for a, b in mounts]
 
 
+FTD = "/ruleset/decoders/0062-cisco-ftd_decoders.xml"
+
+
+def cisco_ftd(image):
+    """Wazuh's decoder for Cisco FTD firewalls, and what start.sh makes of it."""
+    stock = docker("run", "--rm", "--network", "none", "--entrypoint", "cat", image, "/var/ossec" + FTD)
+    ours = subprocess.run(["sh", str(HERE / "cisco_ftd.sh")], input=stock, capture_output=True, text=True, check=True)
+    return stock, ours.stdout
+
+
 def settings():
     text = (HERE / "ossec.conf.in").read_text()
     text = text.replace("@SENDERS@", "    <allowed-ips>127.0.0.1</allowed-ips>")
@@ -47,6 +57,10 @@ def docker(*a, data=None, ok=True):
 
 def start(name, work):
     image, mounts = compose()
+    stock, ours = cisco_ftd(image)
+    (work / "ftd.xml").write_text(ours)
+    (work / "ftd.xml").chmod(0o644)
+    mounts.append((work / "ftd.xml", "/wazuh-config-mount" + FTD))
     conf = work / "ossec.conf"
     conf.write_text(settings())
     conf.chmod(0o644)
@@ -138,12 +152,48 @@ def over_udp(name, lines):
     return [a for a in map(json.loads, text.splitlines()) if a.get("location") == "127.0.0.1"]
 
 
-def cost_of_long_lines(name, count=3):
-    """Seconds of processor time that the manager needs for a few very long lines, and how
+def ftd_samples(stock, seed=1):
+    """The examples that Wazuh's file has in its comments, as they are and changed at random."""
+    rnd = random.Random(seed)
+    plain = [re.sub("(?i)%ftd", "%FTD", l.strip()) for l in stock.splitlines() if re.match(r"\s*%ftd-", l, re.I)]
+    out = [p + l for l in plain for p in ("", "abc: ", "50% of a%b ", "%%")]
+    for l in plain:
+        for _ in range(6):
+            words = l.split(" ")
+            for _ in range(rnd.randint(1, 3)):
+                i = rnd.randrange(1, len(words))
+                words[i] = rnd.choice([words[i] + "/7", "in:" + words[i], words[i] + "/", words[i] + "," , "a/b:c/d:e",
+                                       "2001:db8::1/80", words[i - 1] if i > 1 else words[i], "", words[i] + " from x/1 to"])
+            out.append(" ".join(words))
+    return ["Dec 26 09:15:00 host " + l for l in out]
+
+
+def with_stock(name, stock, lines):
+    """What Wazuh's own decoder says. wazuh-logtest reads the files anew each time."""
+    ours = docker("exec", name, "cat", "/var/ossec" + FTD)
+    put = lambda text: docker("exec", "-i", name, "sh", "-c", f"cat > /var/ossec{FTD}", data=text)
+    put(stock)
+    try:
+        return logtest(name, lines)
+    finally:
+        put(ours)
+
+
+# A line without an end that fits, and lines whose words can be divided in many ways.
+SLOW = {
+    "no header": "x" * 65000 + "%-",
+    "many headers": "%FTD-1-" * 9000,
+    "a header at the end": "x" * 8000 + " %FTD-2-106001: x interface on flags / to / from",
+    "many /": "%FTD-2-106001: a from " + "a/" * 1900 + " to " + "a/" * 1900 + "x interface on flags",
+    "many : and /": "%FTD-6-302016: Teardown UDP connection 1 for " + "a:a/" * 950 + "a to " + "a:a/" * 950
+                    + "a duration bytes 1 duration 1:1:1",
+}
+
+
+def cost_of_long_lines(name, text, count=3):
+    """Seconds of processor time that the manager needs for a few such lines, and how
     many of them it took in. Its threads work side by side, so a clock would show less."""
-    # Nearly as much as one UDP packet holds. The end matters: a line without these two
-    # characters is passed over at once.
-    line = "Dec 26 09:15:00 GW-Name " + "x" * 65000 + "%-"
+    line = "Dec 26 09:15:00 GW-Name " + text
     code = ("import socket,sys,time\nline=sys.stdin.read().encode()\n"
             "def cpu():\n"
             " f=open('/proc/'+sys.argv[2]+'/stat').read().rsplit(')',1)[1].split()\n"
@@ -152,13 +202,11 @@ def cost_of_long_lines(name, count=3):
             " for l in open('/var/ossec/var/run/wazuh-analysisd.state'):\n"
             "  if l.startswith('events_processed='):\n"
             "   return int(l.split('=')[1].strip().strip(chr(39)))\n"
-            "time.sleep(6)\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\nbefore=cpu(); e=events()\n"
+            "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\nbefore=cpu(); e=events()\n"
             "for _ in range(int(sys.argv[1])):\n s.sendto(b'<13>'+line,('127.0.0.1',514)); time.sleep(0.1)\n"
-            "last=-1\nend=time.monotonic()+90\n"
-            "while time.monotonic()<end:\n"
-            " time.sleep(6)\n"
-            " if cpu()-last<0.3: break\n"
-            " last=cpu()\n"
+            # The file is written every five seconds.
+            "end=time.monotonic()+20\n"
+            "while time.monotonic()<end and events()-e<int(sys.argv[1]): time.sleep(0.5)\n"
             "print(cpu()-before, events()-e)\n")
     pid = docker("exec", name, "sh", "-c", "ls /var/ossec/var/run/wazuh-analysisd-*.pid")
     pid = re.search(r"-(\d+)\.pid", pid)[1]
@@ -200,11 +248,20 @@ def main():
                 more = [a["rule"]["id"] for a in over_udp(args.name, [drops] * 200)[before:]]
                 check(f"a burst of {rule} makes no alert of a higher level", more == [rule] * 200,
                       f"{len(more)} alerts, rules {sorted(set(more))}")
-            # Wazuh's decoder for Cisco FTD firewalls needs seconds for each such line.
+            stock, _ = cisco_ftd(compose()[0])
+            lines = ftd_samples(stock)
+            ours, theirs = logtest(args.name, lines), with_stock(args.name, stock, lines)
+            other = [l for l, a, b in zip(lines, ours, theirs) if a != b]
+            read = sum(g["decoder"] == "cisco-ftd" for g in theirs)
+            check("lines of Cisco FTD firewalls are read as Wazuh reads them",
+                  len(ours) == len(theirs) == len(lines) and read > len(lines) / 2 and not other,
+                  f"{len(lines)} lines, {read} of them known as such, {len(other)} different: {other[:2]}")
             count = 3
-            seconds, taken = cost_of_long_lines(args.name, count)
-            check("very long lines do not hold the manager up", taken >= count and seconds < 1.5,
-                  f"{seconds:.1f} s of processor time for {taken} of {count} lines")
+            time.sleep(6)
+            for what, text in SLOW.items():
+                seconds, taken = cost_of_long_lines(args.name, text, count)
+                check(f"a slow line does not hold the manager up: {what}", taken >= count and seconds < 1.5,
+                      f"{seconds:.1f} s of processor time, {taken} of {count} lines done")
             if args.alerts:
                 keep = [a for a in stored if a["rule"]["id"].startswith("1006")]
                 args.alerts.write_text("".join(json.dumps(a, separators=(",", ":")) + "\n" for a in keep))

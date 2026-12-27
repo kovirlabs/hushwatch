@@ -91,10 +91,16 @@ cert dashboard wazuh.dashboard
 list=$(for a in $senders; do printf '    <allowed-ips>%s</allowed-ips>\\n' "$a"; done)
 sed -e "s|@SENDERS@|${list%\\n}|" -e "s|@KEEP_DAYS@|${keep:-14}|g" -e "s|@ALERT_LEVEL@|${level:-3}|" manager/ossec.conf.in > local/ossec.conf
 
+# Wazuh's decoder for Cisco FTD firewalls, made faster: see manager/cisco_ftd.sh.
+image=$(sed -n 's/^ *image: \(wazuh\/wazuh-manager:[^ ]*\).*/\1/p' compose.yml)
+docker run --rm --network none --entrypoint cat "$image" /var/ossec/ruleset/decoders/0062-cisco-ftd_decoders.xml \
+  | sh manager/cisco_ftd.sh > local/cisco_ftd.new
+mv local/cisco_ftd.new local/cisco_ftd.xml
+
 # The manager reads all of these when it starts. Their checksum is in its
 # environment, so compose makes a new container when one has changed, and only then.
 # If that fails, the old one is still different and the next run tries again.
-files=$(cat local/ossec.conf ../third_party/wazuh-unifi-decoder/ubiquiti_decoders.xml \
+files=$(cat local/ossec.conf local/cisco_ftd.xml ../third_party/wazuh-unifi-decoder/ubiquiti_decoders.xml \
   ../third_party/wazuh-unifi-rules/ubiquiti_rules.xml manager/decoders/*.xml manager/rules/*.xml | cksum)
 printf 'INDEXER_PASSWORD=%s\nAPI_PASSWORD=%s\nHUSHWATCH_FILES=%s\n' \
   "$(s wazuh_password)" "$(s wazuh_api_password)" "$files" > local/secrets/manager.env
@@ -103,7 +109,7 @@ printf 'INDEXER_PASSWORD=%s\nAPI_PASSWORD=%s\nHUSHWATCH_FILES=%s\n' \
 # they are. The folder above them is closed to other users of this machine.
 chmod 700 local
 chmod 755 local/secrets local/certs
-chmod 644 local/secrets/users local/secrets/engine_password local/certs/*.pem local/ossec.conf
+chmod 644 local/secrets/users local/secrets/engine_password local/certs/*.pem local/ossec.conf local/cisco_ftd.xml
 chmod 644 local/certs/index.key local/certs/manager.key local/certs/dashboard.key
 
 # shellcheck disable=SC2086
