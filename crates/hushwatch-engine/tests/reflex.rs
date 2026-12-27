@@ -1837,6 +1837,92 @@ fn a_limit_leaves_out_watch_first_and_says_how_many() {
     assert_eq!(s.b().attention(s.wall).placeless, 0);
 }
 
+/// What was lost would have counted for a day, and midnight does not change that.
+#[test]
+fn what_was_lost_is_told_for_a_day_and_not_until_midnight() {
+    let mut s = small();
+    // 23:50 by UTC.
+    s.wall = START + 15 * HOUR + 50 * MINUTE;
+    for n in 1..=10 {
+        s.say(s.kit("lead_used", &format!("192.0.2.{n}"), Some(4002)));
+    }
+    let lost = |s: &Sim| {
+        let a = s.b().attention(s.wall);
+        (a.votes_lost, a.placeless)
+    };
+    assert_eq!(lost(&s), (false, 0));
+    votes(&mut s, "decoy", "192.0.2.11");
+    s.say(s.kit("lead_used", "192.0.2.12", Some(4002)));
+    let at = s.wall;
+    assert_eq!(lost(&s), (true, 1));
+    s.pass(20 * MINUTE);
+    assert_eq!(lost(&s), (true, 1), "after midnight");
+    s.save();
+    s.restart();
+    assert_eq!(lost(&s), (true, 1), "after midnight and a restart");
+    s.pass(12 * HOUR);
+    // The same one again is still one, and both count from then.
+    s.say(s.kit("lead_used", "192.0.2.12", Some(4002)));
+    s.wall = at + DAY - SECOND;
+    assert_eq!(lost(&s), (true, 1));
+    s.wall = at + DAY + HOUR;
+    assert_eq!(lost(&s), (true, 1));
+    s.wall += DAY;
+    assert_eq!(lost(&s), (false, 0));
+
+    // A file from before this only knows the day.
+    let mut s = small();
+    s.wall = START + 15 * HOUR + 50 * MINUTE;
+    for n in 1..=11 {
+        s.say(s.kit("lead_used", &format!("192.0.2.{n}"), Some(4002)));
+    }
+    s.save();
+    let mut v: Value = serde_json::from_str(&s.file()).unwrap();
+    for k in ["lost_at", "without_place"] {
+        assert!(v.as_object_mut().unwrap().remove(k).is_some(), "{k}");
+    }
+    std::fs::write(s.dir.path().join("reflex.json"), v.to_string()).unwrap();
+    s.wall += 20 * MINUTE;
+    s.restart();
+    assert_eq!(lost(&s), (true, 1));
+    s.wall += DAY;
+    assert_eq!(lost(&s), (false, 0));
+}
+
+/// A decoy that is told a planted name knows that somebody tried it, and no more.
+#[test]
+fn a_planted_name_was_tried_and_nothing_says_that_it_worked() {
+    let mut s = Sim::new();
+    s.say(s.kit("lead_used", STRANGER, Some(4002)));
+    let a = s.b().attention(s.wall);
+    let what = &a.hosts[0].reasons[0].what;
+    assert_eq!(what, "tried to log in at decoy nas with a planted name");
+}
+
+/// A report that comes late counts from when it is told, but says what it is about.
+#[test]
+fn a_late_report_says_of_when_it_is() {
+    let mut s = Sim::new();
+    let at = s.wall - 20 * HOUR;
+    assert!(s.told_as("host_sweep", &entity(PC), at, None));
+    let of = |s: &Sim| {
+        let a = s.b().attention(s.wall);
+        (a.hosts[0].reasons[0].since, a.hosts[0].reasons[0].about)
+    };
+    assert_eq!(of(&s), (s.wall, Some(at)));
+    // The earliest of several.
+    assert!(s.told_as("host_sweep", &entity(PC), at + HOUR, None));
+    assert_eq!(of(&s).1, Some(at));
+    s.save();
+    s.restart();
+    assert_eq!(of(&s).1, Some(at));
+    // About a device it is of that device, whatever address it had then.
+    let s = Sim::new();
+    let device = "mac:00:00:5e:00:53:05";
+    assert!(s.told_as("host_sweep", device, at, Some(PC)));
+    assert_eq!(of(&s).1, None);
+}
+
 #[test]
 fn a_guest_and_a_secret_are_not_handed_over() {
     let devices = tw_device::Settings {

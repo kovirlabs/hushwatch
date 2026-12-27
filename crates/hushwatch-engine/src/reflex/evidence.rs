@@ -152,7 +152,7 @@ fn decoy(e: &Event) -> Option<Found> {
         // Only these three tell a name that needs an answer of the decoy first.
         Some(c) if planted && LOGINS.contains(&c) => (
             Evidence::PlantedLogin,
-            format!("logged in at decoy {tree} with a planted name"),
+            format!("tried to log in at decoy {tree} with a planted name"),
         ),
         Some(c) => (
             Evidence::Vote(Channel::Decoy),

@@ -221,6 +221,10 @@ pub struct Reason {
     id: Option<String>,
     /// All that told of it.
     pub sources: BTreeSet<String>,
+    /// If a report about an address came late: the earliest time that such a one is about.
+    /// It counts from when it was told, and somebody else may have the address by then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<i64>,
 }
 
 /// How [`Reason::what`] begins if a rule found it. The name of the rule follows.
@@ -246,9 +250,10 @@ pub struct Attention {
     pub left_out: [usize; 2],
     /// Whether all places for hosts inside and outside are taken.
     pub full: [bool; 2],
-    /// Today, by UTC: votes that were lost for lack of room, and hosts without a place that
-    /// logged in with a planted name.
-    pub votes_lost: u64,
+    /// In the last 24 hours, for so long they would have counted: whether votes were lost for
+    /// lack of room, and how many hosts without a place tried to log in with a planted name.
+    /// Of those it knows [`PLACELESS`], so it can be more.
+    pub votes_lost: bool,
     pub placeless: usize,
 }
 
@@ -279,6 +284,7 @@ struct Note {
     what: String,
     id: Option<String>,
     sources: BTreeSet<String>,
+    about: Option<i64>,
 }
 
 struct Host {
@@ -318,6 +324,7 @@ impl Host {
                 what: r.what,
                 id: r.id,
                 sources: r.sources,
+                about: r.about,
             };
             Some((times, (what, note)))
         };
@@ -379,6 +386,7 @@ impl Host {
                 what: n.what,
                 id: n.id,
                 sources: n.sources,
+                about: n.about,
             }
         })
         .collect()
@@ -531,6 +539,10 @@ struct Stored {
     logins: Logins,
     /// Hosts without a place whose planted login was reported, and on which day.
     placeless: (i64, BTreeSet<IpAddr>),
+    /// When a vote was lost last, and when each host without a place tried to log in with a
+    /// planted name last. For the page: midnight ends neither.
+    lost_at: Option<i64>,
+    without_place: BTreeMap<IpAddr, i64>,
     untold: Vec<Report>,
     /// Reports of others that were taken in, and when.
     heard: BTreeMap<String, i64>,
@@ -539,6 +551,22 @@ struct Stored {
 }
 
 impl Stored {
+    /// A file from before this says of what was lost only on which day it was. It counts as
+    /// of the end of that day. No time lies ahead of the clock.
+    fn when_lost(&mut self, wall: i64) {
+        let end = |day: i64| (day + 1).saturating_mul(DAY).min(wall);
+        if self.lost_at.is_none() {
+            let lost = self.days.iter().rev().find(|(_, d)| d.votes_lost > 0);
+            self.lost_at = lost.map(|(day, _)| end(*day));
+        }
+        if self.without_place.is_empty() {
+            let (day, all) = &self.placeless;
+            self.without_place = all.iter().map(|a| (*a, end(*day))).collect();
+        }
+        let times = self.without_place.values_mut().chain(&mut self.lost_at);
+        times.for_each(|t| *t = (*t).min(wall));
+    }
+
     fn tell(&mut self, r: Report) {
         match self.untold.len() < UNTOLD {
             true => self.untold.push(r),
@@ -683,9 +711,11 @@ impl Book {
             }
             (kept.hosts, kept.logins) = Default::default();
             (kept.placeless, kept.untold) = Default::default();
+            kept.without_place.clear();
             unsaved = Some(now);
         }
         kept.guests = site.guests.clone();
+        kept.when_lost(wall);
         if kept.salt == 0 {
             kept.salt = RandomState::new().hash_one(wall) | 1;
         }
@@ -848,6 +878,7 @@ impl Book {
                 if lost {
                     let day = i.kept.days.entry(wall.div_euclid(DAY)).or_default();
                     day.votes_lost += 1;
+                    i.kept.lost_at = Some(wall);
                 }
                 let Some((_, _, x)) = least else {
                     i.kept.counts.without_room += 1;
@@ -961,6 +992,13 @@ impl Book {
     /// A login with a planted name by a host for which there is no place. It is told
     /// once for a host and day.
     fn placeless(&self, i: &mut Inner, f: Found, from: (&str, Option<String>), at: i64, wall: i64) {
+        let all = &mut i.kept.without_place;
+        all.insert(f.who, wall);
+        if all.len() > PLACELESS
+            && let Some(a) = all.iter().min_by_key(|x| x.1).map(|x| *x.0)
+        {
+            all.remove(&a);
+        }
         let today = wall.div_euclid(DAY);
         let p = &mut i.kept.placeless;
         if p.0 != today {
@@ -1008,6 +1046,8 @@ impl Book {
         }
         heard.insert(id, wall);
         i.unsaved.get_or_insert(now);
+        // Of a device it is known whose it is. An address may be somebody else's by now.
+        let about = who.is_none().then_some(d.ts_micros.min(wall));
         let Some(who) = who.or_else(|| evidence::address(&d.entity)) else {
             *i.kept.counts.not_used.entry("no_host".into()).or_default() += 1;
             return true;
@@ -1022,7 +1062,12 @@ impl Book {
             is: Evidence::Sign(sign),
             what: format!("{REPORTED}{}", d.rule),
         };
+        let is = f.is;
         self.take(&mut i, f, ("hushwatch", None), None, wall, wall);
+        let h = i.hosts.get_mut(&who.to_canonical());
+        if let Some(n) = h.and_then(|h| h.notes.get_mut(&is)) {
+            n.about = n.about.into_iter().chain(about).min();
+        }
         true
     }
 
@@ -1077,10 +1122,9 @@ impl Book {
         };
         out.hosts = all.into_iter().filter_map(raised).collect();
         out.full = [taken[0] >= self.set.inside, taken[1] >= self.set.outside];
-        let today = wall.div_euclid(DAY);
-        out.votes_lost = i.kept.days.get(&today).map_or(0, |d| d.votes_lost);
-        let p = &i.kept.placeless;
-        out.placeless = if p.0 == today { p.1.len() } else { 0 };
+        let counts = |t: &i64| wall.saturating_sub(*t) < DAY;
+        out.votes_lost = i.kept.lost_at.as_ref().is_some_and(counts);
+        out.placeless = i.kept.without_place.values().filter(|t| counts(t)).count();
         out
     }
 
@@ -1198,6 +1242,9 @@ impl Book {
         if i.kept.placeless.0 != wall.div_euclid(DAY) {
             i.kept.placeless = Default::default();
         }
+        let old = |t: i64| wall.saturating_sub(t) >= DAY;
+        i.kept.without_place.retain(|_, t| !old(*t));
+        i.kept.lost_at.take_if(|t| old(*t));
         let all = i.hosts.iter().map(|(a, h)| (*a, h.memory(wall)));
         i.kept.hosts = all.filter(|(_, m)| m.matters(wall)).collect();
         let b = serde_json::to_vec(&i.kept);
