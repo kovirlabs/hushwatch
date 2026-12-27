@@ -1,5 +1,6 @@
 //! The stages.
 
+use crate::attention::{self, Whose};
 use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::habits;
@@ -22,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
-use tw_device::Book;
+use tw_device::{Book, User};
 use tw_event::{Event, Source};
 use tw_ingest::{Counts, Format, Reject, Tally, capture, read_bytes};
 use tw_rules::{Detection, Rules};
@@ -676,6 +677,19 @@ impl Engine {
                 }
             }));
         }
+        {
+            let s = shared.clone();
+            // Of its own as well: also without a record of devices, and an index that does
+            // not know this page must not hold up the other one.
+            let client = Client::new(&cfg.index)?;
+            let set = attention::Set::new(&cfg);
+            threads.push(std::thread::spawn(move || {
+                let mut caught = CaughtUp::default();
+                let mut states: Option<(Instant, Vec<Value>)> = None;
+                let make = || s.attention(&set, &mut caught, &mut states);
+                attention::run(&client, make, &s.stop);
+            }));
+        }
         if shared.lists.is_some() {
             let s = shared.clone();
             // Of its own: to read a long list takes seconds, and no event waits for it.
@@ -754,6 +768,53 @@ impl Shared {
             new |= b.told(d, who, now_micros(), Instant::now());
         }
         new
+    }
+
+    /// What the page about attention gets. Without reflex nobody is asked anything.
+    fn attention(
+        &self,
+        set: &attention::Set,
+        caught: &mut CaughtUp,
+        states: &mut Option<(Instant, Vec<Value>)>,
+    ) -> Value {
+        let wall = now_micros();
+        let Some(b) = &self.reflex else {
+            return attention::off(wall);
+        };
+        if (states.as_ref()).is_none_or(|(t, _)| t.elapsed() >= attention::STATES) {
+            let all = [
+                self.devices.as_ref().map(Book::status),
+                self.absence.as_ref().map(tw_signal::Watcher::status),
+                self.rhythms.as_ref().map(rhythms::Book::status),
+                self.habits.as_ref().map(habits::Book::status),
+                self.lists.as_ref().map(|b| b.status(wall)),
+            ];
+            *states = Some((Instant::now(), attention::states(set, all)));
+        }
+        let looks = states.as_ref().map(|(_, v)| v.clone());
+        let reading = caught.check(&lock(&self.behind), Instant::now()).is_some();
+        let more = json!({
+            "sources": *lock(&self.sources),
+            "looks": looks,
+            "reading": reading,
+            "guests_left_out": set.guests,
+            "networks_ignored": set.ignored,
+        });
+        // The lock of reflex is free again before the record is asked and any text is made.
+        let a = b.attention(wall);
+        let whose = |who| {
+            let Some(d) = &self.devices else {
+                return Whose::Unknown;
+            };
+            match d.register().user_of(who, None, wall) {
+                User::Sure(d) | User::Seen(d) => Whose::One(d.mac.to_string(), false),
+                User::PassesOn(d) => Whose::One(d.mac.to_string(), true),
+                User::Disputed => Whose::Disputed,
+                User::Guest | User::Unknown => Whose::Unknown,
+            }
+        };
+        let more = more.as_object().cloned().unwrap_or_default();
+        attention::view(&a, whose, more, wall)
     }
 
     fn status(&self) -> Value {

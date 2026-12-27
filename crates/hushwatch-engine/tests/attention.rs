@@ -1,0 +1,319 @@
+//! What reaches the page "What needs attention" from the engine through the real index
+//! server. All data is made up.
+
+use base64::Engine as _;
+use hushwatch_engine::config::Config;
+use hushwatch_engine::index::now_micros;
+use hushwatch_engine::run::Engine;
+use hushwatch_index_server::auth::Users;
+use hushwatch_index_server::{App, http};
+use hushwatch_index_store::store::{self, Store};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const LAMP: &str = "00:00:5e:00:53:05";
+const PLANTED: &str = "planted-name";
+const REFLEX: &str = "[reflex]\nenabled = true\n[devices]\nguest_networks = ['10.50.0.0/24']\n";
+
+struct Index {
+    at: SocketAddr,
+    store: Arc<Store>,
+    rt: tokio::runtime::Runtime,
+}
+
+impl Index {
+    fn start(dir: &Path, at: Option<SocketAddr>) -> Index {
+        let mut c = store::Config::new(dir);
+        c.min_free = 0;
+        let store = Store::open(c).unwrap();
+        let users =
+            "reader:reader:reader-pass-1\nowner:owner:owner-pass-12\nengine:engine:engine-pass-1\n";
+        let app = App::new(store.clone(), Users::parse(users).unwrap());
+        let app = http::router(Arc::new(app)).into_make_service();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let any = "127.0.0.1:0".parse().unwrap();
+        let l = until("free port", || TcpListener::bind(at.unwrap_or(any)).ok());
+        l.set_nonblocking(true).unwrap();
+        let at = l.local_addr().unwrap();
+        rt.spawn(async move { axum_server::from_tcp(l).unwrap().serve(app).await });
+        Index { at, store, rt }
+    }
+
+    fn stop(self) {
+        self.rt.shutdown_timeout(Duration::from_secs(1));
+        self.store.close().unwrap();
+    }
+
+    fn ask(&self, who: &str, method: &str, path: &str) -> Value {
+        let b = base64::engine::general_purpose::STANDARD.encode(who);
+        let r = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("http://{}/_hushwatch/{path}", self.at))
+            .header("authorization", format!("Basic {b}"))
+            .header("content-type", "application/json")
+            .header("x-hushwatch", "change");
+        let mut a = ureq::agent().run(r.body(String::new()).unwrap()).unwrap();
+        serde_json::from_str(&a.body_mut().read_to_string().unwrap()).unwrap()
+    }
+
+    fn see(&self) -> Value {
+        self.ask("reader:reader-pass-1", "GET", "attention")
+    }
+
+    /// The report, once it fits.
+    fn report(&self, what: &str, fits: impl Fn(&Value) -> bool) -> Value {
+        until(what, || {
+            let v = self.see()["report"].take();
+            (!v.is_null() && fits(&v)).then_some(v)
+        })
+    }
+}
+
+fn until<T>(what: &str, f: impl Fn() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(90);
+    loop {
+        if let Some(x) = f() {
+            return x;
+        }
+        assert!(Instant::now() < end, "still no {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn config(dir: &Path, url: &str, more: &str) -> Config {
+    let p = |n: &str| dir.join(n).display().to_string();
+    std::fs::write(p("pw"), "engine-pass-1").unwrap();
+    let pem = "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n";
+    std::fs::write(p("ca"), pem).unwrap();
+    let mut toml = format!(
+        "state = '{}'\nreplay_secs = 1\n[index]\nurl = '{url}'\nuser = 'engine'\npassword_file = '{}'\nca_file = '{}'\n",
+        p("state"),
+        p("pw"),
+        p("ca")
+    );
+    for f in ["zeek-dhcp", "decoys", "suricata-eve"] {
+        toml += &format!(
+            "[[input]]\npath = '{}'\nformat = '{f}'\nsource = 'from-{f}'\n",
+            p(f)
+        );
+        let _ = std::fs::File::options()
+            .append(true)
+            .create(true)
+            .open(p(f));
+    }
+    std::fs::write(p("c.toml"), toml + more).unwrap();
+    Config::read(&dir.join("c.toml")).unwrap()
+}
+
+fn say(dir: &Path, format: &str, v: &Value) {
+    let f = std::fs::File::options().append(true).open(dir.join(format));
+    writeln!(f.unwrap(), "{v}").unwrap();
+}
+
+fn lamp(dir: &Path) {
+    let v = json!({"ts": now_micros() as f64 / 1e6, "uids": ["C"], "mac": LAMP, "host_name": "<b>lamp",
+        "assigned_addr": "10.0.0.5", "msg_types": ["REQUEST", "ACK"]});
+    say(dir, "zeek-dhcp", &v);
+}
+
+fn decoy(dir: &Path, kind: &str, src: &str) {
+    let v = json!({"v": 1, "id": "0123456789abcdef", "tree": "nas", "src": src, "kind": kind, "dport": 22,
+        "user": PLANTED, "code": 4002, "ts": now_micros() as f64 / 1e6, "allowlisted": false,
+        "charge": 6.0, "confirmed": 6.0});
+    say(dir, "decoys", &v);
+}
+
+fn hosts(v: &Value) -> Vec<(&str, &str)> {
+    let all = v["hosts"].as_array().unwrap().iter();
+    all.map(|h| (h["address"].as_str().unwrap(), h["level"].as_str().unwrap()))
+        .collect()
+}
+
+#[test]
+fn from_an_event_to_the_page_and_away_again() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let i = Index::start(&dir.join("index"), None);
+    let v = i.see();
+    assert!(v["report"].is_null() && v["about"]["away"] == true, "{v}");
+    let url = format!("http://{}", i.at);
+    let e = Engine::start(config(dir, &url, REFLEX)).unwrap();
+
+    // A home where nothing stands: an empty list, with what is not looked at.
+    lamp(dir);
+    let v = i.report("source", |v| {
+        v["sources"]["from-zeek-dhcp"]["state"] == "heard" && v["reading"] == false
+    });
+    assert_eq!((&v["reflex"], &v["hosts"]), (&json!("on"), &json!([])));
+    assert_eq!(v["sources"]["from-decoys"]["state"], "never_heard");
+    let look = |v: &Value, name: &str| {
+        let mut all = v["looks"].as_array().unwrap().iter();
+        all.find(|l| l["name"] == name).cloned()
+    };
+    assert_eq!(look(&v, "connections").unwrap()["state"], "none", "{v}");
+    assert_eq!(look(&v, "logs").unwrap()["state"], "none");
+    assert!(look(&v, "decoys").is_none());
+    assert_eq!(
+        (&v["guests_left_out"], &v["signs"]),
+        (&json!(true), &json!({}))
+    );
+
+    let before = now_micros() / 1000;
+    decoy(dir, "touch", "10.0.0.5");
+    decoy(dir, "lead_used", "203.0.113.9");
+    decoy(dir, "lead_used", "10.50.0.7");
+    let v = i.report("two hosts", |v| {
+        hosts(v).len() == 2 && !v["hosts"][1]["device"].is_null()
+    });
+    assert_eq!(hosts(&v), [("203.0.113.9", "act"), ("10.0.0.5", "watch")]);
+    let own = &v["hosts"][1];
+    assert_eq!(own["device"]["calls_itself"], "<b>lamp");
+    assert_eq!(
+        (&own["inside"], &v["hosts"][0]["inside"]),
+        (&json!(true), &json!(false))
+    );
+    let sign = &own["signs"][0];
+    assert_eq!(
+        (&sign["name"], &sign["vote"]),
+        (&json!("decoy_touched"), &json!(false))
+    );
+    assert_eq!(sign["sources"], json!(["decoys"]));
+    let t = |v: &Value| v.as_i64().unwrap();
+    assert!(
+        (before - 1000..=t(&v["made"])).contains(&t(&own["since"])),
+        "{v}"
+    );
+    assert_eq!(t(&sign["until"]) - t(&sign["last"]), 3_600_000);
+    assert!(v["signs"]["decoy_touched"]["first"].as_str().unwrap().len() > 40);
+    let all = i.see().to_string();
+    assert!(!all.contains(PLANTED) && !all.contains("10.50."), "{all}");
+    let c = i.ask("owner:owner-pass-12", "GET", "attention/count");
+    assert_eq!(c, json!({"state": "on", "act": 1, "watch": 1}));
+
+    // Whoever deletes a device deletes its name here, too.
+    i.ask(
+        "owner:owner-pass-12",
+        "POST",
+        &format!("devices/{LAMP}/delete"),
+    );
+    let v = i.report("deletion", |v| v["hosts"][1]["device"].is_null());
+    assert_eq!(hosts(&v).len(), 2);
+    assert!(!v.to_string().contains(LAMP) && !v.to_string().contains("<b>lamp"));
+
+    // The index starts again and knows nothing, until it is told.
+    let at = i.at;
+    i.stop();
+    let i = Index::start(&dir.join("index"), Some(at));
+    assert!(i.see()["report"].is_null());
+    i.report("two hosts anew", |v| hosts(v).len() == 2);
+
+    // A sign that ends goes by itself. The engine goes on with what its file says, and
+    // that is about to end.
+    e.stop();
+    let file = dir.join("state/reflex.json");
+    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let sign = &mut kept["hosts"]["10.0.0.5"]["standing"][0];
+    let end = now_micros() + 15_000_000;
+    for k in ["since", "last"] {
+        sign[k] = (end - 3_600_000_000).into();
+    }
+    sign["until"] = end.into();
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let e = Engine::start(config(dir, &url, REFLEX)).unwrap();
+    let v = i.report("the last seconds", |v| {
+        v["hosts"][1]["signs"][0]["until"].as_i64() == Some(end / 1000)
+    });
+    assert_eq!(hosts(&v).len(), 2);
+    let v = i.report("end", |v| hosts(v).len() == 1);
+    assert_eq!(hosts(&v), [("203.0.113.9", "act")]);
+    assert!(t(&v["made"]) >= end / 1000, "{v}");
+
+    // It stops. What it said last is still there, and is said to be old.
+    e.stop();
+    let v = until("silence", || {
+        let v = i.see();
+        (v["about"]["away"] == true).then_some(v)
+    });
+    assert!(v["about"]["reported_ms_ago"].as_u64().unwrap() > 30_000);
+    assert_eq!(hosts(&v["report"]).len(), 1);
+    let c = i.ask("reader:reader-pass-1", "GET", "attention/count");
+    assert_eq!(c, json!({"state": "unknown"}));
+
+    // Switched off is a state of its own, also with a file from before.
+    let e = Engine::start(config(dir, &url, "")).unwrap();
+    let v = i.report("off", |v| v["reflex"] == "off");
+    assert_eq!(v["hosts"], json!([]));
+    assert_eq!(i.see()["about"]["away"], false);
+    assert!(!i.see().to_string().contains("203.0.113.9"));
+    e.stop();
+    i.stop();
+}
+
+/// An index from before this page refuses the path. The page about devices goes on, and
+/// the engine does not ask all the time.
+#[test]
+fn an_older_index_does_not_mind() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let paths: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = paths.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let mut c = c.unwrap();
+            let mut r = BufReader::new(c.try_clone().unwrap());
+            let (mut line, mut len, mut first) = (String::new(), 0, String::new());
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                if first.is_empty() {
+                    first = line.clone();
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                    len = n.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            let _ = r.read_exact(&mut vec![0; len]);
+            let (status, a) = match first.contains("/attention") {
+                true => (
+                    400,
+                    r#"{"error":{"type":"illegal_argument_exception","reason":"no"}}"#,
+                ),
+                false => (
+                    200,
+                    r#"{"errors":false,"items":[],"docs":[],"orders":[],"full":false}"#,
+                ),
+            };
+            seen.lock().unwrap().push(first);
+            let n = a.len();
+            let _ = write!(
+                c,
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {n}\r\nconnection: close\r\n\r\n{a}"
+            );
+        }
+    });
+    let d = tempfile::tempdir().unwrap();
+    let e = Engine::start(config(d.path(), &url, REFLEX)).unwrap();
+    lamp(d.path());
+    std::thread::sleep(Duration::from_secs(16));
+    let count = |p: &str| {
+        paths
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|x| x.contains(p))
+            .count()
+    };
+    assert_eq!(count("/_hushwatch/attention/report"), 1);
+    assert!(
+        count("/_hushwatch/devices/report") >= 3,
+        "{:?}",
+        paths.lock().unwrap()
+    );
+    assert_eq!(e.status()["devices"]["devices"], 1);
+    let t = Instant::now();
+    e.stop();
+    assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+}

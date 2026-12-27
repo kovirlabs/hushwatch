@@ -14,6 +14,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod attention;
 pub mod catalogue;
 pub mod config;
 pub mod days;
