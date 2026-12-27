@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 tw-marks.workspace = true
+httpdate.workspace = true
 rustls.workspace = true
 ureq.workspace = true
 

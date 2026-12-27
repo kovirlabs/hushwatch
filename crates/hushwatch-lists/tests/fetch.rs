@@ -383,6 +383,37 @@ fn a_source_that_says_no_is_left_alone_and_the_owner_hears_of_it() {
     }
 }
 
+/// `Retry-After` can be a date. It is held against the date of the answer, for the clock here may
+/// be wrong; without one, against the clock.
+#[test]
+fn a_date_until_which_to_wait_counts() {
+    const DATE: &str = "Date: Wed, 02 Dec 2026 00:00:00 GMT\r\n";
+    for (more, least) in [
+        ("Retry-After: Fri, 04 Dec 2026 00:00:00 GMT", 48),
+        ("Retry-After: Friday, 04-Dec-26 00:00:00 GMT", 48),
+        ("Retry-After: Fri Dec  4 00:00:00 2026", 48),
+        ("Retry-After: Thu, 31 Dec 2099 00:00:00 GMT", 7 * 24),
+        ("Retry-After: Tue, 01 Dec 2026 00:00:00 GMT", 1),
+        ("Retry-After: Fri, 04 Dec 2026 25:00:00 GMT", 1),
+        ("Retry-After: soon", 1),
+        ("Retry-After: -5", 1),
+    ] {
+        let h = Home::new(move |_, _, s| say(s, 503, &format!("{DATE}{more}\r\n"), ""));
+        h.fails(NOW);
+        let wait = h.note().next_at - NOW;
+        assert!(
+            wait >= least * HOUR && wait <= least * HOUR * 5 / 4,
+            "{more}: {wait}"
+        );
+    }
+    let h = Home::new(|_, _, s| {
+        let more = "Retry-After: Thu, 31 Dec 2099 00:00:00 GMT\r\n";
+        say(s, 503, more, "")
+    });
+    h.fails(NOW);
+    assert_eq!(h.note().next_at - NOW, 7 * 24 * HOUR);
+}
+
 #[test]
 fn it_asks_more_and_more_seldom_until_it_works_again() {
     let h = Home::new(|_, n, s| match n < 7 {

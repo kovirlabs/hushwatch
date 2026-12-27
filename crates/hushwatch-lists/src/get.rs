@@ -4,9 +4,9 @@ use crate::Settings;
 use rustls::crypto::CryptoProvider;
 use std::io::Read;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use ureq::http::header::{
-    CONTENT_ENCODING, CONTENT_LENGTH, ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH,
+    CONTENT_ENCODING, CONTENT_LENGTH, DATE, ETAG, HeaderName, IF_MODIFIED_SINCE, IF_NONE_MATCH,
     LAST_MODIFIED, LOCATION, RETRY_AFTER, TRANSFER_ENCODING,
 };
 use ureq::http::{Response, Uri};
@@ -163,10 +163,10 @@ impl Client {
             let v = headers.get(n)?.to_str().ok()?;
             Some(v.trim().to_string())
         };
-        let wait = text(RETRY_AFTER).and_then(|s| s.parse().ok());
+        let wait = text(RETRY_AFTER).and_then(|s| wait(&s, text(DATE).as_deref()));
         let bad = |t: String| Problem {
             status: Some(status),
-            wait: wait.map(Duration::from_secs),
+            wait,
             refused: matches!(status, 401 | 403 | 410 | 429),
             ..Problem::new(t)
         };
@@ -225,6 +225,19 @@ impl Client {
     fn too_large(&self) -> String {
         format!("the answer is larger than {} bytes", self.max)
     }
+}
+
+/// What `Retry-After` says: seconds, or a date. That is held against the date of the same
+/// answer, because the clock here may be wrong.
+fn wait(after: &str, date: Option<&str>) -> Option<Duration> {
+    if let Ok(n) = after.parse() {
+        return Some(Duration::from_secs(n));
+    }
+    let until = httpdate::parse_http_date(after).ok()?;
+    let now = date.and_then(|d| httpdate::parse_http_date(d).ok());
+    until
+        .duration_since(now.unwrap_or_else(SystemTime::now))
+        .ok()
 }
 
 /// Where a source sends on to. Only to itself: with another host, nobody checked its terms or
