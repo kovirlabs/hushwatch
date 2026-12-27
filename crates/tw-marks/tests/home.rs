@@ -109,7 +109,8 @@ fn visit(d: &mut Dice, ts: f64, out: &mut Vec<Event>) {
 #[test]
 fn a_week_against_a_million_entries() {
     let mut set = settings(&[("fox", Format::ThreatfoxCsv)]);
-    set.max_bytes = 256 << 20;
+    (set.max_bytes, set.max_all_bytes) = (256 << 20, 256 << 20);
+    (set.max_marks, set.max_all_marks) = (2_000_000, 2_000_000);
     let (_l, mut m): (_, Matcher) = with(set, &list());
     let s = &m.status(NOW).lists[0];
     assert_eq!(s.report.used, ENTRIES);

@@ -79,6 +79,9 @@ fn settings(dir: &Path, enabled: bool) -> Settings {
     let marks = tw_marks::Settings {
         never_networks: vec![],
         max_bytes: 1 << 30,
+        max_all_bytes: 1 << 30,
+        max_marks: 2_000_000,
+        max_all_marks: 2_000_000,
         ..tw_marks::Settings::default()
     };
     Settings {

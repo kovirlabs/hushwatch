@@ -31,8 +31,9 @@ pub const AHEAD: i64 = 300 * SECOND;
 const WAIT: Duration = Duration::from_secs(60);
 /// Longest first line of a list's file.
 const HEAD: u64 = 4 << 10;
-/// Largest local list, in bytes.
-const LOCAL: u64 = 64 << 20;
+/// Largest local list, in bytes. There is room for 10,000 names with
+/// long texts.
+const LOCAL: u64 = 8 << 20;
 
 /// The first line of a list's file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -110,6 +111,9 @@ pub struct Fetch {
 
 /// The reason in [`crate::Status::missing`] of a list that was never there.
 pub const NEVER_FETCHED: &str = "not fetched yet";
+
+/// How the reason in [`crate::Status::missing`] begins of a list that takes too much memory.
+pub const TOO_LARGE: &str = "too large";
 
 /// Why a new list does not take the place of the last good one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +201,10 @@ fn open(p: &Path) -> Result<Option<File>, String> {
 
 /// Reads no more than `max` bytes; `None` if there are more.
 fn read(from: impl Read, max: usize) -> io::Result<Option<Vec<u8>>> {
-    let mut b = vec![];
+    read_into(vec![], from, max)
+}
+
+fn read_into(mut b: Vec<u8>, from: impl Read, max: usize) -> io::Result<Option<Vec<u8>>> {
     from.take((max as u64).saturating_add(1))
         .read_to_end(&mut b)?;
     Ok((b.len() <= max).then_some(b))
@@ -275,7 +282,10 @@ impl Store {
         }
         // Whoever can write the file says how long it is, and the reader would believe it.
         if h.bytes > self.set.max_bytes {
-            return Err("it says that it is larger than a list may be".into());
+            return Err(format!(
+                "{TOO_LARGE}: it has {} bytes, and max_bytes is {}",
+                h.bytes, self.set.max_bytes
+            ));
         }
         Ok((h, line))
     }
@@ -287,7 +297,10 @@ impl Store {
         };
         let mut f = BufReader::new(f);
         let (h, line) = self.head(&mut f, l)?;
-        let b = read(f, h.bytes).map_err(|e| format!("cannot be read: {e}"))?;
+        // Room for all of it at once: growing would leave holes in the memory. One byte more
+        // shows that there is no more.
+        let room = Vec::with_capacity(h.bytes.saturating_add(1));
+        let b = read_into(room, f, h.bytes).map_err(|e| format!("cannot be read: {e}"))?;
         let b = b.filter(|b| b.len() == h.bytes && crc32fast::hash(b) == h.crc32);
         Ok(Some((h, line, b.ok_or("its content is damaged")?)))
     }
@@ -497,6 +510,10 @@ impl Store {
 
     fn write_entries(&self, all: &[Entry]) -> Result<(), String> {
         let b = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
+        // Longer than this nobody could read it again.
+        if b.len() as u64 > LOCAL {
+            return Err(format!("the local list is full ({LOCAL} bytes)"));
+        }
         write_whole(&self.own, &format!("{}.json", local::NAME), &[&b])
     }
 
@@ -606,6 +623,20 @@ impl Store {
         if there.is_some_and(|x| x.version == v && !x.wrongly_dated(now)) {
             return Ok(None);
         }
+        // Before anything of it is read.
+        let feeds = (m.lists.all.iter()).filter(|x| x.origin == Origin::Feed && x.name != l.name);
+        let (bytes, marks) = feeds.fold((0, 0), |(b, n), x| (b + x.bytes, n + x.set.len()));
+        let (most_bytes, most_marks) = (self.set.max_all_bytes, self.set.max_all_marks);
+        let room = most_marks.saturating_sub(marks);
+        let beside = |what: &str, most: usize| {
+            format!("{TOO_LARGE}: with the other lists it is more than {what}, which is {most}")
+        };
+        if h.bytes > most_bytes.saturating_sub(bytes) {
+            return Err(beside("max_all_bytes", most_bytes));
+        }
+        if h.marks > room {
+            return Err(beside("max_all_marks", most_marks));
+        }
         // Maybe another one than a moment ago.
         let Some((h, line, b)) = self.body(l)? else {
             return Err(NEVER_FETCHED.into());
@@ -613,8 +644,21 @@ impl Store {
         let known = h.as_of(&note, now);
         let as_of = known.unwrap_or(now);
         let t = u32::try_from(as_of / SECOND).unwrap_or(0);
-        let p = parse(&b, l.format, t, &self.set, &self.never);
-        let p = p.map_err(|_| "it cannot be used with these settings")?;
+        // Its first line may say less than there is.
+        let set = Settings {
+            max_marks: self.set.max_marks.min(room),
+            ..(*self.set).clone()
+        };
+        let p = parse(&b, l.format, t, &set, &self.never).map_err(|e| match e {
+            Useless::TooManyMarks if room < self.set.max_marks => {
+                beside("max_all_marks", most_marks)
+            }
+            Useless::TooManyMarks => format!(
+                "{TOO_LARGE}: it has more marks than max_marks, which is {}",
+                self.set.max_marks
+            ),
+            Useless::Format => "it cannot be used with these settings".into(),
+        })?;
         Ok(Some(Loaded {
             name: l.name.clone(),
             origin: Origin::Feed,
@@ -623,6 +667,7 @@ impl Store {
             as_of,
             clock_wrong: known.is_none(),
             read_at: Instant::now(),
+            bytes: b.len(),
             set: p.set,
             names: p.names,
             local: vec![],

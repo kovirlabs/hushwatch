@@ -3,6 +3,7 @@
 
 mod common;
 use common::*;
+use serde_json::{Value, json};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use tw_marks::{Format, Matcher, Refusal, Settings, Store, Verdict, Wanted};
@@ -658,6 +659,105 @@ fn a_date_ahead_of_the_clock_is_not_believed() {
     assert!(!of(&l.store.load(NOW), NOW).2 && of(&l.store.load(NOW - 1), NOW).2);
 }
 
+/// Each list keeps to its limits, and all together are still too much. What does not fit is not
+/// used, is named, and comes in as soon as there is room.
+#[test]
+fn all_lists_together_have_a_limit() {
+    let two = |bytes, marks| {
+        let mut s = settings(&[("ips", Format::Addresses), ("more", Format::Addresses)]);
+        (s.max_bytes, s.max_all_bytes) = (9_000, bytes);
+        (s.max_marks, s.max_all_marks) = (400, marks);
+        store(s)
+    };
+    let take = |l: &common::Lists, name: &str, c: &str| {
+        let o = l.store.offer(name, c.as_bytes(), NOW, true).unwrap();
+        assert_eq!(o.verdict, Verdict::Taken);
+    };
+    // Once the marks are too many, and once the bytes, which are about 12 for each.
+    for l in [two(20_000, 500), two(9_000, 800)] {
+        take(&l, "ips", &ips(0, 100));
+        take(&l, "more", &ips(1000, 400));
+        let mut m = l.store.load(NOW);
+        assert_eq!(
+            (marks(&m, "ips"), marks(&m, "more")),
+            (Some(100), Some(400))
+        );
+        // It has grown: the one before stays in use, and the other one is as it was.
+        take(&l, "ips", &ips(0, 390));
+        assert_eq!(l.store.refresh(&mut m, NOW), [""; 0]);
+        assert_eq!(
+            (marks(&m, "ips"), marks(&m, "more")),
+            (Some(100), Some(400))
+        );
+        let why = m.status(NOW).missing["ips"].clone();
+        assert!(why.starts_with(tw_marks::TOO_LARGE), "{why}");
+        assert!(why.contains("max_all_"), "{why}");
+        // After a start the first in the settings comes first.
+        let fresh = l.store.load(NOW);
+        assert_eq!(
+            (marks(&fresh, "ips"), marks(&fresh, "more")),
+            (Some(390), None)
+        );
+        assert!(fresh.status(NOW).missing["more"].starts_with(tw_marks::TOO_LARGE));
+        // The other one gets smaller, and there is room.
+        take(&l, "more", &ips(1000, 20));
+        l.store.refresh(&mut m, NOW);
+        l.store.refresh(&mut m, NOW);
+        assert_eq!((marks(&m, "ips"), marks(&m, "more")), (Some(390), Some(20)));
+        assert!(m.status(NOW).missing.is_empty());
+    }
+}
+
+/// The first line says less than there is. Whoever writes the file is not believed.
+#[test]
+fn a_list_that_lies_about_its_marks_does_not_get_past_the_limit() {
+    let mut s = settings(&[("ips", Format::Addresses), ("more", Format::Addresses)]);
+    (s.max_marks, s.max_all_marks) = (400, 500);
+    let l = store(s);
+    for n in ["ips", "more"] {
+        let c = ips(0, 400);
+        l.store.offer(n, c.as_bytes(), NOW, false).unwrap();
+        let p = l.dir.path().join(format!("{n}.list"));
+        let c = std::fs::read_to_string(&p).unwrap();
+        std::fs::write(p, c.replacen("\"marks\":400", "\"marks\":1", 1)).unwrap();
+    }
+    let m = l.store.load(NOW);
+    assert_eq!((marks(&m, "ips"), marks(&m, "more")), (Some(400), None));
+    assert!(m.status(NOW).missing["more"].starts_with(tw_marks::TOO_LARGE));
+}
+
+/// The own list has a limit in bytes too, and stops growing before nobody can read it.
+#[test]
+fn the_own_list_does_not_grow_past_what_is_read() {
+    let l = store(set());
+    let p = l.dir.path().join("local.json");
+    let one = |i: usize| {
+        json!({"mark": format!("n{i}.example"), "under": false, "by": "b".repeat(290),
+            "at": 1, "why": "w".repeat(290), "until": null})
+    };
+    let all: Vec<Value> = (0..12_500).map(one).collect();
+    std::fs::write(&p, serde_json::to_vec_pretty(&all[..9_999]).unwrap()).unwrap();
+    let w = Wanted {
+        mark: "one-more.example",
+        by: "me",
+        why: "x",
+        ..Wanted::default()
+    };
+    assert_eq!(marks(&l.store.load(NOW), "local"), Some(9_999));
+    l.store.add(w, NOW).unwrap();
+    std::fs::write(&p, serde_json::to_vec_pretty(&all).unwrap()).unwrap();
+    let m = l.store.load(NOW).status(NOW).missing;
+    assert!(m["local"].contains("too large"), "{m:?}");
+    // Written without spaces it can be read, and would be longer after a change.
+    std::fs::write(&p, serde_json::to_vec(&all).unwrap()).unwrap();
+    let mut s = set();
+    s.max_local = 20_000;
+    let s = Store::open(l.dir.path(), s).unwrap();
+    let before = std::fs::read(&p).unwrap();
+    assert!(s.add(w, NOW).unwrap_err().contains("full"));
+    assert!(std::fs::read(&p).unwrap() == before);
+}
+
 /// Lists go from one matcher to another without being copied, and the numbers stay.
 #[test]
 fn lists_are_handed_over() {
@@ -734,7 +834,7 @@ fn a_file_that_says_it_is_huge_is_not_read() {
         let start = std::time::Instant::now();
         assert_eq!(l.store.version("ips"), None);
         let m = l.store.load(NOW).status(NOW).missing;
-        assert!(m["ips"].contains("larger than"), "{bytes}: {m:?}");
+        assert!(m["ips"].contains("max_bytes is"), "{bytes}: {m:?}");
         l.store.refresh(&mut running, NOW);
         assert_eq!(marks(&running, "ips"), Some(200));
         assert!(start.elapsed() < Duration::from_secs(5), "it was read");

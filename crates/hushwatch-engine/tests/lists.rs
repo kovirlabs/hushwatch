@@ -862,7 +862,7 @@ fn a_clock_that_is_behind_keeps_the_lists() {
 #[test]
 fn every_state_but_the_harmless_is_reported() {
     type Way = (&'static str, bool, fn(&mut Sim));
-    let ways: [Way; 8] = [
+    let ways: [Way; 9] = [
         ("good", false, |_| ()),
         ("empty", false, |s| s.take("feodo", FEODO)),
         ("never_fetched", true, |s| {
@@ -875,6 +875,10 @@ fn every_state_but_the_harmless_is_reported() {
         }),
         ("damaged", true, |s| {
             std::fs::write(s.set.dir.join("feodo.list"), "{}\n").unwrap();
+        }),
+        ("too_large", true, |s| {
+            (s.set.marks.max_marks, s.set.marks.max_all_marks) = (1, 1);
+            s.open();
         }),
         ("clock_wrong", true, |s| {
             s.store().unchanged("feodo", s.wall + DAY).unwrap();

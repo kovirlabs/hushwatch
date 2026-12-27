@@ -48,8 +48,8 @@ use tw_device::{Guests, time_of};
 use tw_event::{Event, clean};
 use tw_key::EntityId;
 use tw_marks::{
-    Exchange, Format, Hit, List, ListStatus, Matcher, NEVER_FETCHED, Origin, Store, Wanted, Way,
-    Worth,
+    Exchange, Format, Hit, List, ListStatus, Matcher, NEVER_FETCHED, Origin, Store, TOO_LARGE,
+    Wanted, Way, Worth,
 };
 use tw_rules::{Confidence, Detection};
 
@@ -236,18 +236,20 @@ pub enum State {
     NeverFetched,
     Gone,
     Damaged,
+    TooLarge,
     ClockWrong,
     TooOld,
     NewerOnesRefused,
 }
 
 impl State {
-    pub const ALL: [State; 8] = [
+    pub const ALL: [State; 9] = [
         State::Good,
         State::Empty,
         State::NeverFetched,
         State::Gone,
         State::Damaged,
+        State::TooLarge,
         State::ClockWrong,
         State::TooOld,
         State::NewerOnesRefused,
@@ -260,6 +262,7 @@ impl State {
             State::NeverFetched => "never_fetched",
             State::Gone => "gone",
             State::Damaged => "damaged",
+            State::TooLarge => "too_large",
             State::ClockWrong => "clock_wrong",
             State::TooOld => "too_old",
             State::NewerOnesRefused => "newer_ones_refused",
@@ -627,6 +630,10 @@ impl Book {
                     "it cannot be used ({}); {use_}",
                     missing.map_or("", |m| m.as_str())
                 )),
+                State::TooLarge => Some(format!(
+                    "the newest one is not used, {}; {use_}",
+                    missing.map_or("", |m| m.as_str())
+                )),
                 // Told below, whatever else is the matter.
                 State::ClockWrong | State::TooOld | State::NewerOnesRefused => None,
             };
@@ -687,6 +694,7 @@ impl Book {
         was_there: bool,
     ) -> State {
         match (there, missing) {
+            (_, Some(m)) if m.starts_with(TOO_LARGE) => State::TooLarge,
             (_, Some(m)) if m != NEVER_FETCHED => State::Damaged,
             (None, _) if !was_there => State::NeverFetched,
             // Somebody took it away.

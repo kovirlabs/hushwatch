@@ -39,6 +39,9 @@ fn hostile(entry: &str) -> Value {
             format: Format::ThreatfoxJson,
         }],
         max_bytes: 1 << 30,
+        max_all_bytes: 1 << 30,
+        max_marks: 2_000_000,
+        max_all_marks: 2_000_000,
         ..Settings::default()
     };
     let s = format!("{{\"query_status\": \"ok\", \"data\": [{entry}]}}");
@@ -161,6 +164,9 @@ fn main() {
         }],
         never_networks: vec![],
         max_bytes: 1 << 30,
+        max_all_bytes: 1 << 30,
+        max_marks: 2_000_000,
+        max_all_marks: 2_000_000,
         ..Settings::default()
     };
     let dir = tempfile::tempdir().expect("a folder");

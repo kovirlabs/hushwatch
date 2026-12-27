@@ -19,7 +19,7 @@ It takes its settings from the environment:
   HUSHWATCH_LISTS_NAMES        which, of: feodo sslbl-certificates sslbl-addresses
                                sslbl-ja3 (the first three)
   HUSHWATCH_LISTS_MINUTES      how often to ask for each (60; 5 at least)
-  HUSHWATCH_LISTS_MAX_MB       largest list (32)
+  HUSHWATCH_LISTS_MAX_MB       largest list (16); the engine has a limit too, max_bytes
   HUSHWATCH_LISTS_PROXY        such as http://192.0.2.1:3128 (none)
   HUSHWATCH_LISTS_CA_FILE      certificates of the authorities to believe
                                (/etc/ssl/certs/ca-certificates.crt)
@@ -84,7 +84,7 @@ fn sources() -> Result<Vec<Source>, String> {
 }
 
 fn fetcher() -> Result<Fetcher, String> {
-    let megabytes = number("MAX_MB", "32", 128)?;
+    let megabytes = number("MAX_MB", "16", 128)?;
     Fetcher::new(Settings {
         dir: var("DIR", "/lists").into(),
         sources: sources()?,

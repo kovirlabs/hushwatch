@@ -96,7 +96,8 @@ impl Default for Settings {
             dir: "/lists".into(),
             sources,
             every: Duration::from_secs(3600),
-            max_bytes: 32 << 20,
+            // As much as the engine takes in by default.
+            max_bytes: tw_marks::Settings::default().max_bytes,
             patience: Duration::from_secs(120),
             ca_file: "/etc/ssl/certs/ca-certificates.crt".into(),
             proxy: None,
@@ -184,6 +185,7 @@ impl Fetcher {
         let marks = tw_marks::Settings {
             lists: set.sources.iter().map(one).collect(),
             max_bytes: set.max_bytes,
+            max_all_bytes: set.max_bytes.max(set.marks.max_all_bytes),
             ..set.marks.clone()
         };
         let client = Client::new(&set)?;

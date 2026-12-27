@@ -70,6 +70,8 @@ pub struct Loaded {
     /// Its own date lies ahead of the clock; `as_of` is when it was read instead.
     pub(crate) clock_wrong: bool,
     pub(crate) read_at: Instant,
+    /// Length of a list from outside, as it was fetched.
+    pub(crate) bytes: usize,
     pub(crate) set: Set,
     pub(crate) names: Vec<Box<str>>,
     pub(crate) local: Vec<Entry>,

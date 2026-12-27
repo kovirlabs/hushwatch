@@ -195,6 +195,7 @@ pub(crate) fn load(
         as_of,
         clock_wrong: false,
         read_at: Instant::now(),
+        bytes: 0,
         set: out,
         names: vec![],
         local: all,
