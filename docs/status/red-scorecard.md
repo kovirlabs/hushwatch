@@ -6,7 +6,8 @@ Machine: PowerEdge R440 (VM with 24 processors, Ubuntu, kernel 7.0.0-48, rustc 1
 - `deploy/red/red-step.sh`, for the computer the owner tests from: runs the command it is given and
   writes down label, kind, addresses, start, end and exit code. Never the command or its output. It
   also compares the two clocks. The journal is plain text and can be written by hand.
-  The command is run as a program, with the caller's `umask` and `LC_ALL`.
+  The command is run as a program, with the caller's `umask` and `LC_ALL`. Addresses, targets and expected reports are
+  checked before that, by the same rules as in the program that reads the journal.
 - The crate `hushwatch-scorecard`, a program of its own with two commands. `watch` writes down, while the
   test runs, whether the engine and its sources work and when each report appears. `table` holds
   the journal against the stored reports and writes a text and a JSON file with mode 0600.
@@ -31,6 +32,7 @@ an earlier report* (the same source is not reported again for 600 s, some things
 - a status before the step and one after the time a report may take, no gap over 120 s, and no
   counter that fell (that is a restart);
 - nothing unread, waiting, lost, damaged, or dated in the future; no rule that had to forget somebody;
+- a command that was started and not broken off, by its exit code;
 - each source that counts for the step gave new lines during it, never paused for more than 120 s around it,
   and gave more afterwards; packets seen and at most 5 percent lost;
 - every report that came at that time still in the index, and each of them placed: about somebody else,
@@ -39,10 +41,16 @@ an earlier report* (the same source is not reported again for 600 s, some things
 - whatever was held back is explained by reports about others;
 - nothing left out by `ignore_sources`, unless it was given which addresses those are;
 - more than flow records, if the target may be in the red node's subnet;
-- no expected report that is unknown, or depends on what was learned.
+- for a decoy, a report that shows that very decoy touched by another computer during the step;
+- the record of devices was read;
+- no expected report that is unknown, depends on what was learned, or on what is on a list.
 
 Reports about devices name a hardware address. It is matched with the journal (`mac`), or with the record
-of devices, if exactly one device had the address during the step.
+of devices, if exactly one device had the address during the step. One with an address that is in neither counts as
+somebody else's only if the record shows that device with another address at that time.
+
+**Lists.** `list_hit`, `list_hits` and `list_trouble` are the names in the change that adds lists of known bad addresses to
+the engine. They are known here already. An engine without them shows no `lists` in its status, which counts as switched off.
 
 ## Gate results
 
@@ -53,9 +61,10 @@ of devices, if exactly one device had the address during the step.
 | Engine stopped during the step: not known, and what it read later is caught, with the true delay | pass | the same |
 | Index gone, wrong certificate authority: not known | pass | the same |
 | Reports of the real rules for host scan, port scan, both kinds of login attempts, a decoy and a first contact fit their kind and no other | pass | `cargo test -p hushwatch-scorecard --test kinds` |
-| Each piece of the proof taken away or put in doubt, 21 tests with made-up records: nothing is missed; with all pieces it is | pass | `cargo test -p hushwatch-scorecard --test proof` |
+| Each piece of the proof taken away or put in doubt, 29 tests with made-up records: nothing is missed; with all pieces it is | pass | `cargo test -p hushwatch-scorecard --test proof` |
 | A real report of a new device is matched by hardware address, and not if two devices had the address; one piece of a grown report has to fit in time and target | pass | `cargo test -p hushwatch-scorecard --test kinds` |
 | The script: no command line or output in the journal; exit code; Ctrl-C; killed; forged lines in a label; words of the shell and functions of the script are not run; addresses looked at first; under dash and bash | pass | `cargo test -p hushwatch-scorecard --test script` |
+| One list of 146 good and bad addresses, targets and names: the script (dash and bash) and the program take and refuse the same, and what is refused runs nothing and writes nothing | pass | the same |
 | Journal with bad lines, control characters, a future step, an end before the start, 5 MB | pass | `cargo test -p hushwatch-scorecard` |
 | `admin` and `owner` are refused; a folder that git does not ignore is refused | pass | `cargo test -p hushwatch-scorecard --test whole` |
 | The whole workspace: 1188 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
@@ -73,8 +82,9 @@ an index: it wrote its files with mode 0600 for the user who called it.
   tried from the container against an index; only the program outside of one was.
 - What the sensor sees is not stored. For a missed step it cannot be said whether the sensor saw it;
   only alerts of Wazuh are looked up.
-- The decoys of `deploy/decoys` send their alerts themselves, and those are not in the index. Contacts with
-  listed addresses are not compared with anything yet.
+- The decoys of `deploy/decoys` send their alerts themselves, and those are not in the index. A step with a decoy is
+  "not known" unless a report names that decoy by the address in the journal.
+- With the engine that has lists nothing was run here but the making of its reports, whose form the tests use.
 - The status counts lines, and does not tell the time of a source's newest event. A source that hands in
   old events after a break looks as if it were working. Nor does it show one file of a sensor that stands
   still while another goes on.
@@ -83,7 +93,10 @@ an index: it wrote its files with mode 0600 for the user who called it.
   addresses with the same first 48, count as near.
 - An address of the red node that neither the journal nor the record of devices has makes its reports look like those
   of another computer.
-- On a quiet network, and with sources that speak rarely, most steps without a report are "not known".
+- On a quiet network, and with sources that speak rarely, most steps without a report are "not known". One time of 30
+  seconds that holds the step, without a new line of one source, is enough for that. It was left so: nothing
+  in the status tells a quiet source from a dead one.
+- An exit code above 128, 126 or 127 can also come from the program itself. Then the step is "not known" without need.
 - `watch` learns when a report was stored only to within its pace (10 s) and the time of a search.
 - It does not read the settings of the engine: a changed `quiet_secs` and what is in `ignore_sources` have to be given.
 - A restart shows only by a gap or by counters that fall. If the engine had run for a short time
