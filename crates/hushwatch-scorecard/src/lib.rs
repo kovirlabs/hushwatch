@@ -200,19 +200,33 @@ fn trace(index: &Index, s: &Step, clock: &Clock, sensor: i64) -> Result<Trace, S
 /// Devices whose addresses are looked up. A home has fewer.
 const DEVICES: usize = 1000;
 
-/// The devices in hushwatch's record, with the addresses each had and when.
-fn devices(index: &Index) -> Vec<Device> {
-    let v = index.get("/_hushwatch/devices").ok().flatten();
-    let v = v.unwrap_or_default();
-    let list = v["list"]["devices"].as_array();
+/// The devices in hushwatch's record, with the addresses each had and when, and what
+/// is lacking in that. `off`: hushwatch keeps no such record.
+fn devices(
+    get: impl Fn(&str) -> Result<Option<Value>, String>,
+    off: bool,
+) -> (Vec<Device>, Option<String>) {
+    let lacks = |why: &str| {
+        Some(format!(
+            "hushwatch's record of devices could not be read ({why}), so a report can be about another address of the red node"
+        ))
+    };
+    let v = match get("/_hushwatch/devices") {
+        Ok(v) => v.unwrap_or_default(),
+        Err(e) => return (vec![], lacks(&e)),
+    };
+    let Some(list) = v["list"]["devices"].as_array() else {
+        let none = "it is not there now";
+        return (vec![], if off { None } else { lacks(none) });
+    };
     let micros = |v: &Value| v.as_i64()?.checked_mul(1000);
     let one = |d: &Value| {
         let mac: tw_event::Mac = d["mac"].as_str()?.parse().ok()?;
-        let whole = index.get(&format!("/_hushwatch/devices/{mac}")).ok()??;
+        let whole = get(&format!("/_hushwatch/devices/{mac}")).ok()??;
         // What a router passes on has its hardware address, and is another's.
         let own = |a: &&Value| a["how"] != "behind";
         let had = whole["addresses"].as_array()?.iter().filter(own);
-        let had = had.filter_map(|a| {
+        let had = had.map(|a| {
             let ip: IpAddr = a["address"].as_str()?.parse().ok()?;
             // It is written down when it is seen, to the millisecond.
             let to = micros(&a["to"])? + 1000;
@@ -224,11 +238,19 @@ fn devices(index: &Index) -> Vec<Device> {
         Some(Device {
             mac: mac.to_string(),
             first: micros(&d["first"])?,
-            had: had.collect(),
+            had: had.collect::<Option<_>>()?,
         })
     };
-    let list = list.into_iter().flatten().take(DEVICES);
-    list.filter_map(one).collect()
+    let all: Vec<Option<Device>> = list.iter().take(DEVICES).map(one).collect();
+    let bad = all.iter().filter(|d| d.is_none()).count();
+    let why = if bad > 0 {
+        lacks(&format!("{bad} of {} devices", list.len()))
+    } else if list.len() > DEVICES {
+        lacks(&format!("it has more than {DEVICES} devices"))
+    } else {
+        None
+    };
+    (all.into_iter().flatten().collect(), why)
 }
 
 /// Makes the card. Without the index nothing is known, and that is what it says.
@@ -251,7 +273,10 @@ pub fn card(
     let one = |s: &Step| index.and_then(|i| trace(i, s, &clock, set.sensor).ok());
     let traces: Vec<Option<Trace>> = j.steps.iter().map(one).collect();
     let status: Option<Status> = index.and_then(|i| record::status(i).ok());
-    let devices = index.map(devices).unwrap_or_default();
+    let off = status.as_ref().is_some_and(|s| s.devices.off);
+    let devices = index.map(|i| devices(|p| i.get(p), off));
+    let (devices, lacks) = devices.unwrap_or_default();
+    notes.extend(lacks.clone());
     if record.is_empty() {
         notes.push("there is no record of what hushwatch did during the test, so no step can be called missed, and it is not known when a report was stored".into());
     }
@@ -269,6 +294,7 @@ pub fn card(
         record,
         status: status.as_ref(),
         devices: &devices,
+        devices_doubt: lacks.as_deref(),
         traces: &traces,
     };
     let card = judge::judge(&known, set);
@@ -340,4 +366,49 @@ pub fn fit_folder(dir: &Path) -> Result<PathBuf, String> {
         "{} is inside a git repository ({why}). The result holds addresses of your network: use deploy/local/scorecard, or a folder outside",
         dir.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = "/_hushwatch/devices";
+    const M: &str = "00:00:5e:00:53:42";
+
+    fn both(list: Value, one: Result<Option<Value>, String>) -> (Vec<Device>, Option<String>) {
+        let get = |p: &str| match p {
+            LIST => Ok(Some(list.clone())),
+            _ => one.clone(),
+        };
+        devices(get, false)
+    }
+
+    #[test]
+    fn what_cannot_be_looked_up_about_devices_is_said() {
+        let list = json!({"list": {"devices": [{"mac": M, "first": 1000}]}});
+        let had = json!({"address": "192.0.2.66", "how": "seen", "from": 1000, "to": 2000});
+        let whole = json!({"addresses": [had]});
+        let (d, lacks) = both(list.clone(), Ok(Some(whole)));
+        assert_eq!((d.len(), d[0].had.len(), lacks), (1, 1, None));
+
+        // The list, or one of them, or a part of that.
+        for r in [Err("timeout".to_string()), Ok(None), Ok(Some(json!({})))] {
+            let (d, lacks) = devices(|_| r.clone(), false);
+            assert!(d.is_empty() && lacks.is_some(), "{r:?}");
+            assert!(both(list.clone(), r.clone()).1.is_some(), "{r:?}");
+        }
+        let odd = json!({"addresses": [{"address": "x", "how": "seen", "from": 1, "to": 2}]});
+        assert!(both(list, Ok(Some(odd))).1.is_some());
+        let odd = json!({"list": {"devices": [{"mac": "x", "first": 1}]}});
+        assert!(both(odd, Ok(None)).1.is_some());
+        let many = vec![json!({"mac": M, "first": 1}); DEVICES + 1];
+        let many = json!({"list": {"devices": many}});
+        let (_, lacks) = both(many, Ok(Some(json!({"addresses": []}))));
+        assert!(lacks.is_some_and(|l| l.contains("more than")));
+
+        // hushwatch keeps no such record: then none is missing.
+        let (_, lacks) = devices(|_| Ok(Some(json!({"about": {}}))), true);
+        assert_eq!(lacks, None);
+        assert!(devices(|_| Err("timeout".into()), true).1.is_some());
+    }
 }

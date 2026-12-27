@@ -43,13 +43,15 @@ pub enum Part {
     Habits,
     Reflex,
     Profiles,
+    /// Lists of known bad addresses, which not every version has.
+    Lists,
     /// The engine about what it reads.
     Sources,
 }
 
 /// All reports the engine can make, and by which part. A rule that is not here is one
 /// this program knows nothing about, and then it says so.
-const RULES: [(Part, &[&str]); 9] = [
+const RULES: [(Part, &[&str]); 10] = [
     (
         Part::Rules,
         &[
@@ -128,6 +130,7 @@ const RULES: [(Part, &[&str]); 9] = [
             "profile_file",
         ],
     ),
+    (Part::Lists, &["list_hit", "list_hits", "list_trouble"]),
 ];
 
 /// The part that makes this report, if it is known here.
@@ -140,7 +143,7 @@ pub fn part_of(rule: &str) -> Option<Part> {
 }
 
 /// Whether this report is always due when there is reason for it. All others depend
-/// on what was learned before, and nothing in the index shows that.
+/// on what was learned before or is on a list, and nothing in the index shows that.
 pub fn always_due(rule: &str) -> bool {
     part_of(rule) == Some(Part::Rules) && rule != "table_full"
 }
@@ -153,6 +156,9 @@ pub fn blinds(rule: &str) -> bool {
         "sensor_deaf",
         "events_missing",
         "input_unusable",
+        // More hits than there is room for, and lists that cannot be used.
+        "list_hits",
+        "list_trouble",
     ]
     .contains(&rule)
 }
@@ -234,14 +240,16 @@ const ALL: [Kind; 11] = [
     Kind {
         name: "listed-address",
         title: "Contact with a listed address",
-        rules: &["signature"],
+        // What a signature needs. Lists are held against all connections, but no
+        // step is missed because of them.
+        rules: &["list_hit", "signature"],
         late: &[],
         needs: Needs::Suricata,
-        part: Part::Rules,
+        part: Part::Lists,
         wait_secs: 600,
         only_new: false,
         slow: false,
-        note: "this version compares nothing with lists of known bad addresses; only a signature of the sensor could report it",
+        note: "a report (list_hit) needs a hushwatch that has lists of known bad addresses, with [lists] switched on; without them only a signature of the sensor could report it",
     },
     Kind {
         name: "new-device",
@@ -359,6 +367,7 @@ pub fn grows(rule: &str) -> bool {
             "device_returned",
             "device_conflict",
             "new_destination",
+            "list_hit",
         ]
         .contains(&rule)
 }
@@ -389,6 +398,7 @@ pub fn names_target(rule: &str) -> bool {
         "signature_and_host_sweep",
         "new_contact",
         "new_service",
+        "list_hit",
     ]
     .contains(&rule)
 }

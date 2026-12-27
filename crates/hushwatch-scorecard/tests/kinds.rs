@@ -53,6 +53,7 @@ fn held(journal: &str, r: &[Report], status: Option<&Status>, devices: &[Device]
         record: &Record::default(),
         status,
         devices,
+        devices_doubt: None,
         traces: &[],
     };
     let c = judge(&k, &Settings::default());

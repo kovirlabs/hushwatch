@@ -118,6 +118,7 @@ fn card(
         record,
         status: None,
         devices,
+        devices_doubt: None,
         traces: &[t],
     };
     judge(&k, set)
@@ -492,7 +493,11 @@ fn targets_that_are_names() {
     );
     // All that is given are addresses: then it is another one.
     is(
-        &held(&step("listed-address", "192.0.2.99", ""), &r, &w),
+        &held(
+            &step("listed-address", "192.0.2.99", "expect = signature"),
+            &r,
+            &w,
+        ),
         Verdict::Missed,
         "",
     );
@@ -515,7 +520,7 @@ fn one_piece_of_evidence_has_to_fit_in_all() {
         )]
     };
     let w = watched(|x, s| lines(s, "suricata", x + 200), &[]);
-    let j = step("listed-address", "192.0.2.10", "");
+    let j = step("listed-address", "192.0.2.10", "expect = signature");
     let now = [(-3000, RED, "192.0.2.20"), (5, RED, "192.0.2.10")];
     is(&held(&j, &of(2, &now), &w), Verdict::Caught, "");
     // The target at another time, and another target now.
@@ -679,4 +684,313 @@ fn a_hit_on_the_answer_is_about_the_red_node_too() {
     is(&l, Verdict::Caught, "");
     let l = held(&step("listed-address", "192.0.2.99", ""), &r, &w);
     assert_ne!(l.verdict, Verdict::Caught, "{l:#?}");
+}
+
+#[test]
+fn a_command_that_did_not_run_or_was_broken_off() {
+    let w = watched(|_, _| (), &[]);
+    let with = |e: i64| step("port-scan", "192.0.2.10", &format!("exit = {e}"));
+    for (e, why) in [
+        (126, "was not started"),
+        (127, "was not started"),
+        (129, "broken off"),
+        (130, "broken off"),
+        (137, "broken off"),
+        (143, "broken off"),
+        (255, "broken off"),
+        (-9, "broken off"),
+    ] {
+        let l = held(&with(e), &[], &w);
+        is(&l, Verdict::NotKnown, why);
+        assert!(l.why[0].contains(&format!("exit code {e}")), "{l:#?}");
+        // What was reported did take place.
+        let r = [sweep("a", 5, RED, "192.0.2.10")];
+        let l = held(&with(e), &r, &watched(|_, _| (), &[(20, "a")]));
+        is(&l, Verdict::Caught, "");
+        assert!(l.notes.join(" ").contains("with an error"), "{l:#?}");
+    }
+    for e in [1, 2, 124, 125, 128] {
+        let l = held(&with(e), &[], &w);
+        is(&l, Verdict::Missed, "");
+        assert!(l.notes.join(" ").contains("with an error"), "{l:#?}");
+    }
+    is(&held(&with(0), &[], &w), Verdict::Missed, "");
+    // It is said beside what else is in doubt.
+    let l = held(
+        &with(127),
+        &[],
+        &watched(|x, s| s.lost = (x > 0).into(), &[]),
+    );
+    is(&l, Verdict::NotKnown, "were lost");
+    is(&l, Verdict::NotKnown, "was not started");
+}
+
+/// Somebody touches the decoy that says to have this address.
+fn touch(id: &str, s: i64, from: &str, decoy: &str) -> Report {
+    let t = at(s).replace('T', " ").replace('Z', ".000000");
+    let seen = json!([{"utc_time": t, "src_host": from, "dst_host": decoy, "dst_port": 22}]);
+    let more = json!({"counted": "canary touches", "values": ["canary trap on port 22"], "evidence": seen});
+    report(id, "canary", s, &format!("addr:{from}"), more)
+}
+
+#[test]
+fn a_decoy_is_only_missed_if_that_very_one_spoke() {
+    let speaks = |x: i64, s: &mut Status| {
+        lines(s, "opencanary", if x > 0 { 2 } else { 1 });
+        lines(s, "zeek", x + 200);
+    };
+    let w = watched(speaks, &[(40, "a")]);
+    let decoy = step("decoy", "192.0.2.10", "");
+    let expected = [
+        step("other", "192.0.2.10", "expect = canary"),
+        step("port-scan", "192.0.2.10", "expect = canary, port_sweep"),
+    ];
+    // Another one spoke, or nobody knows which.
+    for r in [
+        vec![],
+        vec![touch("a", 30, "192.0.2.90", "192.0.2.30")],
+        vec![report("a", "canary", 30, "addr:192.0.2.90", json!({}))],
+    ] {
+        for j in expected.iter().chain([&decoy]) {
+            is(&held(j, &r, &w), Verdict::NotKnown, "this decoy");
+        }
+    }
+    // This one did, for another computer.
+    let r = [touch("a", 30, "192.0.2.90", "192.0.2.10")];
+    for j in expected.iter().chain([&decoy]) {
+        let l = held(j, &r, &w);
+        is(&l, Verdict::Missed, "");
+        assert_eq!(l.something_else[0].id, "a", "{l:#?}");
+    }
+    // Not of all of them, or no single address.
+    for to in ["192.0.2.10, 192.0.2.11", "192.0.2.0/24", "trap", ""] {
+        let l = held(&step("decoy", to, ""), &r, &w);
+        is(&l, Verdict::NotKnown, "this decoy");
+    }
+    // No decoy said anything at all.
+    let still = |_: i64, s: &mut Status| lines(s, "opencanary", 2);
+    let l = held(&decoy, &[], &watched(still, &[]));
+    is(&l, Verdict::NotKnown, "this decoy");
+    // At another time, by its date or by when it came.
+    for (s, came) in [(-5, 40), (70, 80), (30, 1100)] {
+        let r = [touch("a", s, "192.0.2.90", "192.0.2.10")];
+        let l = held(&decoy, &r, &watched(speaks, &[(came, "a")]));
+        assert_eq!(l.verdict, Verdict::NotKnown, "{s} {came} {l:#?}");
+    }
+    let r = [touch("a", 30, "192.0.2.90", "192.0.2.10")];
+    let l = held(&decoy, &r, &watched(speaks, &[]));
+    is(&l, Verdict::NotKnown, "this decoy");
+    // A report shortly before held nothing back, and that proves nothing here.
+    let r = [touch("a", -100, RED, "192.0.2.30")];
+    let l = held(&decoy, &r, &watched(speaks, &[]));
+    is(&l, Verdict::NotKnown, "this decoy");
+}
+
+fn device(mac: &str, had: &[(&str, i64, i64)]) -> Device {
+    let one = |(a, from, to): &(&str, i64, i64)| {
+        let s = Span::new((T + from) * SECOND, (T + to) * SECOND);
+        (a.parse().unwrap(), s)
+    };
+    Device {
+        mac: mac.into(),
+        first: T * SECOND - DAY,
+        had: had.iter().map(one).collect(),
+    }
+}
+
+#[test]
+fn a_hardware_address_that_is_not_in_the_journal() {
+    let (old, new) = ("00:00:5e:00:53:42", "00:00:5e:00:53:99");
+    let more = json!({"evidence": [{"at_micros": (T + 5) * SECOND}]});
+    let r = [report("a", "new_device", 5, &format!("mac:{new}"), more)];
+    let w = watched(|_, _| (), &[(610, "a")]);
+    let set = Settings::default();
+    let red = device(old, &[(RED, -9000, 1)]);
+    for j in [
+        step("other", "", &format!("mac = {old}")),
+        step("other", "", ""),
+    ] {
+        let hold = |d: &[Device]| with(&j, &r, &w, None, &set, d);
+        for d in [
+            vec![],
+            vec![red.clone()],
+            // The red node with another card, also if it had another address, too.
+            vec![red.clone(), device(new, &[(RED, 5, 9000)])],
+            vec![device(new, &[(RED, 5, 9000), ("192.0.2.50", 5, 9000)])],
+            // It had another one, but not then; or it is not known which.
+            vec![red.clone(), device(new, &[("192.0.2.50", -9000, -4000)])],
+            vec![red.clone(), device(new, &[])],
+        ] {
+            let l = hold(&d);
+            assert_ne!(l.verdict, Verdict::Missed, "{d:?} {l:#?}");
+            assert_eq!(l.unclear.len() + l.something_else.len(), 1, "{d:?} {l:#?}");
+        }
+        let other = device(new, &[("192.0.2.50", 5, 9000)]);
+        is(&hold(&[red.clone(), other]), Verdict::Missed, "");
+    }
+}
+
+#[test]
+fn a_record_of_devices_that_cannot_be_read() {
+    let j = Journal::read(scan().as_bytes(), |_| i64::MAX);
+    let k = Known {
+        journal: &j,
+        clock: Clock::new(&[], Some(SECOND)),
+        reports: &[],
+        blind: None,
+        record: &watched(|_, _| (), &[]),
+        status: None,
+        devices: &[],
+        devices_doubt: Some("the record of devices could not be read"),
+        traces: &[None],
+    };
+    let c = judge(&k, &Settings::default());
+    is(&c.steps[0], Verdict::NotKnown, "record of devices");
+}
+
+#[test]
+fn a_note_says_which_other_address_a_report_shows() {
+    let speaks = |x: i64, s: &mut Status| lines(s, "opencanary", if x > 0 { 2 } else { 1 });
+    let w = watched(speaks, &[(20, "a")]);
+    let j = step("decoy", "192.0.2.10", "");
+    let l = held(&j, &[touch("a", 5, RED, "192.0.2.30")], &w);
+    is(&l, Verdict::Caught, "");
+    assert!(l.reports[0].note.contains("192.0.2.30"), "{l:#?}");
+    // It is the target, or it shows none.
+    let l = held(&j, &[touch("a", 5, RED, "192.0.2.10")], &w);
+    assert_eq!(l.reports[0].note, "");
+    let bare = report("a", "canary", 5, "addr:192.0.2.66", json!({}));
+    let l = held(&j, &[bare], &w);
+    assert!(l.reports[0].note.contains("does not say"), "{l:#?}");
+    // Of the right kind, and about another one.
+    let w = watched(|_, _| (), &[(20, "a"), (20, "b")]);
+    let both = [
+        sweep("a", 5, RED, "192.0.2.20"),
+        sweep("b", 6, RED, "192.0.2.21"),
+    ];
+    let l = held(&scan(), &both, &w);
+    let notes: Vec<_> = l.something_else.iter().chain(&l.earlier).collect();
+    assert_eq!(notes.len(), 2, "{l:#?}");
+    for n in notes {
+        let to = if n.id == "a" {
+            "192.0.2.20"
+        } else {
+            "192.0.2.21"
+        };
+        assert!(n.note.contains(to), "{n:#?}");
+    }
+    // The one before, which kept this one back.
+    let w = watched(|x, s| back(s, "port_sweep", x > 0), &[]);
+    let l = held(&scan(), &[sweep("a", -100, RED, "192.0.2.20")], &w);
+    let e = l.earlier.expect("the one before");
+    assert!(e.note.contains("192.0.2.20"), "{}", e.note);
+}
+
+/// As a version of the engine with lists stores it.
+fn hit(id: &str, s: i64, host: &str, ends: [&str; 2], n: u64) -> Report {
+    let [from, to] = ends;
+    let more = json!({"counted": "connections with something on this list, certain or not",
+        "observed": n, "weight": [n], "values": ["198.51.100.7:8443 (Made Up)"],
+        "summary": format!("{host} had to do with something on the list \"feodo\""),
+        "evidence": [{"source": "zeek", "kind": "conn", "id": "C1", "ts": at(s),
+            "from": from, "to": to, "list": "feodo", "on_the_list_as": "address_port",
+            "mark": "198.51.100.7:8443", "exchange": "completed", "vote": true}]});
+    report(id, "list_hit", s, &format!("addr:{host}"), more)
+}
+
+#[test]
+fn a_listed_address_is_never_missed_for_lack_of_lists() {
+    let lists = |off: bool| {
+        move |x: i64, s: &mut Status| {
+            s.lists.off = off;
+            lines(s, "suricata", x + 200);
+        }
+    };
+    let to = "198.51.100.7";
+    let kind = step("listed-address", to, "");
+    for j in [
+        kind.clone(),
+        step("other", to, "expect = list_hit"),
+        step("listed-address", to, "expect = signature, list_hit"),
+    ] {
+        is(
+            &held(&j, &[], &watched(lists(true), &[])),
+            Verdict::NotKnown,
+            "switched off",
+        );
+        let l = held(&j, &[], &watched(lists(false), &[]));
+        is(&l, Verdict::NotKnown, "on one of the lists");
+    }
+    // Any hushwatch knows signatures.
+    let j = step("listed-address", to, "expect = signature");
+    is(
+        &held(&j, &[], &watched(lists(true), &[])),
+        Verdict::Missed,
+        "",
+    );
+
+    let w = watched(lists(false), &[(20, "a")]);
+    let ends = ["192.0.2.66 port 50000", "198.51.100.7 port 8443"];
+    let l = held(&kind, &[hit("a", 5, RED, ends, 1)], &w);
+    is(&l, Verdict::Caught, "");
+    assert_eq!(l.reports[0].note, "");
+    // Another target, another computer, and what is not shown of a long day.
+    let far = ["192.0.2.66 port 50000", "198.51.100.9 port 8443"];
+    let l = held(&kind, &[hit("a", 5, RED, far, 1)], &w);
+    is(&l, Verdict::NotKnown, "");
+    assert!(
+        l.reports.is_empty() && l.something_else.len() == 1,
+        "{l:#?}"
+    );
+    let other = ["192.0.2.90 port 50000", "198.51.100.7 port 8443"];
+    let l = held(&kind, &[hit("a", 5, "192.0.2.90", other, 1)], &w);
+    is(&l, Verdict::NotKnown, "on one of the lists");
+    let l = held(&kind, &[hit("a", -3600, RED, ends, 9)], &w);
+    is(&l, Verdict::NotKnown, "");
+    // The lists did not work, or there was no room for a report of its own.
+    for rule in ["list_trouble", "list_hits"] {
+        let r = [report("a", rule, -36_000, "network", json!({}))];
+        open(&held(&kind, &r, &w), "a", rule);
+        is(
+            &held(&scan(), &r, &watched(|_, _| (), &[(20, "a")])),
+            Verdict::Missed,
+            "",
+        );
+    }
+}
+
+#[test]
+fn a_short_step_between_two_statuses() {
+    let (from, to) = (at(7), at(20));
+    let j = format!(
+        "[step]\nlabel = x\nkind = port-scan\nsource = {RED}\ntarget = 192.0.2.10\nstart = {from}\nend = {to}\n"
+    );
+    // Zeek always has something new, and Suricata too, but for one time of 30 s.
+    for (quiet, v) in [
+        (0, Verdict::NotKnown),
+        (30, Verdict::Missed),
+        (-30, Verdict::Missed),
+    ] {
+        let two = |x: i64, s: &mut Status| {
+            lines(s, "zeek", x + 200);
+            lines(s, "suricata", x / 30 + 9 - i64::from(x > quiet));
+        };
+        let l = held(&j, &[], &watched(two, &[]));
+        is(&l, v, "");
+        let named = l.why[0].contains("nothing came from suricata");
+        assert_eq!(named, v == Verdict::NotKnown, "{l:#?}");
+    }
+}
+
+#[test]
+fn a_status_says_whether_there_are_lists() {
+    let status = |lists: Value| {
+        let v = json!({"@timestamp": at(0), "rules": {"events": 1}, "lists": lists});
+        Status::pick(&v).unwrap().lists.off
+    };
+    assert!(!status(json!({"mode": "log-only", "lists": []})));
+    assert!(status(Value::Null));
+    // As a version writes it that does not know of them.
+    let v = json!({"@timestamp": at(0), "rules": {"events": 1}});
+    assert!(Status::pick(&v).unwrap().lists.off);
 }

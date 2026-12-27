@@ -41,8 +41,13 @@ pub struct Report {
     pub whole: bool,
 }
 
+/// An address, or `ADDRESS port N` as in the reports about lists.
 fn addr(v: &Value) -> Option<IpAddr> {
-    v.as_str()?.parse().ok().map(folded)
+    let s = v.as_str()?;
+    let end = s
+        .split_once(" port ")
+        .filter(|x| x.1.parse::<u16>().is_ok());
+    end.map_or(s, |x| x.0).parse().ok().map(folded)
 }
 
 /// Follows a path with dots, but takes a name with dots first, as Zeek has them.
@@ -128,6 +133,9 @@ impl Report {
         // Each hit of a signature is an entry, and what is counted is the signatures.
         let (n, shown) = if rule.starts_with("signature") {
             (s["weight"][3].as_u64(), seen.len())
+        } else if rule == "list_hit" {
+            // The values are marks, and connections are counted.
+            (s["observed"].as_u64(), seen.len())
         } else {
             (s["observed"].as_u64(), seen.len().max(list("values").len()))
         };

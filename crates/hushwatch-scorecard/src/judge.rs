@@ -173,6 +173,8 @@ pub struct Known<'a> {
     /// The status now, which says little about earlier.
     pub status: Option<&'a Status>,
     pub devices: &'a [Device],
+    /// Why that record may lack something, if so.
+    pub devices_doubt: Option<&'a str>,
     /// For each step; `None` if it could not be asked.
     pub traces: &'a [Option<Trace>],
 }
@@ -238,7 +240,7 @@ enum Fit {
     Unnamed(String),
     /// It may belong to the step or not.
     Unclear(&'static str),
-    No(&'static str),
+    No(String),
 }
 
 /// Whether the red node did what is reported.
@@ -278,6 +280,8 @@ struct At<'a> {
     macs: Vec<String>,
     /// Addresses it had besides those in the journal.
     besides: Vec<IpAddr>,
+    /// Hardware addresses of devices that had other addresses then, and none of its.
+    elsewhere: Vec<String>,
 }
 
 /// Those that had an address of the red node during the step. If two had it, it is not
@@ -317,8 +321,15 @@ impl<'a> At<'a> {
         let own = k.devices.iter().filter(|d| macs.contains(&d.mac));
         let then = |s: &Span| s.from <= window.to && s.to >= window.from;
         let besides = own.flat_map(|d| &d.had).filter(|(_, s)| then(s));
+        let besides: Vec<IpAddr> = besides.map(|x| x.0).collect();
+        let elsewhere = k.devices.iter().filter(|d| {
+            let mut had = d.had.iter().filter(|(_, s)| then(s)).peekable();
+            let red = |a: &IpAddr| step.source.contains(a) || besides.contains(a);
+            had.peek().is_some() && !had.any(|(a, _)| red(a))
+        });
         At {
-            besides: besides.map(|x| x.0).collect(),
+            elsewhere: elsewhere.map(|d| d.mac.clone()).collect(),
+            besides,
             step,
             start,
             end,
@@ -326,6 +337,16 @@ impl<'a> At<'a> {
             until: Span::new(start.from, end.to + wait),
             kinds,
             macs,
+        }
+    }
+
+    /// Whether a report about something on a list would fit.
+    fn lists(&self) -> bool {
+        let of = |r: &str| kinds::part_of(r) == Some(Part::Lists);
+        if self.step.expect.is_empty() {
+            self.step.kind.part == Part::Lists
+        } else {
+            self.step.expect.iter().any(|r| of(r))
         }
     }
 
@@ -377,13 +398,44 @@ impl<'a> At<'a> {
         }
     }
 
+    /// What a report says about its target, if that is not simply the target.
+    fn target_note(&self, r: &Report) -> String {
+        if self.step.target.is_empty() || self.compare(r.reached()) == Same::Yes {
+            return String::new();
+        }
+        let all = addresses(r);
+        if all.is_empty() {
+            return "it does not say for certain which target".into();
+        }
+        format!(
+            "it shows {all}, which is not among the targets in the journal: another computer, or another address of the target (a decoy often knows only an inner one)"
+        )
+    }
+
+    /// Whether each target is a decoy that spoke during the step, touched by somebody
+    /// else. The lines of the decoys are counted together, so only a report shows it.
+    fn decoys_spoke(&self, k: &Known) -> bool {
+        let sure = Span::new(self.start.to, self.end.from);
+        let came = |r: &Report| {
+            let s = k.record.stored(&r.id);
+            s.is_some_and(|s| s.to >= self.until.from && s.from <= self.until.to)
+        };
+        let of = |n: &IpNet| {
+            let seen = |s: &Seen| s.ts.is_some_and(|t| sure.has(t)) && s.to.contains(&n.addr());
+            let told = |r: &Report| r.rule.ends_with("canary") && r.seen.iter().any(seen);
+            n.prefix_len() == n.max_prefix_len() && k.reports.iter().any(|r| told(r) && came(r))
+        };
+        let nets = self.step.nets().count();
+        nets > 0 && nets == self.step.target.len() && self.step.nets().all(of)
+    }
+
     /// Whether this entry is about the red node, and which target it has. A hit of a
-    /// signature can be on the question or on the answer.
+    /// signature or a list can be on the question or on the answer.
     fn piece(&self, r: &Report, s: &Seen) -> Option<Same> {
         let red = |a: &IpAddr| self.step.source.contains(a);
         let ends = || s.from.iter().chain(&s.to).copied().filter(|a| !red(a));
         let of_red = s.from.iter().any(red);
-        if r.rule.starts_with("signature") {
+        if r.rule.starts_with("signature") || r.rule == "list_hit" {
             let answers = s.to.iter().any(red) && self.compare(ends()) == Same::Yes;
             return (of_red || answers).then(|| self.compare(ends()));
         }
@@ -417,8 +469,13 @@ impl<'a> At<'a> {
                 Who::Other
             };
         }
-        if r.mac.is_some() && !self.macs.is_empty() {
-            return Who::Other;
+        // The red node can have a new one, which nobody wrote down.
+        if let Some(m) = &r.mac {
+            return if self.elsewhere.contains(m) {
+                Who::Other
+            } else {
+                Who::Unclear
+            };
         }
         let sources = r.counted == "sources" && !r.values.is_empty();
         let all = !r.seen.is_empty() && r.seen.iter().all(|s| !s.from.is_empty());
@@ -434,14 +491,8 @@ impl<'a> At<'a> {
     fn dated(&self, r: &Report) -> Option<Fit> {
         let of = |s: Same| match s {
             Same::Yes | Same::Unsaid => Fit::Yes,
-            Same::Name => {
-                let mut all: Vec<String> = r.reached().map(|a| a.to_string()).collect();
-                all.sort();
-                all.dedup();
-                all.truncate(5);
-                Fit::Unnamed(all.join(", "))
-            }
-            Same::No => Fit::No("of the right kind, but about another target"),
+            Same::Name => Fit::Unnamed(addresses(r)),
+            Same::No => another(r),
         };
         let has = |s: &&Seen| s.ts.is_some_and(|t| self.window.has(t));
         let dated = r.seen.iter().any(|s| s.ts.is_some());
@@ -467,7 +518,9 @@ impl<'a> At<'a> {
                 near.then_some(Fit::Unclear(MORE))
             }
             Some(s) => Some(of(s)),
-            None if self.window.has(r.ts) => Some(Fit::No("about something else at that time")),
+            None if self.window.has(r.ts) => {
+                Some(Fit::No("about something else at that time".into()))
+            }
             None => None,
         }
     }
@@ -478,6 +531,9 @@ impl<'a> At<'a> {
         if r.rule == "table_full" {
             let own = |k: &&Kind| k.rules.iter().any(|x| x.starts_with(of));
             return self.open() || self.kinds.iter().any(own);
+        }
+        if kinds::part_of(&r.rule) == Some(Part::Lists) {
+            return self.open() || self.lists();
         }
         let needs = |k: &&Kind| k.needs.sources().iter().any(|n| is_source(of, n));
         r.entity.starts_with("many:") || self.kinds.iter().any(needs)
@@ -512,7 +568,7 @@ impl<'a> At<'a> {
             // Whatever its date, what is wholly about another target is not of this step.
             let other = r.whole || !kinds::grows(&r.rule);
             let late = if other && self.same_target(r) == Same::No {
-                Fit::No("of the right kind, but about another target")
+                another(r)
             } else {
                 Fit::Unclear(WRONG_CLOCK)
             };
@@ -529,9 +585,9 @@ impl<'a> At<'a> {
         }
         let mut hosts = (self.step.nets()).filter(|n| n.prefix_len() == n.max_prefix_len());
         if who == Who::Red || self.step.source.iter().any(|a| r.names(*a)) {
-            Some(Fit::No("about the red node, but of another kind"))
+            Some(Fit::No("about the red node, but of another kind".into()))
         } else if hosts.any(|n| r.names(n.addr())) {
-            Some(Fit::No("names the target, and not the red node"))
+            Some(Fit::No("names the target, and not the red node".into()))
         } else {
             None
         }
@@ -554,6 +610,23 @@ impl<'a> At<'a> {
             ..plain(r, k, set, note)
         }
     }
+}
+
+/// The first addresses that were reached, as text.
+fn addresses(r: &Report) -> String {
+    let mut all: Vec<IpAddr> = r.reached().collect();
+    all.sort();
+    all.dedup();
+    let more = if all.len() > 5 { " and others" } else { "" };
+    let all: Vec<String> = all.iter().take(5).map(|a| a.to_string()).collect();
+    all.join(", ") + more
+}
+
+fn another(r: &Report) -> Fit {
+    Fit::No(format!(
+        "of the right kind, but about another target: {}",
+        addresses(r)
+    ))
 }
 
 fn plain(r: &Report, k: &Known, set: &Settings, note: &str) -> Shown {
@@ -590,6 +663,7 @@ fn part(s: &Status, p: Part) -> Option<(Learning, &'static str)> {
         Part::Habits => (s.habits, "reports about habits"),
         Part::Reflex => (s.reflex, "levels of each computer"),
         Part::Profiles => (s.profiles, "profiles of devices"),
+        Part::Lists => (s.lists, "lists of known bad addresses"),
     })
 }
 
@@ -648,18 +722,10 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
             let r = &k.reports[*i];
             let with = |note: &str| a.shown(r, k, set, note);
             match fit {
-                Fit::Yes => {
-                    let said = a.step.target.is_empty() || a.same_target(r) != Same::Unsaid;
-                    let note = if said {
-                        ""
-                    } else {
-                        "it does not say for certain which target"
-                    };
-                    reports.push(Shown {
-                        fits_also: shared(*i),
-                        ..with(note)
-                    });
-                }
+                Fit::Yes => reports.push(Shown {
+                    fits_also: shared(*i),
+                    ..with(&a.target_note(r))
+                }),
                 Fit::Unnamed(names) => unnamed.push(Shown {
                     fits_also: shared(*i),
                     ..with(&format!(
@@ -796,6 +862,7 @@ fn doubts(a: &At, k: &Known, set: &Settings, p: &mut Proof) {
         p.doubts.push(why.into());
         return;
     }
+    p.doubts.extend(k.devices_doubt.map(String::from));
     let there: HashSet<&String> = k.reports.iter().map(|r| &r.id).collect();
     let came = k.record.came(a.until);
     let gone = came.filter(|id| !there.contains(id)).count();
@@ -930,7 +997,7 @@ fn silent(
     let last = last.max_by_key(|r| (held(r) > Some(0), r.ts));
     let mut earlier = None;
     if let Some(r) = last {
-        let shown = a.shown(r, k, set, "");
+        let shown = a.shown(r, k, set, &a.target_note(r));
         if known && held(r) == Some(0) {
             // It would have been counted, so there was nothing to hold back.
             why = "a report made shortly before would have kept this one back, but the engine held nothing back at that time: it did not find it";
@@ -1037,6 +1104,22 @@ fn silent(
             },
         );
     }
+    if a.lists() {
+        let off = then
+            .or(k.status)
+            .and_then(|s| part(s, Part::Lists))
+            .is_some_and(|(l, _)| l.off);
+        let mut f = Found::new(
+            NotKnown,
+            if off {
+                "this hushwatch has no lists of known bad addresses, or they are switched off, so no report (list_hit) was due"
+            } else {
+                "whether the address was on one of the lists at that time is not in the index. And after the first report of a day about a computer and a list, there is another only when there are twice as many"
+            },
+        );
+        f.why.extend(proof.doubts.iter().cloned());
+        return f;
+    }
     if let Some(kind) = a.kinds.iter().find(|k| k.only_new) {
         if let Some((l, name)) = then.or(k.status).and_then(|s| part(s, kind.part)) {
             if l.off {
@@ -1088,11 +1171,16 @@ fn silent(
         f.why.extend(proof.doubts.iter().cloned());
         return f;
     }
-    if !known {
+    let mut doubts = proof.doubts.clone();
+    doubts.extend(a.step.exit.and_then(not_done));
+    if a.kinds.iter().any(|k| k.needs == Needs::Decoy) && !a.decoys_spoke(k) {
+        doubts.push("a decoy speaks only when it is touched, and no report shows that this decoy did so during the step: it, or the way from it, may not work".into());
+    }
+    if !doubts.is_empty() {
         return Found {
             verdict: NotKnown,
-            why: proof.doubts.clone(),
-            earlier: None,
+            why: doubts,
+            earlier,
         };
     }
     if let Some(r) = placed {
@@ -1106,6 +1194,21 @@ fn silent(
     Found {
         earlier,
         ..Found::new(Missed, why)
+    }
+}
+
+/// Whether the exit code leaves open that the step took place, as shells give it. A
+/// program can end with such a number by itself, and nobody can tell the two apart.
+fn not_done(exit: i64) -> Option<String> {
+    match exit {
+        126 | 127 => Some(format!(
+            "the command was not started (exit code {exit}), so there was perhaps nothing to report"
+        )),
+        // Some programs write down a signal as a number below zero.
+        e if !(0..=128).contains(&e) => Some(format!(
+            "the command was perhaps broken off (exit code {exit}), and it is not certain how much of the step took place"
+        )),
+        _ => None,
     }
 }
 

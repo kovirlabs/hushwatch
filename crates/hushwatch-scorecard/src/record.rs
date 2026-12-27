@@ -76,6 +76,8 @@ pub struct Status {
     pub habits: Learning,
     pub reflex: Learning,
     pub profiles: Learning,
+    /// Lists of known bad addresses. A version without them counts as off.
+    pub lists: Learning,
 }
 
 fn n(v: &Value) -> u64 {
@@ -163,6 +165,7 @@ impl Status {
             habits: off(&v["habits"], Learning::default()),
             reflex: off(&v["reflex"], Learning::default()),
             profiles: off(&v["profiles"], Learning::default()),
+            lists: off(&v["lists"], Learning::default()),
             sources: map(&v["heard"], |s| {
                 clean(s["state"].as_str().unwrap_or("unknown"), 20)
             }),
@@ -571,15 +574,8 @@ impl Record {
                 needs.join(", ")
             ));
         }
-        // A decoy speaks only when it is touched: that has to be in the step.
-        let alone = needs == ["opencanary"];
         for k in used {
-            if alone {
-                if read(last, k) <= read(first, k) {
-                    p.doubts.push("nothing came from a decoy: it does not show whether the decoy or the way from it works".into());
-                }
-                continue;
-            }
+            // A decoy speaks only when it is touched. Which one did, the lines do not say.
             if *k == "opencanary" {
                 continue;
             }
@@ -744,7 +740,7 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_decoy_proves_nothing() {
+    fn a_decoy_may_be_silent() {
         let mut v = good();
         for (i, s) in v.iter_mut().enumerate() {
             s.lines
@@ -753,7 +749,8 @@ mod tests {
         assert_eq!(doubts(&record(v.clone()), &["opencanary"]), "");
         v.iter_mut()
             .for_each(|s| *s.lines.get_mut("opencanary").unwrap() = 2);
-        assert!(doubts(&record(v), &["opencanary"]).contains("nothing came from a decoy"));
+        // Whether that means something is decided by the reports.
+        assert_eq!(doubts(&record(v), &["opencanary"]), "");
     }
 
     #[test]
