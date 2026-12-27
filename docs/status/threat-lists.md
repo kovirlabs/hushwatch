@@ -151,6 +151,7 @@ How long an event waits while such a list is replaced, 5 times each: **257 to 29
 24 faults put in on purpose, one at a time | 20 noticed at once. 3 were not and got a test: "not modified" that did not reach the store, a line believed to be done before its hit was saved, and a line that counts twice when read again. 1 changes nothing: reflex knows no sign called `list_hit` anyway | by hand
 When `start.sh` adds the service | pass | `python3 deploy/test_start.py`, on a copy with the submodules' files
 The image of the service, offline, with the limits of `compose.yml`: it starts, says for each list that nobody could be reached, and can write into a volume that the engine had mounted first | pass | `docker build -f deploy/Dockerfile --target lists .`, then `fetch` with `--network none`
+The whole workspace: fmt, clippy, 1193 passed, 1 ignored, with Docker | pass, exit 0. The run before it failed in one new test, which took a disk that stalled for a source that hangs; the test now times the question alone | `cargo test --workspace --locked -j 8`
 ARM64 | type check passes; not run | `cargo check -p hushwatch-lists -p hushwatch-engine -p tw-marks -p tw-device -p tw-reflex --all-targets --target aarch64-unknown-linux-gnu`
 
 Two mistakes were found by a review before this was published, and first proved with a test that failed:
