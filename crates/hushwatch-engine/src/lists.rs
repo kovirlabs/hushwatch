@@ -369,7 +369,7 @@ struct Day {
     /// Reports, and of these the ones with a vote.
     reports: usize,
     votes: usize,
-    /// Events for which there was no room in a report.
+    /// Hits for which there was no room in a report. An event can have one for each list.
     more: u64,
     more_told: u64,
     changed: i64,
@@ -880,10 +880,10 @@ impl Book {
             }
             h.more.push((*day, d.more));
             let text = format!(
-                "{} more events had something on a list in them on this day, beyond the {} reports for which there is room",
+                "{} more hits on lists on this day, beyond the {} reports for which there is room",
                 d.more, self.set.reports_per_day
             );
-            let counted = "events without a report of their own";
+            let counted = "hits without a report of their own";
             h.reports
                 .push(network("list_hits", *day, text, counted, d.more, vec![]));
         }

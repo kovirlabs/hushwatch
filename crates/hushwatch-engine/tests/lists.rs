@@ -521,6 +521,12 @@ fn forged_ones_do_not_hide_a_sure_one() {
     );
     let more = s.found("list_hits");
     assert_eq!((more.len(), more[0].observed), (1, 37));
+    // One event can be on two lists, and then it is two hits.
+    assert_eq!(more[0].counted, "hits without a report of their own");
+    assert!(
+        more[0].summary.starts_with("37 more hits on lists"),
+        "{more:?}"
+    );
 }
 
 /// Whoever forges senders does not get into what is certain about a machine: not its marks,
@@ -567,6 +573,14 @@ fn forged_ones_stay_apart_inside_a_report() {
     assert_eq!((d.observed, &d.weight[..]), (42, &[2][..]));
     let votes: Vec<_> = d.evidence.iter().map(|e| e["vote"].clone()).collect();
     assert_eq!(votes, [true, true, false], "{:?}", d.evidence);
+    // The index takes the new one as it is: nothing in it is less than before.
+    let doc = |d: &Detection| {
+        json!({"confidence": if d.confidence == Confidence::Low { "low" } else { "medium" },
+            "observed": d.observed, "weight": d.weight, "summary": d.summary, "values": d.values,
+            "evidence": d.evidence})
+    };
+    let kept = hushwatch_engine::keep::keep(&doc(d).to_string(), &doc(&weak)).unwrap();
+    assert_eq!(kept, hushwatch_engine::keep::Kept::New);
     // More forged ones than are remembered, and then another log tells of the first real one.
     for i in 0..100 {
         let ip = ips[usize::from(i % 40)];
