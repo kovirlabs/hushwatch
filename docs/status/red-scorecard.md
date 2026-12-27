@@ -72,6 +72,7 @@ the engine. They are known here already. An engine without them shows no `lists`
 Changes that break the code on purpose were tried one by one, 17 in the first version and 22 in the proof
 and the access checks. Six were not noticed at first. For five of them tests were added, which notice them. The
 last one only changes which of two reasons is given for "not known".
+In the third round there were 27, of which 4 were not noticed. They got a test each, and were noticed then.
 
 The container was built and started through `scorecard.sh` in a compose project of its own, without
 an index: it wrote its files with mode 0600 for the user who called it.

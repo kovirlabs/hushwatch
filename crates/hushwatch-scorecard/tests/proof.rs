@@ -763,7 +763,14 @@ fn a_decoy_is_only_missed_if_that_very_one_spoke() {
         assert_eq!(l.something_else[0].id, "a", "{l:#?}");
     }
     // Not of all of them, or no single address.
-    for to in ["192.0.2.10, 192.0.2.11", "192.0.2.0/24", "trap", ""] {
+    for to in [
+        "192.0.2.10, 192.0.2.11",
+        "192.0.2.10, trap",
+        "192.0.2.0/24",
+        "192.0.2.10/31",
+        "trap",
+        "",
+    ] {
         let l = held(&step("decoy", to, ""), &r, &w);
         is(&l, Verdict::NotKnown, "this decoy");
     }
@@ -890,7 +897,7 @@ fn a_note_says_which_other_address_a_report_shows() {
 fn hit(id: &str, s: i64, host: &str, ends: [&str; 2], n: u64) -> Report {
     let [from, to] = ends;
     let more = json!({"counted": "connections with something on this list, certain or not",
-        "observed": n, "weight": [n], "values": ["198.51.100.7:8443 (Made Up)"],
+        "observed": n, "weight": [n], "values": vec!["198.51.100.7:8443 (Made Up)"; n.min(10) as usize],
         "summary": format!("{host} had to do with something on the list \"feodo\""),
         "evidence": [{"source": "zeek", "kind": "conn", "id": "C1", "ts": at(s),
             "from": from, "to": to, "list": "feodo", "on_the_list_as": "address_port",
@@ -934,6 +941,10 @@ fn a_listed_address_is_never_missed_for_lack_of_lists() {
     let l = held(&kind, &[hit("a", 5, RED, ends, 1)], &w);
     is(&l, Verdict::Caught, "");
     assert_eq!(l.reports[0].note, "");
+    // The sensor can take the answer for the beginning.
+    let back = [ends[1], ends[0]];
+    let l = held(&kind, &[hit("a", 5, RED, back, 1)], &w);
+    is(&l, Verdict::Caught, "");
     // Another target, another computer, and what is not shown of a long day.
     let far = ["192.0.2.66 port 50000", "198.51.100.9 port 8443"];
     let l = held(&kind, &[hit("a", 5, RED, far, 1)], &w);
@@ -947,6 +958,9 @@ fn a_listed_address_is_never_missed_for_lack_of_lists() {
     is(&l, Verdict::NotKnown, "on one of the lists");
     let l = held(&kind, &[hit("a", -3600, RED, ends, 9)], &w);
     is(&l, Verdict::NotKnown, "");
+    let more = hit("a", -3600, RED, far, 2);
+    assert!(!more.whole, "one of two connections is shown");
+    open(&held(&kind, &[more], &w), "a", "");
     // The lists did not work, or there was no room for a report of its own.
     for rule in ["list_trouble", "list_hits"] {
         let r = [report("a", rule, -36_000, "network", json!({}))];
