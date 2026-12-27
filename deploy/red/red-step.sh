@@ -55,22 +55,72 @@ within = $within"
 }
 
 # An entry with an address that cannot be read would be lost with its step.
-address() {
-  case $1 in
-    *[!0-9.]*)
-      case $1 in
-        *[!0-9a-fA-F:.]* | *:::* | *::*::* | *:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]*) return 1 ;;
-        *::* | *:*:*:*:*:*:*:*) return 0 ;;
-      esac
-      return 1 ;;
-  esac
+# These follow src/journal.rs in hushwatch-scorecard; tests/script.rs has a list for both.
+quad() {
+  case $1 in *[!0-9.]* | *..* | .* | *.) return 1 ;; esac
   parts=0
-  for part in $(echo "$1." | tr . ' '); do
+  for part in $(echo "$1" | tr . ' '); do
     case $part in ????* | 0?*) return 1 ;; esac
     [ "$part" -le 255 ] || return 1
     parts=$((parts + 1))
   done
-  [ "$parts" = 4 ] && case $1 in *..* | .* | *.) return 1 ;; esac
+  [ "$parts" = 4 ]
+}
+
+address() {
+  case $1 in *:*) ;; *) quad "$1"; return ;; esac
+  # The end can be written as an IPv4 address, which has the place of two groups.
+  case $1 in
+    *.*)
+      quad "${1##*:}" || return 1
+      set -- "${1%:*}:0:0" ;;
+  esac
+  case $1 in *[!0-9a-fA-F:]* | *:::* | *::*::*) return 1 ;; esac
+  case $1 in
+    *::*) before=${1%%::*} after=${1#*::} least=0 most=7 ;;
+    *) before=$1 after='' least=8 most=8 ;;
+  esac
+  case $before in :* | *:) return 1 ;; esac
+  case $after in :* | *:) return 1 ;; esac
+  groups=0
+  for group in $(echo "$before:$after" | tr : ' '); do
+    case $group in ?????*) return 1 ;; esac
+    groups=$((groups + 1))
+  done
+  [ "$groups" -ge "$least" ] && [ "$groups" -le "$most" ]
+}
+
+# An address, a network or a name.
+target() {
+  case $1 in
+    */*)
+      address "${1%/*}" || return 1
+      bits=${1##*/}
+      case $bits in '' | *[!0-9]* | ????* | 0?*) return 1 ;; esac
+      case $1 in *:*) [ "$bits" -le 128 ] ;; *) [ "$bits" -le 32 ] ;; esac
+      return ;;
+  esac
+  address "$1" && return 0
+  case $1 in
+    *[!0-9A-Za-z._-]*) return 1 ;;
+    *[A-Za-z]*) [ ${#1} -le 253 ] ;;
+    *) return 1 ;;
+  esac
+}
+
+rule() {
+  case $1 in *[!0-9a-z_]*) return 1 ;; esac
+  [ ${#1} -le 64 ]
+}
+
+# Each of a list with commas.
+each() { # check most list problem
+  count=0
+  for one in $(echo "$3" | tr ',' ' '); do
+    "$1" "$one" || fail "$4"
+    count=$((count + 1))
+  done
+  [ "$count" -le "$2" ] || fail "$4 (at most $2 of them)"
 }
 
 step() {
@@ -96,9 +146,9 @@ step() {
   line target "$target" 1000
   line expect "$expect" 300
   [ -n "$(echo "$source" | tr -d ', ')" ] || fail "the address of this computer is missing (-s, or RED_SOURCE)"
-  for one in $(echo "$source" | tr ',' ' '); do
-    address "$one" || fail "the address of this computer (-s, or RED_SOURCE) is not an address such as 192.0.2.66"
-  done
+  each address 256 "$source" "the address of this computer (-s, or RED_SOURCE) is not an address such as 192.0.2.66"
+  each target 256 "$target" "a target (-t) is an address, a network such as 192.0.2.0/24 or a name, without a port, a range or a link"
+  each rule 32 "$expect" "an expected report (-e) is a name such as port_sweep"
   for one in $(echo "$mac" | tr ',' ' '); do
     case $one in
       [0-9a-fA-F][0-9a-fA-F][:-][0-9a-fA-F][0-9a-fA-F][:-][0-9a-fA-F][0-9a-fA-F][:-][0-9a-fA-F][0-9a-fA-F][:-][0-9a-fA-F][0-9a-fA-F][:-][0-9a-fA-F][0-9a-fA-F]) ;;

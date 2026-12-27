@@ -113,7 +113,10 @@ fn target(s: &str) -> Option<Target> {
         return Some(Target::Net(folded(a).into()));
     }
     if let Ok(n) = s.parse::<IpNet>() {
-        return Some(Target::Net(n.trunc()));
+        // As in an address, no zero stands before a number.
+        let bits = s.rsplit_once('/').map_or("", |x| x.1);
+        let plain = bits == "0" || !bits.starts_with('0');
+        return plain.then(|| Target::Net(n.trunc()));
     }
     let fits = |c: char| c.is_ascii_alphanumeric() || "-._".contains(c);
     // What is all digits and dots was meant to be an address.
