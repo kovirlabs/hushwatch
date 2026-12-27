@@ -340,6 +340,7 @@ Red tests (journal, watch and table; guide in `deploy/red/README.md`):
 ```
 cargo test -p hushwatch-scorecard                       # about 2 minutes: the engine tells its status every 30 s
 cargo test -p hushwatch-scorecard --test kinds          # reports as the real rules make them, no index
+cargo test -p hushwatch-scorecard --test proof         # what "missed" needs, one piece at a time
 cargo test -p hushwatch-scorecard --test script         # the script for the red node
 cargo run -p hushwatch-scorecard -- help
 ```

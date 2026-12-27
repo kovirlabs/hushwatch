@@ -6,6 +6,7 @@ Machine: PowerEdge R440 (VM with 24 processors, Ubuntu, kernel 7.0.0-48, rustc 1
 - `deploy/red/red-step.sh`, for the computer the owner tests from: runs the command it is given and
   writes down label, kind, addresses, start, end and exit code. Never the command or its output. It
   also compares the two clocks. The journal is plain text and can be written by hand.
+  The command is run as a program, with the caller's `umask` and `LC_ALL`.
 - The crate `hushwatch-scorecard`, a program of its own with two commands. `watch` writes down, while the
   test runs, whether the engine and its sources work and when each report appears. `table` holds
   the journal against the stored reports and writes a text and a JSON file with mode 0600.
@@ -19,14 +20,29 @@ seconds, and no report says when it was stored: `@timestamp` is the time of the 
 clock of what saw it. After the test nothing in the index could show that the engine or a sensor was
 working during a step. So without a record of the watch, "missed" is never said.
 
-**Results.** Besides caught, missed and not known there are three that are neither: *covered by
+**Results.** Besides caught, missed and not known there are four that are neither: *reported, target
+unclear* (the journal has a name, the report an address), *covered by
 an earlier report* (the same source is not reported again for 600 s, some things only once),
 *caught, or another step* (steps that overlap) and *still learning*. They are counted apart.
 
-**"Missed" needs all of this:** clocks compared, or the difference stated; a status before the step and
-one after the time a report may take; no gap over 120 s and no restart between them; nothing
-unread, waiting or lost; the needed source heard, with new lines after the step; packets seen
-and at most 5 percent lost; every report that came at that time still in the index.
+**"Missed" is the exception, and needs all of this:**
+
+- clocks compared, or the difference stated;
+- a status before the step and one after the time a report may take, no gap over 120 s, and no
+  counter that fell (that is a restart);
+- nothing unread, waiting, lost, damaged, or dated in the future; no rule that had to forget somebody;
+- each source that counts for the step gave new lines during it, never paused for more than 120 s around it,
+  and gave more afterwards; packets seen and at most 5 percent lost;
+- every report that came at that time still in the index, and each of them placed: about somebody else,
+  of another kind, or about another target. One of an unknown rule, without a source or with a date
+  that does not fit leaves it open;
+- whatever was held back is explained by reports about others;
+- nothing left out by `ignore_sources`, unless it was given which addresses those are;
+- more than flow records, if the target may be in the red node's subnet;
+- no expected report that is unknown, or depends on what was learned.
+
+Reports about devices name a hardware address. It is matched with the journal (`mac`), or with the record
+of devices, if exactly one device had the address during the step.
 
 ## Gate results
 
@@ -37,12 +53,16 @@ and at most 5 percent lost; every report that came at that time still in the ind
 | Engine stopped during the step: not known, and what it read later is caught, with the true delay | pass | the same |
 | Index gone, wrong certificate authority: not known | pass | the same |
 | Reports of the real rules for host scan, port scan, both kinds of login attempts, a decoy and a first contact fit their kind and no other | pass | `cargo test -p hushwatch-scorecard --test kinds` |
-| The script: no command line or output in the journal; exit code; Ctrl-C; killed; forged lines in a label | pass | `cargo test -p hushwatch-scorecard --test script` |
+| Each piece of the proof taken away or put in doubt, 21 tests with made-up records: nothing is missed; with all pieces it is | pass | `cargo test -p hushwatch-scorecard --test proof` |
+| A real report of a new device is matched by hardware address, and not if two devices had the address; one piece of a grown report has to fit in time and target | pass | `cargo test -p hushwatch-scorecard --test kinds` |
+| The script: no command line or output in the journal; exit code; Ctrl-C; killed; forged lines in a label; words of the shell and functions of the script are not run; addresses looked at first; under dash and bash | pass | `cargo test -p hushwatch-scorecard --test script` |
 | Journal with bad lines, control characters, a future step, an end before the start, 5 MB | pass | `cargo test -p hushwatch-scorecard` |
-| The whole workspace: 1164 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
+| `admin` and `owner` are refused; a folder that git does not ignore is refused | pass | `cargo test -p hushwatch-scorecard --test whole` |
+| The whole workspace: not yet run on this version | pass | `cargo test --workspace --locked --no-fail-fast` |
 
-17 changes that break the code on purpose were tried one by one. The tests noticed 16. For the last one,
-a report about an account whose evidence is missing, a test was added, which notices it.
+Changes that break the code on purpose were tried one by one, 17 in the first version and 22 in the proof
+and the access checks. Six were not noticed at first. For five of them tests were added, which notice them. The
+last one only changes which of two reasons is given for "not known".
 
 The container was built and started through `scorecard.sh` in a compose project of its own, without
 an index: it wrote its files with mode 0600 for the user who called it.
@@ -55,12 +75,24 @@ an index: it wrote its files with mode 0600 for the user who called it.
   only alerts of Wazuh are looked up.
 - The decoys of `deploy/decoys` send their alerts themselves, and those are not in the index. Contacts with
   listed addresses are not compared with anything yet.
+- The status counts lines, and does not tell the time of a source's newest event. A source that hands in
+  old events after a break looks as if it were working. Nor does it show one file of a sensor that stands
+  still while another goes on.
+- That the sensor sees traffic inside of a subnet is not checked. Only if there are nothing but flow records is such
+  a step left open. The size of the subnets is not known: IPv4 addresses with the same first 16 bits, and IPv6
+  addresses with the same first 48, count as near.
+- An address of the red node that neither the journal nor the record of devices has makes its reports look like those
+  of another computer.
+- On a quiet network, and with sources that speak rarely, most steps without a report are "not known".
 - `watch` learns when a report was stored only to within its pace (10 s) and the time of a search.
-- It does not read the settings of the engine: a changed `quiet_secs` has to be given.
-- A restart shorter than 120 s shows only by counters that go down. If the engine had run for a short time
-  before, they may not. It then has read everything all the same, as the files wait for it.
-- What is only reported when new, and what takes days, is never called missed.
-- Which reports fit which kind is a table in `src/kinds.rs`, and has to follow the rules of the engine.
+- It does not read the settings of the engine: a changed `quiet_secs` and what is in `ignore_sources` have to be given.
+- A restart shows only by a gap or by counters that fall. If the engine had run for a short time
+  before, they may not. It then has read everything all the same, as the files wait for it, but has
+  forgotten what it had reported.
+- If a sensor's clock is wrong by chance so that a report fits another step, it is shown as caught there.
+- What is only reported when new or depends on what was learned, and what takes days, is never called missed.
+- Which reports fit which kind is a table in `src/kinds.rs`, and has to follow the rules of the engine. A rule that
+  is missing there is called unknown, and never missed.
 - A report that a signature joined with another finding was not made in a test here.
 - The files are private (mode 0600) on Linux and macOS only. Building for aarch64 and Windows was not
   tried: this machine has no C compiler for them.

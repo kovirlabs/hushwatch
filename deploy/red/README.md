@@ -13,8 +13,13 @@ The red node cannot reach hushwatch, and should not. You carry one file from it 
 
 - **On hushwatch's machine**, with hushwatch running: `deploy/scorecard.sh build`
 - **On the red node**: copy `deploy/red/red-step.sh` there. It needs only `sh`.
-- In `deploy/engine/engine.toml`, the red node's address must be in `internal` and not
-  in `ignore_sources`. Otherwise its scans are not looked at.
+- The red node's address has to count as inside, or its scans are not looked at. As it comes,
+  hushwatch takes `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` and `fe80::/10` for
+  inside, and `deploy/engine/engine.toml` has no line for it. Only if the red node has another address,
+  add a section there with all your networks, as it replaces the list above:
+  `[rules]`, and below it `internal = ["192.168.0.0/16", "203.0.113.0/24"]`.
+- Its address must not be in `ignore_sources` there. If that has other addresses, see
+  `--ignore-sources` below.
 - Let both computers set their clocks from the network, if the red node may do that.
 
 ## Each time
@@ -56,8 +61,12 @@ a password into the label either.
 | `-l` | a label, for you |
 | `-k` | the kind of step, see below |
 | `-s` | address of the red node, or several with commas; or `RED_SOURCE` |
-| `-t` | targets: addresses, networks such as `192.0.2.0/24` or names, with commas. Reports know addresses, so give those |
+| `-m` | hardware address of the red node (or `RED_MAC`), such as `00:00:5e:00:53:42`. Some reports about devices name only that. Without it, hushwatch's own record of devices is asked who had the address |
+| `-t` | targets: addresses, networks such as `192.0.2.0/24` or names, with commas. Reports know addresses, so give those: a name cannot be compared |
 | `-e` | only if you expect a certain report: its name, such as `port_sweep`. Then only that one counts as caught |
+
+The command is a program with its arguments. Words of the shell, such as `cd` or `|`, need
+`sh -c '...'`. It gets your own settings (`umask`, `LC_ALL`), not those of the script.
 
 Leave **ten minutes between two steps of the same kind**. After a report, hushwatch is
 quiet about the same source for that long, even if the next target is another one.
@@ -85,8 +94,8 @@ put them into a repository.
 | `login-attempts` | `spraying`, `stuffing` | from 8 accounts, or 8 sources for one account, in ten minutes. Needs logs of the target in Wazuh |
 | `decoy` | `canary` | the decoys of `deploy/decoys` send their alerts themselves, and those are not in the index: look there too |
 | `listed-address` | `signature` | this version compares nothing with lists of bad addresses. Only a signature of the sensor could report it |
-| `new-device` | `new_device`, `device_returned` | |
-| `new-connection` | `new_contact`, `new_service` | only after 14 days of learning |
+| `new-device` | `new_device`, `device_returned` | these name only the hardware address, see `-m` |
+| `new-connection` | `new_contact` | only after 14 days of learning. `new_service` does not fit: it tells who answered, and not who asked. It is listed, and you decide |
 | `regular-contact` | `regular_contact` | takes days; off by default |
 | `slow-upload` | `slow_upload`, `slow_upload_udp` | takes days; off by default |
 | `log-message` | `new_message`, `rare_message` | only after 14 days of learning |
@@ -101,10 +110,21 @@ The limits are those of the settings as they come. A report that joins one of th
 | --- | --- |
 | caught | a report fits by address, time and kind |
 | caught, or another step | the steps overlap, and the report fits another one just as well |
+| reported, target unclear | a report fits, and the journal has the target by name only (or none of its addresses fits, and there is a name, too). The report's address is shown: is it your target? |
 | covered by earlier report | the same was reported a short time before, or is only told once. No second report was due, and whether this step alone would have been reported is not known |
 | still learning | that part of hushwatch needs days to learn what is usual, and they were not over |
-| MISSED | hushwatch was seen working before, during and after the step, had read everything of that time, and reported nothing that fits |
+| MISSED | hushwatch was seen working before, during and after the step, with new lines from each source it needs, had read everything of that time, and reported nothing that fits. Nothing came that could not be placed |
 | not known | none of the others can be said; the reason is given |
+
+MISSED is only said if nothing speaks against it. So "not known" is common, for example if a report came
+that does not say who it is about, if a sensor's clock seems wrong, if a source had nothing new for two
+minutes, if hushwatch was started again, or if a report was held back and it cannot be seen of whom.
+The reason is with the step, and such reports are listed under "came at that time, and may belong to the
+step or not".
+
+A step with `-e` for a report that depends on what was learned before (all but `canary`, `spraying`,
+`stuffing`, `host_sweep`, `port_sweep`, `late_events`, `signature` and those joined with a signature), or that this program does
+not know, is never called missed.
 
 "Something else was reported" lists reports about the same computers at that time which do not fit.
 They do not count as caught. Reports about the red node without any step are at the end.
@@ -119,9 +139,17 @@ With each report are up to three times, each from–to, as exact as the clocks a
 A time below zero means that the clocks are not known well enough, or that it was
 something else.
 
-**What it cannot tell:** whether the sensor saw a step that was missed. What the sensor sees is
-not stored, only reports and the alerts of Wazuh. If an alert shows the red node at that time, the
-table says so.
+**What it cannot tell:**
+
+- Whether the sensor saw a step that was missed. What the sensor sees is not stored, only reports and
+  the alerts of Wazuh. If an alert shows the red node at that time, the table says so. The sensor may
+  be placed where it does not see traffic between two computers of one subnet. If there are only
+  flow records of a router, such a step is not known.
+- Whether new lines of a source are really new. hushwatch counts lines and does not tell how old the
+  events in them are. A source that hands in old ones after a break looks as if it were working.
+- Whether one of several files of the same sensor stands still while others go on.
+- Whether the red node has another address that is neither in the journal nor in hushwatch's
+  record of devices. A report about that one counts as about another computer.
 
 ## The journal by hand
 
@@ -143,7 +171,7 @@ start = 2026-12-27T10:05:00Z
 end = 2026-12-27T10:05:42Z
 ```
 
-`expect` and `exit` are optional. A line that begins with `#` is ignored. A step with a line that makes
+`expect`, `exit` and `mac` are optional. A line that begins with `#` is ignored. A step with a line that makes
 no sense is not used: it is shown as "not known", with the number of the line. `[begun]` is
 written before the command runs, so that a step is not lost if the red node is switched off
 meanwhile; to use such a step, write a `[step]` for it with the same `id` and an `end`.
@@ -154,7 +182,11 @@ meanwhile; to use such a step, write a `[step]` for it with the same `id` and an
 
 - `--clocks-within 5`: you did not compare the clocks, but know that they differ by at most 5 seconds.
 - `--quiet-secs`: if you changed `quiet_secs` under `[rules]`.
+- `--ignore-sources 192.0.2.200,192.0.2.201`: what `ignore_sources` in `[rules]` has. hushwatch only
+  counts what it left out, and not of whom. Without this option no step is called missed while that count
+  grows.
 - `--wait`: how many seconds after a step a report may come, if you do not want to wait for the usual time.
 
-The program signs in as `reader`, who can only read, and refuses a user who can do more. It checks the
+The program signs in as `reader`, who can only read, and refuses `admin`, `engine` and `owner`. Results
+are only written where git ignores them, or outside of a repository. It checks the
 certificate of the index. Nothing in hushwatch reads its results.
