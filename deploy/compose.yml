@@ -145,6 +145,22 @@ services:
       timeout: 5s
       start_period: 30s
 
+  # What hushwatch reported of a test of your own network. Not a service: it is
+  # started by ./scorecard.sh, only reads the index, and ends.
+  scorecard:
+    <<: *hardened
+    profiles: [scorecard]
+    restart: "no"
+    init: true
+    networks: [hushwatch]
+    build: { context: .., dockerfile: deploy/Dockerfile, target: scorecard }
+    image: hushwatch/scorecard:local
+    mem_limit: 512m
+    volumes:
+      - ./local/scorecard:/scorecard
+      - ./local/certs/ca.pem:/run/secrets/ca.pem:ro
+      - ./local/secrets/reader_password:/run/secrets/reader_password:ro
+
   # The stock Wazuh dashboard (Node), for comparison: ./start.sh --dashboard
   dashboard:
     <<: *common
