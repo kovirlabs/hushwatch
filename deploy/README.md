@@ -556,17 +556,20 @@ docker compose --project-directory deploy exec engine cat /data/status.json
 | `empty` | in use, and there is nothing on it. **For Feodo Tracker this can be right**: abuse.ch says that it has been empty since the botnets on it were taken down |
 | `never_fetched` | there never was one: `lists` is not running, or does not get through |
 | `too_old` | its source has not confirmed it for 48 hours. It is still used |
+| `clock_wrong` | its date lies ahead of the clock of this machine, so nobody knows how old it is: the clock is wrong, or was during the fetch. It is still used, as if it were from now, and this ends with the next fetch by the right clock |
 | `newer_ones_refused` | the last one fetched was not taken, for example because it is much smaller; the one before is still used |
 | `damaged`, `gone` | its file cannot be used, or was taken away. What the engine has in memory is still used until it is started again |
+| `too_large` | the newest one is larger than one list may be, or does not fit beside the others. The one before is still used, if there is one |
 
 `fetching` beside it says when it was last asked for, when that worked, and what was wrong. All but `good`
 and `empty` are also reported once a day, as `list_trouble`; that a list was never fetched, only after an hour.
+A list that is old is reported as that too, whatever else is the matter with it.
 
 | `rule` | Meaning |
 | --- | --- |
-| `list_hit` | a machine had to do with something on a list: which machine, which list, which mark, how many connections. Once for a machine, list and day. `medium` if it called out and the two really talked and the mark is of a kind that is worth a vote; otherwise `low`, with the reason |
-| `list_hits` | how many there was no room for, after 50 of a day. Those with `low` have room of their own |
-| `list_trouble` | a list cannot be used, is old, or its source does not give it out |
+| `list_hit` | a machine had to do with something on a list: which machine, which list, which mark, how many connections. Once for a machine, list and day. `medium` if it called out and the two really talked and the mark is of a kind that is worth a vote; otherwise `low`, with the reason. In a `medium` one the text, the first `values` and the first events are of the certain connections; those that prove little are a number of their own, and their `values` say so. `observed` counts both, `weight` only the certain ones |
+| `list_hits` | how many hits there was no room for, after 50 of a day. Those with `low` have room of their own |
+| `list_trouble` | a list cannot be used, is gone, too large or old, a newer one was refused, its date cannot be right, or its source does not give it out |
 
 A report is told again when there are twice as many, when a `low` one becomes `medium`, and once the day (in UTC) is over.
 
@@ -610,6 +613,12 @@ Keep in mind:
   `/data/lists/local.json`. If `[lists]` is switched off, the first is removed at the next start, and
   your list stays. **Going back to an engine from before this**: take `[lists]` out of `engine.toml` first; an
   older one does not start with it.
+- **Memory:** a list has at most 16 MiB and 300,000 marks, and all together 32 MiB and 600,000 (`max_bytes`, `max_marks`,
+  `max_all_bytes` and `max_all_marks` under `[lists.marks]`). Used up, and with your own list at 10,000 entries, they took 175 MB at most
+  while all were replaced at once, without the rest of the engine (`runs/r440-vm/2026-12-27-lists-memory.json`). The engine may
+  use 512 MB (`mem_limit` in `compose.yml`), so raise that with them. For a list of more than 16 MiB `lists` needs
+  `HUSHWATCH_LISTS_MAX_MB` in its `environment` too.
+- **If the clock was wrong during a fetch**, `lists` waits its usual pause again from when it sees that, and says so in its log.
 - To stop fetching, empty `HW_LISTS` and run
   `docker compose --project-directory deploy --profile lists rm -sf lists`. The lists stay, and get `too_old`.
 

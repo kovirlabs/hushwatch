@@ -298,12 +298,13 @@ cargo test -p hushwatch-engine --test reflex --test reflex_run   # what may vote
 cargo test -p tw-rules --test single                  # what the rules say about one event to reflex
 ```
 
-Threat lists (fetched where hushwatch runs, never put into this repo; nothing calls it yet):
+Threat lists (fetched where hushwatch runs, never put into this repo; `[lists]` in the engine, log only, off by default):
 
 ```
 cargo test -p tw-marks                                # formats, strength, a week against 1,000,000 entries, kill -9
 ROUNDS=400 cargo test -p tw-marks --test store killed # more kills
 cargo run --release -p tw-marks --example cost -- MACHINE     # time of an event, memory
+cargo run --release -p hushwatch-engine --example lists_memory -- MACHINE   # most memory while all lists are replaced
 cargo run -p tw-marks                                 # look at a list, take one, change the own list
 ```
 

@@ -118,6 +118,14 @@ are needed are kept, each no longer than `max_line`; the rest is skipped, whatev
 The list and its checksum are one file, replaced in one step. A damaged one is not used and
 is named in `missing`; who runs already keeps what he has in memory.
 
+All lists from outside together have a limit too, `max_all_bytes` and `max_all_marks`. One that does not
+fit beside the others is not used and is named in `missing`, beginning with `too large`; the one
+before stays in memory. After a start they are taken in the order of the settings. The own list has at most 8 MiB.
+
+**Times:** `NAME.note` has when the source last confirmed the list, and which list it means. A time
+that lies more than five minutes ahead of the clock is not believed (`clock_wrong`): the list counts as if it
+were from the moment it was read, until somebody confirms it with a clock that is right.
+
 A reader with more rights than the writer opens the folder with `Store::reading`. It makes
 nothing there, takes in no file but a plain one, and no more of it than `max_bytes`, whatever the
 file says of itself. `Matcher::lists` and `take` hand lists from one matcher to another, so that a

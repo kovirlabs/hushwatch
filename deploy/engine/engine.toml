@@ -229,6 +229,8 @@ consume = true
 # never_networks = ["198.51.100.7/32"]   # put your own public address here. This REPLACES the
 #   default, which has the public resolvers: copy it from crates/tw-marks/src/config.rs
 # never_names = ["example.org"]          # besides the popular names it knows
+# max_all_bytes = 33554432      # of all lists together, and max_all_marks = 600000. More needs a
+#   larger mem_limit in compose.yml: old and new ones are in memory together
 # [lists.marks.feed]            # what a hit is worth: vote, watch or off
 # domain = "watch"
 
