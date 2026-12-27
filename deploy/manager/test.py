@@ -138,6 +138,35 @@ def over_udp(name, lines):
     return [a for a in map(json.loads, text.splitlines()) if a.get("location") == "127.0.0.1"]
 
 
+def cost_of_long_lines(name, count=3):
+    """Seconds of processor time that the manager needs for a few very long lines, and how
+    many of them it took in. Its threads work side by side, so a clock would show less."""
+    # Nearly as much as one UDP packet holds. The end matters: a line without these two
+    # characters is passed over at once.
+    line = "Dec 26 09:15:00 GW-Name " + "x" * 65000 + "%-"
+    code = ("import socket,sys,time\nline=sys.stdin.read().encode()\n"
+            "def cpu():\n"
+            " f=open('/proc/'+sys.argv[2]+'/stat').read().rsplit(')',1)[1].split()\n"
+            " return (int(f[11])+int(f[12]))/100\n"
+            "def events():\n"
+            " for l in open('/var/ossec/var/run/wazuh-analysisd.state'):\n"
+            "  if l.startswith('events_processed='):\n"
+            "   return int(l.split('=')[1].strip().strip(chr(39)))\n"
+            "time.sleep(6)\ns=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\nbefore=cpu(); e=events()\n"
+            "for _ in range(int(sys.argv[1])):\n s.sendto(b'<13>'+line,('127.0.0.1',514)); time.sleep(0.1)\n"
+            "last=-1\nend=time.monotonic()+90\n"
+            "while time.monotonic()<end:\n"
+            " time.sleep(6)\n"
+            " if cpu()-last<0.3: break\n"
+            " last=cpu()\n"
+            "print(cpu()-before, events()-e)\n")
+    pid = docker("exec", name, "sh", "-c", "ls /var/ossec/var/run/wazuh-analysisd-*.pid")
+    pid = re.search(r"-(\d+)\.pid", pid)[1]
+    said = docker("exec", "-i", name, "/var/ossec/framework/python/bin/python3", "-c", code, str(count), pid, data=line)
+    seconds, events = said.split()
+    return float(seconds), int(events)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--name", default="hw-fw-test-manager")
@@ -171,6 +200,11 @@ def main():
                 more = [a["rule"]["id"] for a in over_udp(args.name, [drops] * 200)[before:]]
                 check(f"a burst of {rule} makes no alert of a higher level", more == [rule] * 200,
                       f"{len(more)} alerts, rules {sorted(set(more))}")
+            # Wazuh's decoder for Cisco FTD firewalls needs seconds for each such line.
+            count = 3
+            seconds, taken = cost_of_long_lines(args.name, count)
+            check("very long lines do not hold the manager up", taken >= count and seconds < 1.5,
+                  f"{seconds:.1f} s of processor time for {taken} of {count} lines")
             if args.alerts:
                 keep = [a for a in stored if a["rule"]["id"].startswith("1006")]
                 args.alerts.write_text("".join(json.dumps(a, separators=(",", ":")) + "\n" for a in keep))

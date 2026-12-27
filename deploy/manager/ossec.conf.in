@@ -60,6 +60,10 @@
     <decoder_dir>ruleset/decoders</decoder_dir>
     <rule_dir>ruleset/rules</rule_dir>
     <rule_exclude>0215-policy_rules.xml</rule_exclude>
+    <!-- For Cisco FTD firewalls. The decoder takes seconds for one very long
+         line, whoever it is from. Its rules need it, so both go. -->
+    <decoder_exclude>0062-cisco-ftd_decoders.xml</decoder_exclude>
+    <rule_exclude>0905-cisco-ftd_rules.xml</rule_exclude>
     <list>etc/lists/audit-keys</list>
     <list>etc/lists/amazon/aws-eventnames</list>
     <list>etc/lists/security-eventchannel</list>

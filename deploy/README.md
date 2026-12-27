@@ -717,6 +717,10 @@ see "After the engine was stopped".
 
 ## Known limits
 
+- **Cisco FTD firewalls** are not read as such: Wazuh's decoder for them takes seconds of
+  processor time for one very long line, so it and its rules are left out. If you have such a
+  firewall, take the lines with `0062-cisco-ftd_decoders.xml` and `0905-cisco-ftd_rules.xml`
+  out of `deploy/manager/ossec.conf.in`. The other Cisco decoders stay.
 - GeoIP: the pipeline's `geoip` step is accepted and does nothing, so alerts
   have no `GeoLocation` and the dashboard's maps are empty.
 - Flow records reach the engine only; they are not stored for searching.
