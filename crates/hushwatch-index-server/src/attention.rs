@@ -104,11 +104,8 @@ fn whole(app: &App) -> Reply {
     let d = desk(app);
     let at = last.as_ref().map(|l| l.0);
     let mut report = last.map(|l| l.1);
-    let hosts = report.as_mut().and_then(|r| r["hosts"].as_array_mut());
-    for h in hosts.into_iter().flatten() {
-        let Some(own) = h.get_mut("device") else {
-            continue;
-        };
+    // Whoever is not in the record, or was deleted there, is nobody here either.
+    let named = |own: &mut Value| {
         *own = match own["mac"].as_str().and_then(|m| d.name(m)) {
             None => Value::Null,
             Some(name) => {
@@ -117,6 +114,20 @@ fn whole(app: &App) -> Reply {
                 v
             }
         };
+    };
+    let all = |x: Option<&mut Value>| {
+        let by = x.and_then(|x| x.get_mut("by")?.as_array_mut());
+        by.into_iter().flatten().for_each(&named);
+    };
+    let hosts = report.as_mut().and_then(|r| r["hosts"].as_array_mut());
+    for h in hosts.into_iter().flatten() {
+        h.get_mut("device").into_iter().for_each(&named);
+        all(h.get_mut("now"));
+        let signs = h.get_mut("signs").and_then(Value::as_array_mut);
+        signs
+            .into_iter()
+            .flatten()
+            .for_each(|s| all(s.get_mut("had")));
     }
     Reply::ok(json!({
         "about": {
@@ -144,7 +155,9 @@ fn count(app: &App) -> Reply {
         let more = v["left_out"][level].as_u64().unwrap_or(0);
         shown.filter(|h| h["level"] == level).count() as u64 + more
     };
-    Reply::ok(json!({"state": "on", "act": n("act"), "watch": n("watch")}))
+    // Whether the page would hesitate to say that nothing needs attention. The engine knows.
+    let doubt = v["doubts"].as_array().is_none_or(|d| !d.is_empty());
+    Reply::ok(json!({"state": "on", "act": n("act"), "watch": n("watch"), "doubt": doubt}))
 }
 
 #[cfg(test)]

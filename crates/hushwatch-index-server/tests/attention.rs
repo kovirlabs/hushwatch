@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 const MAC: &str = "00:00:5e:00:53:05";
+const OTHER: &str = "00:00:5e:00:53:06";
 const PAGE: &str = "/_hushwatch/attention";
 const REPORT: &str = "/_hushwatch/attention/report";
 const DEVICES: &str = "/_hushwatch/devices/report";
@@ -20,8 +21,13 @@ fn host(level: &str, address: &str) -> Value {
 fn report() -> Value {
     let mut own = host("act", "192.0.2.5");
     own["device"] = json!({"mac": MAC, "behind": false});
-    let hosts = [own, host("watch", "192.0.2.6"), host("watch", "192.0.2.7")];
-    json!({"reflex": "on", "made": 1, "hosts": hosts, "left_out": {"act": 0, "watch": 3}})
+    // The address was that of one device, and is another's by now.
+    let mut other = host("watch", "192.0.2.6");
+    let of = |mac| json!({"mac": mac, "behind": false});
+    other["now"] = json!({"by": [of(OTHER)], "more": 0});
+    other["signs"][0]["had"] = json!({"by": [of(MAC), of(OTHER)], "more": 0, "all": true});
+    let hosts = [own, other, host("watch", "192.0.2.7")];
+    json!({"reflex": "on", "made": 1, "hosts": hosts, "doubts": [], "left_out": {"act": 0, "watch": 3}})
 }
 
 /// The record of devices as any engine since the page about them writes it.
@@ -177,16 +183,25 @@ fn it_says_how_old_it_is_and_never_guesses() {
     // With those that were left out.
     assert_eq!(
         s.see("/count"),
-        json!({"state": "on", "act": 1, "watch": 5})
+        json!({"state": "on", "act": 1, "watch": 5, "doubt": false})
     );
 
     s.tell(REPORT, r#"{"reflex":"off","made":1,"hosts":[]}"#);
     assert_eq!(s.see("/count"), json!({"state": "off"}));
-    s.tell(REPORT, r#"{"reflex":"on","made":1,"hosts":[]}"#);
-    assert_eq!(
-        s.see("/count"),
-        json!({"state": "on", "act": 0, "watch": 0})
-    );
+    // The link must not look calm if the page does not.
+    for (doubts, doubt) in [
+        (r#""doubts":[]"#, false),
+        (r#""doubts":[{"why":"silent","sources":["a"]}]"#, true),
+        (r#""doubts":null"#, true),
+        (r#""x":1"#, true),
+    ] {
+        s.tell(
+            REPORT,
+            &format!(r#"{{"reflex":"on","made":1,"hosts":[],{doubts}}}"#),
+        );
+        let want = json!({"state": "on", "act": 0, "watch": 0, "doubt": doubt});
+        assert_eq!(s.see("/count"), want, "{doubts}");
+    }
     s.stop();
 }
 
@@ -200,7 +215,12 @@ fn a_device_has_the_name_that_the_record_has_now() {
     s.tell(DEVICES, &devices(EVIL));
     let want = json!({"mac": MAC, "label": null, "calls_itself": EVIL, "gateway_calls_it": null, "behind": false});
     assert_eq!(own(), want);
-    assert!(s.see("")["report"]["hosts"][1].get("device").is_none());
+    let other = s.see("")["report"]["hosts"][1].clone();
+    assert!(other.get("device").is_none());
+    // Also where it only had the address. The second is not in the record.
+    assert_eq!(other["signs"][0]["had"]["by"], json!([want, null]));
+    assert_eq!(other["now"]["by"], json!([null]));
+    assert!(!s.see("").to_string().contains(OTHER));
     // Deleted there: neither its name nor its hardware address is left here.
     s.tell(DEVICES, "{\"done\":[]}\n{\"made\":2,\"devices\":[]}\n");
     assert_eq!(own(), Value::Null);
