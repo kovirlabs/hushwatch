@@ -1718,6 +1718,149 @@ fn a_file_that_cannot_be_read_is_put_aside() {
     assert!(s.dir.path().join("reflex.bad").exists());
 }
 
+// ---- what the page about attention gets ----
+
+fn order(s: &Sim) -> Vec<(String, Level)> {
+    let a = s.b().attention(s.wall);
+    let all = a.hosts.iter();
+    all.map(|h| (h.who.to_string(), h.level)).collect()
+}
+
+#[test]
+fn act_is_before_watch_and_then_the_newest_change_is_first() {
+    let mut s = Sim::new();
+    s.told("new_device", &entity("192.0.2.99"));
+    assert!(order(&s).is_empty(), "one weak sign is Quiet");
+    s.say(s.kit("lead_used", STRANGER, Some(4002)));
+    s.pass(MINUTE);
+    for who in ["192.0.2.11", "192.0.2.12", "192.0.2.13"] {
+        s.say(s.kit("touch", who, None));
+        s.pass(MINUTE);
+    }
+    let names = |s: &Sim| order(s).into_iter().map(|h| h.0).collect::<Vec<_>>();
+    assert_eq!(
+        names(&s),
+        [STRANGER, "192.0.2.13", "192.0.2.12", "192.0.2.11"]
+    );
+    // The same sign once more is nothing new, and another one is.
+    s.say(s.kit("touch", "192.0.2.12", None));
+    assert_eq!(names(&s)[1], "192.0.2.13");
+    s.told("new_device", &entity("192.0.2.11"));
+    assert_eq!(names(&s)[..2], [STRANGER, "192.0.2.11"]);
+    let a = s.b().attention(s.wall);
+    let h = a.hosts.iter().find(|h| h.who == ip("192.0.2.11")).unwrap();
+    let signs: Vec<_> = h.reasons.iter().map(|r| &*r.sign).collect();
+    assert_eq!(
+        (signs, h.inside),
+        (vec!["decoy_touched", "new_device"], true)
+    );
+    assert!(!a.hosts[0].inside);
+    assert!(h.reasons.iter().all(|r| !r.vote && r.sources.len() == 1));
+    // Everything ends by itself.
+    s.pass(HOUR);
+    assert_eq!(names(&s), [STRANGER]);
+    s.pass(DAY);
+    assert_eq!(s.b().attention(s.wall), Default::default());
+}
+
+#[test]
+fn since_when_a_level_holds_is_known_also_after_a_restart() {
+    let mut s = Sim::new();
+    let since = |s: &Sim| {
+        let a = s.b().attention(s.wall);
+        (a.hosts[0].level, a.hosts[0].since.unwrap())
+    };
+    votes(&mut s, "decoy", PC);
+    let watch = s.wall;
+    assert_eq!(since(&s), (Level::Watch, watch));
+    s.pass(HOUR);
+    votes(&mut s, "signature", PC);
+    let act = s.wall;
+    s.pass(HOUR);
+    // More of the same does not begin it anew.
+    votes(&mut s, "signature", PC);
+    assert_eq!(since(&s), (Level::Act, act));
+    s.save();
+    s.restart();
+    assert_eq!(since(&s), (Level::Act, act));
+    // The first vote ends while nobody runs, and is not said to have ended at the start.
+    s.save();
+    s.wall = watch + DAY + 30 * MINUTE;
+    s.restart();
+    assert_eq!(since(&s), (Level::Watch, watch + DAY));
+    s.save();
+    s.restart();
+    assert_eq!(since(&s), (Level::Watch, watch + DAY));
+    // It falls while the engine runs, and somebody looks.
+    let mut s = Sim::new();
+    votes(&mut s, "decoy", PC);
+    s.pass(HOUR);
+    votes(&mut s, "signature", PC);
+    s.wall = START + DAY + SECOND;
+    assert_eq!(since(&s), (Level::Watch, s.wall));
+    // A file from before this does not say.
+    s.save();
+    let mut v: Value = serde_json::from_str(&s.file()).unwrap();
+    v["hosts"][PC].as_object_mut().unwrap().remove("level");
+    std::fs::write(s.dir.path().join("reflex.json"), v.to_string()).unwrap();
+    s.restart();
+    let a = s.b().attention(s.wall);
+    assert_eq!((a.hosts[0].level, a.hosts[0].since), (Level::Watch, None));
+}
+
+#[test]
+fn a_limit_leaves_out_watch_first_and_says_how_many() {
+    let set = Settings {
+        page_hosts: 3,
+        inside: 10,
+        ..Settings::default()
+    };
+    let mut s = Sim::with(set, site(), "");
+    for n in 1..=2 {
+        s.say(s.kit("lead_used", &format!("192.0.2.{n}"), Some(4002)));
+    }
+    s.pass(MINUTE);
+    for n in 11..=15 {
+        s.say(s.kit("touch", &format!("192.0.2.{n}"), None));
+    }
+    let a = s.b().attention(s.wall);
+    let levels: Vec<_> = a.hosts.iter().map(|h| h.level).collect();
+    assert_eq!(levels, [Level::Act, Level::Act, Level::Watch]);
+    assert_eq!((a.left_out, a.full), ([0, 4], [false, false]));
+    for n in 3..=12 {
+        s.say(s.kit("lead_used", &format!("192.0.2.{n}"), Some(4002)));
+    }
+    let a = s.b().attention(s.wall);
+    assert_eq!((a.left_out, a.full), ([7, 0], [true, false]));
+    assert_eq!(a.placeless, 2);
+    s.pass(DAY);
+    assert_eq!(s.b().attention(s.wall).placeless, 0);
+}
+
+#[test]
+fn a_guest_and_a_secret_are_not_handed_over() {
+    let devices = tw_device::Settings {
+        guest_networks: vec!["192.0.2.128/25".parse().unwrap()],
+        ..tw_device::Settings::default()
+    };
+    let internal = site().internal;
+    let site = Site {
+        guests: Guests::new(&devices, &internal),
+        internal,
+        ..Site::default()
+    };
+    let mut s = Sim::with(Settings::default(), site, "");
+    for who in ["192.0.2.200", PC] {
+        for c in CHANNELS {
+            votes(&mut s, c, who);
+        }
+        s.say(s.kit("lead_used", who, Some(4002)));
+    }
+    assert_eq!(order(&s), [(PC.to_string(), Level::Act)]);
+    let all = format!("{:?}", s.b().attention(s.wall));
+    assert!(SECRETS.iter().all(|x| !all.contains(x)), "{all}");
+}
+
 #[test]
 fn settings_have_limits() {
     let bad = |f: &dyn Fn(&mut Settings)| {
@@ -1731,6 +1874,8 @@ fn settings_have_limits() {
     assert!(bad(&|s| s.inside = 1_000_000));
     assert!(bad(&|s| s.outside = 0));
     assert!(bad(&|s| s.reports_per_day = 0));
+    assert!(bad(&|s| s.page_hosts = 0));
+    assert!(bad(&|s| s.page_hosts = 1001));
     assert!(bad(&|s| s.hold_minutes = 9));
     assert!(bad(&|s| s.hold_minutes = 1441));
     // A name that is wrong would do nothing, and nobody would notice. A vote is none.

@@ -99,6 +99,8 @@ pub struct Settings {
     pub outside: usize,
     /// Reports of Watch in a day. More are put into one.
     pub reports_per_day: usize,
+    /// Hosts that the page "What needs attention" gets. More are counted there.
+    pub page_hosts: usize,
 }
 
 impl Default for Settings {
@@ -131,6 +133,7 @@ impl Default for Settings {
             inside: 2000,
             outside: 2000,
             reports_per_day: 20,
+            page_hosts: 200,
         }
     }
 }
@@ -142,6 +145,7 @@ impl Settings {
             ("inside", self.inside, 10, 10_000),
             ("outside", self.outside, 10, 10_000),
             ("reports_per_day", self.reports_per_day, 1, 1000),
+            ("page_hosts", self.page_hosts, 1, 1000),
         ] {
             if !(lo..=hi).contains(&n) {
                 return Err(format!("{name} must be {lo} to {hi}"));
@@ -205,18 +209,47 @@ pub struct Site {
 /// A sign or vote that stands, as it is kept and reported. No original event: it may
 /// hold a password.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Reason {
+pub struct Reason {
     /// By its name in `tw-reflex`.
-    sign: String,
-    vote: bool,
-    since: i64,
-    last: i64,
-    until: i64,
+    pub sign: String,
+    pub vote: bool,
+    pub since: i64,
+    pub last: i64,
+    pub until: i64,
     /// The latest event of it, in words, and by its number at its source.
-    what: String,
+    pub what: String,
     id: Option<String>,
     /// All that told of it.
-    sources: BTreeSet<String>,
+    pub sources: BTreeSet<String>,
+}
+
+/// How [`Reason::what`] begins if a rule found it. The name of the rule follows.
+pub const REPORTED: &str = "reported as ";
+
+/// A host above Quiet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raised {
+    pub who: IpAddr,
+    pub inside: bool,
+    pub level: Level,
+    /// Since when, if that is known.
+    pub since: Option<i64>,
+    pub reasons: Vec<Reason>,
+}
+
+/// Who is above Quiet at a moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attention {
+    /// Act before Watch, and then the newest change first: of the level, or a new sign.
+    pub hosts: Vec<Raised>,
+    /// Hosts at Act and at Watch that are not among them.
+    pub left_out: [usize; 2],
+    /// Whether all places for hosts inside and outside are taken.
+    pub full: [bool; 2],
+    /// Today, by UTC: votes that were lost for lack of room, and hosts without a place that
+    /// logged in with a planted name.
+    pub votes_lost: u64,
+    pub placeless: usize,
 }
 
 /// What is kept of a host over a restart.
@@ -228,6 +261,8 @@ struct Memory {
     watch_day: Option<i64>,
     /// Somebody answered it.
     answered: bool,
+    /// The level it had, and since when. Not known if the file is from before this.
+    level: Option<(String, i64)>,
 }
 
 impl Memory {
@@ -248,6 +283,8 @@ struct Note {
 
 struct Host {
     reflex: HostReflex,
+    /// When its level last changed.
+    changed: Option<i64>,
     /// For whatever stands.
     notes: BTreeMap<Evidence, Note>,
     watch_day: Option<i64>,
@@ -259,6 +296,7 @@ impl Host {
     fn new(table: &Table, now: i64) -> Host {
         Host {
             reflex: HostReflex::new(table.clone(), Now(now)),
+            changed: None,
             notes: BTreeMap::new(),
             watch_day: None,
             answered: false,
@@ -284,8 +322,21 @@ impl Host {
             Some((times, (what, note)))
         };
         let (times, notes): (Vec<_>, _) = m.standing.into_iter().filter_map(known).unzip();
+        let at = |t| HostReflex::resume(table.clone(), Now(t), &times);
+        let reflex = at(now);
+        let level = reflex.level(Now(now));
+        let changed = m.level.map(|(was, since)| {
+            if was == name_of(level) {
+                return since;
+            }
+            // It fell when one of these ended.
+            let ends = times.iter().map(|s| s.until).filter(|t| *t <= now);
+            let ends = ends.filter(|t| at(*t).level(Now(*t)) == level);
+            ends.min().unwrap_or(now)
+        });
         let mut h = Host {
-            reflex: HostReflex::resume(table.clone(), Now(now), &times),
+            reflex,
+            changed,
             notes,
             watch_day: m.watch_day,
             answered: m.answered,
@@ -300,6 +351,17 @@ impl Host {
             standing: self.reasons(now),
             watch_day: self.watch_day,
             answered: self.answered,
+            level: self.changed.map(|t| {
+                let level = self.reflex.level(Now(now));
+                (name_of(level).to_string(), t)
+            }),
+        }
+    }
+
+    /// Lets time pass, so that what is over ends.
+    fn look(&mut self, now: i64) {
+        if let Some(t) = self.reflex.look(Now(now)) {
+            self.changed = Some(t.at.0);
         }
     }
 
@@ -343,6 +405,7 @@ impl Host {
         (at, wall): (i64, i64),
     ) -> Option<Transition> {
         let change = self.reflex.event(Now(wall), at, is);
+        self.changed = change.map(|t| t.at.0).or(self.changed);
         let n = self.notes.entry(is).or_default();
         (n.what, n.id) = (what, id);
         n.sources.insert(source.into());
@@ -364,6 +427,15 @@ impl Host {
             }
             None => (Rank::Invented, 0),
         }
+    }
+}
+
+/// As the file and the page call it.
+pub fn name_of(l: Level) -> &'static str {
+    match l {
+        Level::Quiet => "quiet",
+        Level::Watch => "watch",
+        Level::Act => "act",
     }
 }
 
@@ -833,7 +905,7 @@ impl Book {
             return;
         };
         // What has ended until now, so that it can begin anew.
-        let _ = h.reflex.look(Now(wall));
+        h.look(wall);
         h.forget(wall);
         let had = h.has_vote(wall);
         let change = h.note(is, f.what, from, (at, wall));
@@ -948,7 +1020,7 @@ impl Book {
         let f = Found {
             who,
             is: Evidence::Sign(sign),
-            what: format!("reported as {}", d.rule),
+            what: format!("{REPORTED}{}", d.rule),
         };
         self.take(&mut i, f, ("hushwatch", None), None, wall, wall);
         true
@@ -964,8 +1036,52 @@ impl Book {
         }
         i.ticked = wall;
         for h in i.hosts.values_mut() {
-            let _ = h.reflex.look(Now(wall));
+            h.look(wall);
         }
+    }
+
+    /// Who is above Quiet at `wall`, for the page about it.
+    pub fn attention(&self, wall: i64) -> Attention {
+        let mut i = self.lock();
+        let i = &mut *i;
+        let wall = i.clock(wall);
+        let mut out = Attention::default();
+        let mut taken = [0; 2];
+        let mut all = vec![];
+        for (a, h) in &mut i.hosts {
+            let inside = within(&self.site.internal, *a);
+            taken[usize::from(!inside)] += 1;
+            h.look(wall);
+            let level = h.reflex.level(Now(wall));
+            if level > Level::Quiet {
+                let new = h.reflex.standing(Now(wall)).iter().map(|s| s.since).max();
+                all.push((level, new.max(h.changed), *a, inside));
+            }
+        }
+        // By address where nothing else tells them apart, so that the order stays.
+        all.sort_unstable_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
+        let more = all.split_off(all.len().min(self.set.page_hosts));
+        for (level, ..) in more {
+            out.left_out[usize::from(level != Level::Act)] += 1;
+        }
+        let raised = |(level, _, who, inside)| {
+            let h = i.hosts.get(&who)?;
+            Some(Raised {
+                who,
+                inside,
+                level,
+                // The clock may have been put back since then.
+                since: h.changed.map(|t| t.min(wall)),
+                reasons: h.reasons(wall),
+            })
+        };
+        out.hosts = all.into_iter().filter_map(raised).collect();
+        out.full = [taken[0] >= self.set.inside, taken[1] >= self.set.outside];
+        let today = wall.div_euclid(DAY);
+        out.votes_lost = i.kept.days.get(&today).map_or(0, |d| d.votes_lost);
+        let p = &i.kept.placeless;
+        out.placeless = if p.0 == today { p.1.len() } else { 0 };
+        out
     }
 
     /// The level of a host now.
@@ -1075,6 +1191,7 @@ impl Book {
     fn pack(&self, i: &mut Inner) -> serde_json::Result<Vec<u8>> {
         let wall = i.wall;
         for h in i.hosts.values_mut() {
+            h.look(wall);
             h.forget(wall);
         }
         i.kept.logins.forget(wall);
