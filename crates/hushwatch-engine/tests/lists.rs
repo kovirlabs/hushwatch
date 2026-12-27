@@ -523,6 +523,107 @@ fn forged_ones_do_not_hide_a_sure_one() {
     assert_eq!((more.len(), more[0].observed), (1, 37));
 }
 
+/// Whoever forges senders does not get into what is certain about a machine: not its marks,
+/// its events, its number, nor what is remembered to count a connection once.
+#[test]
+fn forged_ones_stay_apart_inside_a_report() {
+    let mut s = Sim::new();
+    let ips: Vec<String> = (101..=145).map(|i| format!("198.51.100.{i}")).collect();
+    let ips: Vec<&str> = ips.iter().map(|i| &**i).collect();
+    s.take("feodo", &feodo(&ips));
+    s.refresh();
+    for ip in &ips[..40] {
+        s.conn(ip, ("10.0.0.5", 22), "S");
+    }
+    let weak = s.hits().remove(0);
+    assert_eq!((weak.confidence, weak.observed), (Confidence::Low, 40));
+    s.conn_by("10.0.0.5", 50_001, ("198.51.100.144", 8443), "tcp", DONE);
+    s.conn_by("10.0.0.5", 50_002, ("198.51.100.145", 8443), "tcp", DONE);
+    let all = s.hits();
+    assert_eq!(all.len(), 1, "it is the same report: {all:?}");
+    let d = &all[0];
+    assert_eq!(d.confidence, Confidence::Medium);
+    assert_eq!(d.ts_micros, weak.ts_micros);
+    let sure = [
+        "198.51.100.144:8443 (Made Up)",
+        "198.51.100.145:8443 (Made Up)",
+    ];
+    assert_eq!(d.values[..2], sure, "{:?}", d.values);
+    assert!(
+        d.values[2..]
+            .iter()
+            .all(|v| v.ends_with("proves little") || v == "and others")
+    );
+    for w in [
+        "198.51.100.144:8443",
+        "there was an answer",
+        "There were 2 connections like this",
+        "40 more",
+    ] {
+        assert!(d.summary.contains(w), "{w}: {}", d.summary);
+    }
+    assert!(!d.summary.contains("42"), "{}", d.summary);
+    // All of them, so that the number never gets smaller, and beside it those that are certain.
+    assert_eq!((d.observed, &d.weight[..]), (42, &[2][..]));
+    let votes: Vec<_> = d.evidence.iter().map(|e| e["vote"].clone()).collect();
+    assert_eq!(votes, [true, true, false], "{:?}", d.evidence);
+    // More forged ones than are remembered, and then another log tells of the first real one.
+    for i in 0..100 {
+        let ip = ips[usize::from(i % 40)];
+        s.conn_by(ip, 20_000 + i, ("10.0.0.5", 23), "tcp", "S");
+    }
+    s.conn_by("10.0.0.5", 50_001, ("198.51.100.144", 8443), "tcp", DONE);
+    s.wall += DAY + HOUR;
+    let all = s.hits();
+    assert_eq!((all.len(), all[0].weight[0]), (1, 2), "{:?}", all[0]);
+    assert_eq!(all[0].values[..2], sure);
+}
+
+/// One connection whose end is seen later is one, also after a crash in between.
+#[test]
+fn a_connection_that_turns_out_to_be_certain_is_not_counted_twice() {
+    let mut s = Sim::new();
+    s.conn_by("10.0.0.5", 50_000, (BAD, 8443), "tcp", "S");
+    let weak = s.hits().remove(0);
+    s.b().work(s.wall, s.now(), true);
+    s.open();
+    s.wall += 5 * SECOND;
+    s.conn_by("10.0.0.5", 50_000, (BAD, 8443), "tcp", DONE);
+    // Told at once, though there are no more than before.
+    let h = s.b().reports(s.wall);
+    assert_eq!(h.reports.len(), 1);
+    drop(h);
+    s.open();
+    let d = s.hits().remove(0);
+    assert_eq!(
+        (d.ts_micros, d.confidence),
+        (weak.ts_micros, Confidence::Medium)
+    );
+    assert_eq!((d.observed, &d.weight[..]), (1, &[1][..]));
+    assert!(!d.summary.contains("proves little") && !d.summary.contains("prove little"));
+    assert_eq!(d.values, ["198.51.100.7:8443 (Made Up)"]);
+    // A late record without the answer takes nothing back.
+    s.conn_by("10.0.0.5", 50_000, (BAD, 8443), "tcp", "S");
+    s.wall += 2 * DAY;
+    assert_eq!(s.hits(), [d]);
+}
+
+/// The file of an engine that wrote it otherwise is put aside, and it goes on.
+#[test]
+fn a_file_of_another_shape_is_put_aside() {
+    let mut s = Sim::new();
+    let old = json!({"lines": {"log": 9}, "found": [{"day": START / DAY, "host": "10.0.0.5",
+        "list": "feodo", "origin": "feed", "at": START, "vote": true, "what": "x", "n": 3, "told": 3,
+        "told_vote": true, "changed": START, "connections": ["1:a"], "marks": ["m"], "more_marks": false,
+        "events": []}]});
+    std::fs::write(s.file(), old.to_string()).unwrap();
+    s.open();
+    assert_eq!(s.b().last_line("log"), 0);
+    assert!(s.file().with_extension("bad").exists());
+    s.conn("10.0.0.5", (BAD, 8443), DONE);
+    assert_eq!(s.hits().len(), 1);
+}
+
 #[test]
 fn a_crash_loses_nothing_and_counts_nothing_twice() {
     let mut s = Sim::new();

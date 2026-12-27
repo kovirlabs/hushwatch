@@ -11,8 +11,12 @@
 //! **One connection is one.** Several events tell of it, from several tools. They are known
 //! by their Community ID and counted once. More of a day are counted in the same report; it
 //! is told again when there are twice as many, when a weak one is followed by one that
-//! counts, and once the day is over. There is a limit for a day. What anybody can forge has
-//! its own, so that it cannot use up the room of what is certain.
+//! counts, and once the day is over.
+//!
+//! **What is certain stays apart from what proves little**, for anybody can forge packets with
+//! a listed sender. Each has its own limit of reports for a day, and inside a report its own
+//! number, marks, events and connections that are known again. So forged ones cannot take the
+//! room of a certain one, nor be counted as one.
 //!
 //! **Who is left out:** guests, also at the other end, the sources that no rule looks at,
 //! and whatever has no machine of the home in it. They are only counted.
@@ -153,19 +157,67 @@ struct Found {
     origin: Known,
     /// When the first one was. No other one of this host has the same.
     at: i64,
-    vote: bool,
-    /// What was seen, in words: the first, or the first that is a vote.
-    what: String,
-    /// Connections, how many of them were reported, and when the last one came in.
-    n: u64,
-    told: u64,
-    told_vote: bool,
+    /// Connections that are a vote, and those that prove little.
+    sure: Part,
+    weak: Part,
+    /// How many of each were reported, and when the last one came in.
+    told: (u64, u64),
     changed: i64,
+}
+
+/// Connections of one kind in a report. The two kinds know nothing of each other, because
+/// anybody can forge the second.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Part {
+    n: u64,
+    /// What was seen first, in words.
+    what: String,
     /// By these a connection is known again, the latest last.
     connections: VecDeque<String>,
     marks: BTreeSet<String>,
     more_marks: bool,
     events: Vec<Value>,
+}
+
+impl Part {
+    fn knows(&self, connection: &str) -> bool {
+        self.connections.iter().any(|c| c == connection)
+    }
+
+    /// Takes in another connection.
+    fn add(&mut self, connection: &str, what: String, event: Value) {
+        if self.connections.len() >= CONNECTIONS {
+            self.connections.pop_front();
+        }
+        self.connections.push_back(connection.into());
+        self.n += 1;
+        if self.what.is_empty() {
+            self.what = what;
+        }
+        if self.events.len() < SHOWN {
+            self.events.push(event);
+        }
+    }
+
+    /// Takes out a connection that has turned out to be of the other kind.
+    fn forget(&mut self, connection: &str) {
+        if !self.knows(connection) {
+            return;
+        }
+        self.connections.retain(|c| c != connection);
+        self.n = self.n.saturating_sub(1);
+        if self.n == 0 {
+            *self = Part::default();
+        }
+    }
+
+    fn mark(&mut self, m: &str) {
+        if self.marks.len() < MARKS {
+            self.marks.insert(m.into());
+        } else if !self.marks.contains(m) {
+            self.more_marks = true;
+        }
+    }
 }
 
 /// Whose list it is.
@@ -219,27 +271,38 @@ impl Found {
         (self.day, self.host, self.list.clone())
     }
 
+    /// Whether it is a vote. Once it is, it stays one.
+    fn vote(&self) -> bool {
+        self.sure.n > 0
+    }
+
     fn due(&self, wall: i64) -> bool {
-        self.vote && !self.told_vote || again(self.n, self.told, self.day, self.changed, wall)
+        let more = |n, told| again(n, told, self.day, self.changed, wall);
+        more(self.sure.n, self.told.0) || more(self.weak.n, self.told.1)
     }
 
-    /// Whether it is another connection than the ones before.
-    fn is_new(&mut self, c: String) -> bool {
-        if self.connections.contains(&c) {
-            return false;
-        }
-        if self.connections.len() >= CONNECTIONS {
-            self.connections.pop_front();
-        }
-        self.connections.push_back(c);
-        true
+    fn untold(&self) -> bool {
+        self.sure.n > self.told.0 || self.weak.n > self.told.1
     }
 
-    fn mark(&mut self, m: String) {
-        if self.marks.len() < MARKS {
-            self.marks.insert(m);
-        } else if !self.marks.contains(&m) {
-            self.more_marks = true;
+    /// Takes in a hit. Several events and hits of one connection are one, and it is certain if
+    /// one of them is.
+    fn take(&mut self, h: &Hit, e: &Event, connection: &str) {
+        let mark = match h.what.is_empty() {
+            true => h.mark.clone(),
+            false => format!("{} ({})", h.mark, h.what),
+        };
+        if h.worth == Worth::Vote {
+            self.weak.forget(connection);
+            self.sure.mark(&mark);
+            if !self.sure.knows(connection) {
+                self.sure.add(connection, in_words(h), shown(e, h));
+            }
+        } else {
+            self.weak.mark(&mark);
+            if !self.sure.knows(connection) && !self.weak.knows(connection) {
+                self.weak.add(connection, in_words(h), shown(e, h));
+            }
         }
     }
 
@@ -248,33 +311,53 @@ impl Found {
             Known::Feed => format!("the list \"{}\"", self.list),
             Known::Own => "your own list".into(),
         };
-        let often = match self.n {
+        // What leads is certain, if there is anything that is.
+        let (first, besides) = match (self.vote(), self.weak.n) {
+            (false, _) => (&self.weak, String::new()),
+            (true, 0) => (&self.sure, String::new()),
+            (true, n) => (
+                &self.sure,
+                format!(
+                    " Beside that, {n} more had something on this list in them and prove little."
+                ),
+            ),
+        };
+        let often = match first.n {
             1 => String::new(),
             n => format!(" There were {n} connections like this on this day."),
         };
-        let mut values: Vec<String> = self.marks.iter().cloned().collect();
-        if self.more_marks {
+        let weak = self
+            .weak
+            .marks
+            .iter()
+            .map(|m| format!("{m}, proves little"));
+        let mut values: Vec<String> = self.sure.marks.iter().cloned().chain(weak).collect();
+        if self.sure.more_marks || self.weak.more_marks {
             values.push("and others".into());
         }
+        let events = self.sure.events.iter().chain(&self.weak.events);
+        // Both together: this number only grows, also when a weak one turns out to be certain,
+        // and the index keeps the larger one. The certain ones are the weight.
+        let all = self.sure.n.saturating_add(self.weak.n);
         Detection {
             rule: "list_hit",
-            confidence: match self.vote {
+            confidence: match self.vote() {
                 true => Confidence::Medium,
                 false => Confidence::Low,
             },
             entity: EntityId::address(self.host).to_string(),
             ts_micros: self.at,
             summary: format!(
-                "{} had to do with something on {list}: {}.{often} Nothing was done, and nobody was asked to do anything",
-                self.host, self.what
+                "{} had to do with something on {list}: {}.{often}{besides} Nothing was done, and nobody was asked to do anything",
+                self.host, first.what
             ),
-            counted: "connections with something on this list",
-            observed: usize::try_from(self.n).unwrap_or(usize::MAX),
+            counted: "connections with something on this list, certain or not",
+            observed: usize::try_from(all).unwrap_or(usize::MAX),
             threshold: 1,
             window_secs: DAY / SECOND,
-            weight: vec![],
+            weight: vec![self.sure.n],
             values,
-            evidence: self.events.clone(),
+            evidence: events.take(SHOWN).cloned().collect(),
         }
     }
 }
@@ -346,8 +429,8 @@ pub struct Book {
 #[derive(Debug, Default)]
 pub struct Handed {
     pub reports: Vec<Detection>,
-    /// With when it began, how often it was, and whether it was a vote.
-    told: Vec<(Key, i64, u64, bool)>,
+    /// With when it began, and how many there were that are certain and that prove little.
+    told: Vec<(Key, i64, (u64, u64))>,
     more: Vec<(i64, u64)>,
     trouble: Option<(i64, BTreeSet<String>)>,
 }
@@ -689,24 +772,11 @@ impl Book {
         let vote = h.worth == Worth::Vote;
         let day = at.div_euclid(DAY);
         let key = (day, host, h.list.clone());
-        let mark = match h.what.is_empty() {
-            true => h.mark.clone(),
-            false => format!("{} ({})", h.mark, h.what),
-        };
         if let Some(f) = i.found.get_mut(&key) {
             f.changed = wall;
-            let new = f.is_new(connection.into());
-            f.n += u64::from(new);
-            f.mark(mark);
-            let more = vote && !f.vote;
-            if more {
-                (f.vote, f.what) = (true, in_words(h));
-                f.events.truncate(SHOWN - 1);
-            }
-            if f.events.len() < SHOWN && (new || more) {
-                f.events.push(shown(e, h));
-            }
-            if more {
+            let before = f.vote();
+            f.take(h, e, connection);
+            if f.vote() && !before {
                 i.kept.days.entry(day).or_default().votes += 1;
             }
             i.few_days();
@@ -714,7 +784,7 @@ impl Book {
         }
         // Apart, so that nobody can use up the room for what is sure with forged packets.
         let all = i.found.values();
-        let same = all.filter(|f| (f.day, f.vote) == (day, vote)).count();
+        let same = all.filter(|f| (f.day, f.vote()) == (day, vote)).count();
         let today = i.kept.days.entry(day).or_default();
         today.changed = wall;
         if same >= self.set.reports_per_day {
@@ -738,18 +808,12 @@ impl Book {
                 Origin::Local => Known::Own,
             },
             at: first,
-            vote,
-            what: in_words(h),
-            n: 1,
-            told: 0,
-            told_vote: false,
+            sure: Part::default(),
+            weak: Part::default(),
+            told: (0, 0),
             changed: wall,
-            connections: VecDeque::from([connection.to_string()]),
-            marks: BTreeSet::new(),
-            more_marks: false,
-            events: vec![shown(e, h)],
         };
-        f.mark(mark);
+        f.take(h, e, connection);
         i.found.insert(key, f);
         i.few_days();
     }
@@ -761,7 +825,7 @@ impl Book {
         if even(&mut i.clock, wall, now) {
             let before = i.found.len();
             let today = wall.div_euclid(DAY);
-            i.found.retain(|_, f| today - f.day <= KEPT || f.n > f.told);
+            i.found.retain(|_, f| today - f.day <= KEPT || f.untold());
             if i.found.len() < before {
                 i.unsaved.get_or_insert(now);
             }
@@ -793,7 +857,7 @@ impl Book {
     fn untold(&self, i: &Inner, wall: i64) -> Handed {
         let mut h = Handed::default();
         for (k, f) in i.found.iter().filter(|(_, f)| f.due(wall)) {
-            h.told.push((k.clone(), f.at, f.n, f.vote));
+            h.told.push((k.clone(), f.at, (f.sure.n, f.weak.n)));
             h.reports.push(f.report());
         }
         let network = |rule, day: i64, summary, counted, n: u64, values| Detection {
@@ -857,9 +921,9 @@ impl Book {
             return;
         }
         let mut i = self.lock();
-        for (k, at, n, vote) in h.told {
+        for (k, at, n) in h.told {
             if let Some(f) = i.found.get_mut(&k).filter(|f| f.at == at) {
-                (f.told, f.told_vote) = (n, vote);
+                f.told = n;
             }
         }
         for (day, n) in h.more {
@@ -931,7 +995,7 @@ impl Book {
             "days": days,
             "left_out": i.left_out,
             "seen_before": i.seen_before,
-            "reports_waiting": i.found.values().filter(|f| f.told == 0).count(),
+            "reports_waiting": i.found.values().filter(|f| f.told == (0, 0)).count(),
             "save_errors": i.save_errors,
         })
     }
