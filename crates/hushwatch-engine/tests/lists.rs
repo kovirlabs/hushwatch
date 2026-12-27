@@ -635,6 +635,85 @@ fn a_list_can_be_missing_damaged_empty_old_or_refused() {
     );
 }
 
+/// Somebody deletes the file while the engine runs.
+#[test]
+fn a_list_that_was_taken_away_is_reported_and_so_is_its_age() {
+    let mut s = Sim::new();
+    std::fs::remove_file(s.set.dir.join("feodo.list")).unwrap();
+    s.refresh();
+    assert_eq!(s.state("feodo"), "gone");
+    let t = s.found("list_trouble");
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert!(t[0].summary.contains("feodo: its file is gone"), "{t:?}");
+    // What is in memory gets old all the same.
+    s.wall += 20 * DAY;
+    s.refresh();
+    assert_eq!(s.state("feodo"), "gone");
+    let t = s.found("list_trouble");
+    let all = t.last().unwrap().values.join("\n");
+    for w in [
+        "feodo: its file is gone",
+        "feodo: its source has not confirmed it for 480 hours",
+    ] {
+        assert!(all.contains(w), "{w}: {all}");
+    }
+    // After a start there is nothing in memory, but it is known that there was one.
+    for n in ["sslbl-certificates", "sslbl-addresses"] {
+        s.store().unchanged(n, s.wall).unwrap();
+    }
+    let f = Fetch {
+        good_at: Some(START),
+        ..Fetch::default()
+    };
+    s.store().write_fetch("feodo", &f).unwrap();
+    s.wall += DAY;
+    s.open();
+    assert_eq!(s.state("feodo"), "gone");
+    let t = s.found("list_trouble");
+    let last = t.last().unwrap();
+    assert_eq!(last.observed, 1, "{last:?}");
+    assert!(last.summary.contains("nothing is compared with it"));
+}
+
+/// Each state is made once, and all but those in which nothing is wrong are reported.
+#[test]
+fn every_state_but_the_harmless_is_reported() {
+    type Way = (&'static str, bool, fn(&mut Sim));
+    let ways: [Way; 7] = [
+        ("good", false, |_| ()),
+        ("empty", false, |s| s.take("feodo", FEODO)),
+        ("never_fetched", true, |s| {
+            std::fs::remove_dir_all(&s.set.dir).unwrap();
+            s.open();
+            s.wall += HOUR;
+        }),
+        ("gone", true, |s| {
+            std::fs::remove_file(s.set.dir.join("feodo.list")).unwrap();
+        }),
+        ("damaged", true, |s| {
+            std::fs::write(s.set.dir.join("feodo.list"), "{}\n").unwrap();
+        }),
+        ("too_old", true, |s| s.wall += 49 * HOUR),
+        ("newer_ones_refused", true, |s| {
+            let o = s.store().offer("feodo", &b"<html>"[..], s.wall, false);
+            assert!(matches!(o.unwrap().verdict, Verdict::Refused(_)));
+        }),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for (state, told, make) in ways {
+        let mut s = Sim::new();
+        make(&mut s);
+        s.refresh();
+        assert_eq!(s.state("feodo"), state);
+        let t = s.found("list_trouble");
+        assert_eq!(t.len(), usize::from(told), "{state}: {t:?}");
+        assert!(!told || t[0].values.iter().any(|v| v.starts_with("feodo: ")));
+        seen.insert(state);
+    }
+    let all = hushwatch_engine::lists::State::ALL.map(|s| s.name());
+    assert_eq!(seen, all.into(), "a state without a test");
+}
+
 #[test]
 fn that_a_source_gives_nothing_out_any_more_is_said() {
     let mut s = Sim::new();

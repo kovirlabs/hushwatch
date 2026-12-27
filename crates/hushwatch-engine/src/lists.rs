@@ -176,6 +176,42 @@ enum Known {
     Own,
 }
 
+/// How a list is, in the status. All but the first two are reported.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Good,
+    Empty,
+    NeverFetched,
+    Gone,
+    Damaged,
+    TooOld,
+    NewerOnesRefused,
+}
+
+impl State {
+    pub const ALL: [State; 7] = [
+        State::Good,
+        State::Empty,
+        State::NeverFetched,
+        State::Gone,
+        State::Damaged,
+        State::TooOld,
+        State::NewerOnesRefused,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Good => "good",
+            State::Empty => "empty",
+            State::NeverFetched => "never_fetched",
+            State::Gone => "gone",
+            State::Damaged => "damaged",
+            State::TooOld => "too_old",
+            State::NewerOnesRefused => "newer_ones_refused",
+        }
+    }
+}
+
 type Key = (i64, IpAddr, String);
 
 impl Found {
@@ -481,7 +517,8 @@ impl Book {
             let there = s.lists.iter().find(|l| l.name == name);
             let missing = s.missing.get(name);
             let (refused, fetched) = (s.refused.get(name), s.fetched.get(name));
-            let state = self.state(there, missing, refused.is_some());
+            let was_there = fetched.is_some_and(|f| f.good_at.is_some());
+            let state = self.state(there, missing, refused.is_some(), was_there);
             let mut bad = |what: &str, text: String| {
                 problems.push(Problem {
                     key: format!("{name} {what}"),
@@ -492,26 +529,30 @@ impl Book {
                 Some(_) => "the last good one is still used",
                 None => "nothing is compared with it",
             };
-            match state {
-                "never_fetched" if ran >= PATIENCE => bad(
-                    state,
-                    "it was never fetched; see whether hushwatch-lists runs".into(),
-                ),
-                "damaged" => bad(
-                    state,
-                    format!(
-                        "it cannot be used ({}); {use_}",
-                        missing.map_or("", |m| m.as_str())
-                    ),
-                ),
-                "too_old" => bad(
-                    state,
-                    format!(
-                        "its source has not confirmed it for {} hours; {use_}",
-                        there.map_or(0, |l| l.age_secs / 3600)
-                    ),
-                ),
-                _ => {}
+            // Every state is named here, so that a new one cannot be forgotten.
+            let matter = match state {
+                State::Good | State::Empty => None,
+                State::NeverFetched if ran < PATIENCE => None,
+                State::NeverFetched => {
+                    Some("it was never fetched; see whether hushwatch-lists runs".into())
+                }
+                State::Gone => Some(format!("its file is gone; {use_}")),
+                State::Damaged => Some(format!(
+                    "it cannot be used ({}); {use_}",
+                    missing.map_or("", |m| m.as_str())
+                )),
+                // Told below, whatever else is the matter.
+                State::TooOld | State::NewerOnesRefused => None,
+            };
+            if let Some(text) = matter {
+                bad(state.name(), text);
+            }
+            if let Some(l) = there.filter(|l| self.too_old(l)) {
+                let hours = l.age_secs / 3600;
+                bad(
+                    State::TooOld.name(),
+                    format!("its source has not confirmed it for {hours} hours; {use_}"),
+                );
             }
             if let Some(n) = refused {
                 let why = n.why.and_then(|w| serde_json::to_value(w).ok());
@@ -530,7 +571,7 @@ impl Book {
             }
             all.push(json!({
                 "name": name,
-                "state": state,
+                "state": state.name(),
                 "why": missing.filter(|m| *m != NEVER_FETCHED),
                 "list": there,
                 "newer_ones_refused": refused,
@@ -540,22 +581,28 @@ impl Book {
         (all, problems, counts)
     }
 
+    /// Nobody has confirmed it for long. The owner confirms his own.
+    fn too_old(&self, l: &ListStatus) -> bool {
+        l.origin == Origin::Feed && l.age_secs > i64::from(self.set.old_after_hours) * 3600
+    }
+
+    /// The worst that is the matter. `was_there`: who fetches says that there was one.
     fn state(
         &self,
         there: Option<&ListStatus>,
         missing: Option<&String>,
         refused: bool,
-    ) -> &'static str {
-        let old = i64::from(self.set.old_after_hours) * 3600;
+        was_there: bool,
+    ) -> State {
         match (there, missing) {
-            (_, Some(m)) if m != NEVER_FETCHED => "damaged",
-            (None, _) => "never_fetched",
-            // It was there and somebody took it away.
-            (Some(_), Some(_)) => "gone",
-            (Some(l), _) if l.origin == Origin::Feed && l.age_secs > old => "too_old",
-            _ if refused => "newer_ones_refused",
-            (Some(l), _) if l.report.entries == 0 => "empty",
-            _ => "good",
+            (_, Some(m)) if m != NEVER_FETCHED => State::Damaged,
+            (None, _) if !was_there => State::NeverFetched,
+            // Somebody took it away.
+            (None, _) | (Some(_), Some(_)) => State::Gone,
+            (Some(l), _) if self.too_old(l) => State::TooOld,
+            _ if refused => State::NewerOnesRefused,
+            (Some(l), _) if l.report.entries == 0 => State::Empty,
+            _ => State::Good,
         }
     }
 
