@@ -4,16 +4,29 @@
 (() => {
   const mark = document.querySelector('.mark');
   const show = (text) => { if (mark.textContent !== text) mark.textContent = text; };
-  async function look() {
-    if (document.hidden) return;
+  let busy = false; // whether a question is on its way
+  let again = false; // whether its answer is too old, and another one is needed
+  async function ask() {
     try {
       const r = await fetch('/_hushwatch/attention/count', { credentials: 'same-origin', cache: 'no-store', signal: AbortSignal.timeout(10000) });
-      if (r.status === 403) { show(''); return; }
+      if (r.status === 403) return '';
       const v = r.ok ? await r.json() : { state: 'unknown' };
       const n = (Number(v.act) || 0) + (Number(v.watch) || 0);
-      if (v.state === 'on') show(n > 0 ? ` (${n} now)` : v.doubt === false ? '' : ' (not sure)');
-      else show(v.state === 'off' ? ' (off)' : ' (not known)');
-    } catch { show(' (not known)'); }
+      if (v.state === 'on') return n > 0 ? ` (${n} now)` : v.doubt === false ? '' : ' (not sure)';
+      return v.state === 'off' ? ' (off)' : ' (not known)';
+    } catch { return ' (not known)'; }
+  }
+  // One at a time, or an old answer that is late would replace a newer one.
+  async function look() {
+    if (document.hidden) return;
+    if (busy) { again = true; return; }
+    busy = true;
+    do {
+      again = false;
+      const text = await ask();
+      if (!again) show(text);
+    } while (again);
+    busy = false;
   }
   // What was on the screen before it was hidden may be old.
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { show(' (not known)'); look(); } });
