@@ -70,7 +70,7 @@ fn run(args: &[&str]) -> Result<bool, String> {
             show(&o)?;
             Ok(!matches!(o.verdict, Verdict::Refused(_)))
         }
-        ["status"] => show(&store.load().status(now())).map(|()| true),
+        ["status"] => show(&store.load(now()).status(now())).map(|()| true),
         ["add", mark, by, why, more @ ..] => {
             let mut w = Wanted {
                 mark,

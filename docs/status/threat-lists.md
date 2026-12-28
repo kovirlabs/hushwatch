@@ -7,8 +7,8 @@ The crate `tw-marks`: parsers for the lists of abuse.ch, a store that replaces a
 step, a matcher, the owner's own list, a status in numbers, and a program for the command line.
 What a hit is worth, what is never one, and how to use it is in `crates/tw-marks/README.md`.
 
-It fetches nothing and is not joined to the engine. No list was downloaded, no account made
-and no key used. **The formats were therefore never tried on a real file**: the columns come
+Since 2026-12-26 it is joined to the engine, and `hushwatch-lists` fetches the lists that need no key;
+see the two sections below. Both are off by default. No list was downloaded, no account made and no key used. **The formats were therefore never tried on a real file**: the columns come
 from the public pages below and from public programs that read these lists, and all tests use
 made-up entries.
 
@@ -68,30 +68,52 @@ Unclear:
 - whether a home network that also serves a business is "not-for-profit";
 - whether showing single entries in an alert to somebody else is passing them on.
 
-## How fetching should work (not built)
+## Fetching: `hushwatch-lists`
 
-- A separate small program, without rights to anything else, that calls `Store::offer`.
-  The engine only reads the folder.
-- The key comes from a file that only this program can read. It is part of the address for
-  ThreatFox and URLhaus, so addresses are never logged, also not in errors or by a proxy.
-- Conditional requests (`If-None-Match`, `If-Modified-Since`). On "not modified" it calls
-  `Store::unchanged`, so that current lists do not run out.
-- Not more often than every 5 minutes; an hour is enough here. A random part, so that not all
-  fetch at once, and longer pauses after errors. 401, 403, 410 and 429 are shown to the owner.
-- HTTPS only, no redirect to another host, a proxy from the settings, limits on time and size,
-  also while unpacking a ZIP. A length that does not fit is an error.
-- What arrives is given to `offer` as it is. Nothing is sent, and nothing is passed on.
+A program of its own, with Feodo Tracker and SSLBL (certificates and addresses; JA3 by name). It puts
+them into a folder with `Store::offer`; the engine only reads that. It has no password and no other rights.
 
-## For joining it to the engine
+- HTTPS only, with the certificate checked. It follows at most 3 redirects, only to the same host and
+  port. A proxy only from its own settings, never from the environment. It sends its name and
+  version and nothing about who asks.
+- At most 16 MiB and 120 seconds for an answer; nothing is unpacked. An answer that ends early is no list.
+  **One that says neither how long it is nor comes in chunks is refused**: the HTTP library takes a connection that somebody cut for its end.
+- It asks once an hour and up to a quarter more, by chance; never twice within 5 minutes, also after `kill -9` or when the
+  clock jumps, and also when several programs want it at once: the look at the last question and the note of the new one are
+  one step under a lock, which is not held while the source answers. The one exception is under Limits.
+  After failures 1, 2, 4 hours and so on up to a day. `Retry-After` counts, in seconds or as a date, up to 7 days.
+  401, 403 and 410 wait a day, 429 at least 6 hours, and the engine reports them.
+- It asks whether there is something newer (`If-None-Match`, `If-Modified-Since`) only if the list that this is
+  about is here and whole. So a damaged one is fetched again.
+- If the last question lies more than 5 minutes ahead of the clock, the whole pause that followed it counts again from when this is first
+  seen, and the log says so. So a clock that was wrong once neither stops the fetching nor shortens a wait that the source wants.
+- No message, log or file holds the address, because for other lists it would hold a key.
 
-1. `Store::open` and `Store::load` at the start; `internal` of the engine goes into `Settings::internal`.
-2. For each event `Matcher::look(&event, now)`.
-3. Hits of one connection are put together by Community ID. They are one vote if one of them is a vote.
-4. `Worth::Vote` becomes a vote in the Signature channel; `Worth::Watch` becomes evidence for Watch. The host is `Hit::host`, never guessed from the flow.
-5. `Store::refresh` every minute or so. Without news it reads one line of each list. A new list is
-   read on the calling thread, so it belongs on a thread of its own: see the times below.
-6. `Matcher::status` goes into the status of the engine. `missing`, `refused` and an old `as_of` are
-   for the owner to see.
+ThreatFox and URLhaus are not fetched: they need a personal key and are not for profit only.
+
+## In the engine: `[lists]`
+
+Log only. What the owner sees and how to switch it on is in `deploy/README.md`, "Lists of known bad
+marks". What was decided:
+
+- A report is about one machine, one list and one day. Nothing is added up over lists, and no limit of another detector moves.
+- A vote is a vote in the **Signature** channel, and everything else is the same weak sign as a
+  signature without a vote. So a list and a signature that say the same are one kind of evidence, and never Act together.
+- `tw-respond` is asked nothing: hits do not go the way that leads there.
+- The events of one connection count once, by Community ID; the last 64 of a report are known.
+- What anybody can forge has room of its own in a day, so it cannot use up the room of what is certain. Inside a report
+  the two are apart as well: number, marks, events, and the connections that are known again. The text calls only the certain ones answered.
+  `observed` counts both, because the index keeps the larger number of a report, and it must not shrink when a weak one becomes certain;
+  `weight` has the certain ones alone.
+- Guests at either end, `ignore_sources`, and hits without a machine of the home are left out and counted.
+- Nothing learned (`[series]`, `[habits]`, `[rhythms]`, `[templates]`) sees a hit.
+- A new list is read beside the one in use and exchanged. Before, `Store::refresh` would have kept every event waiting: see below.
+- The list may be missing, gone, damaged, too large, empty, refused, old, or dated ahead of the clock; the engine runs and the status tells these apart.
+  All but `good` and `empty` are reported, and that a list is old whatever else is the matter.
+- A date more than 5 minutes ahead of the clock is not believed. Such a list is used as if it were from now, and the next confirmation puts that right.
+- One list has at most 16 MiB and 300,000 marks, all from outside together 32 MiB and 600,000, and the owner's own 8 MiB. What does not fit is not used, and is reported.
+  How large the real lists are was not looked up, because none was fetched. If one does not fit, the status says so.
+  Feodo Tracker's may be empty, also after one with entries, as long as it has its heading.
 
 Missing in `tw-event` or `tw-ingest`. Where it says `raw`, this crate reads the original line instead:
 
@@ -105,7 +127,7 @@ Missing in `tw-event` or `tw-ingest`. Where it says `raw`, this crate reads the 
 - the SHA1 of a certificate from Suricata, and JA3 (`raw`);
 - the SHA1 of a certificate from Zeek: not there at all by default;
 - the transport in Zeek's `ssl`: events always say TCP, though Zeek also writes QUIC and DTLS there, so
-  their Community ID is wrong and step 3 does not find their connection. A listed name in QUIC is
+  their Community ID is wrong and such a connection is counted twice. A listed name in QUIC is
   Watch, because Zeek writes `established` as false for it: so in all 16 QUIC examples among
   [Zeek's own tests](https://github.com/zeek/zeek/tree/master/testing/btest/Baseline);
 - the answers of DNS, which would tie an address to a name.
@@ -127,6 +149,35 @@ Memory: 83 MB for the marks; the program grew by 111 MB | measured | the same
 ARM64 | builds (`cargo check`); not run | `cargo check -p tw-marks --all-targets --target aarch64-unknown-linux-gnu`
 The whole workspace: fmt, clippy, 84 test programs with 888 tests, doc tests; without the tests that need Docker | pass | `HUSHWATCH_SKIP_LIVE=1 cargo test --workspace`
 
+Fetching and the engine, 2026-12-26:
+
+check | result | command that produced it
+--- | --- | ---
+A source that hangs, drips, never ends, has a huge heading, is cut short in four ways, packs its answer, sends to nine wrong places or in a circle, has the wrong certificate, answers 204, 206, 304, 401, 403, 404, 410, 429, 500 or 503, or sends a page, nothing or garbage: a good list stays, the status says why, no message has the address | pass, 17 tests | `cargo test -p hushwatch-lists --test fetch`
+The program killed 60 times while it fetched another list each time: always a whole one. A proxy in the environment is not used, one in the settings is | pass, 5 tests | `cargo test -p hushwatch-lists --test program`
+Hits: once for a machine, list and day; two events of a connection are one; guests; forged ones do not hide a sure one; lists missing, damaged, empty, old, refused; the state file as a pipe, a link and 1 TB. Not reported: 3 days of ordinary visits, entries that are over, networks that many share | pass, 16 tests | `cargo test -p hushwatch-engine --test lists`
+The real program, killed 10 times while the lists changed, with an index that refuses every third request: 10 machines, one report each with 2 connections, one Watch each, no Act. **The stand-in for `tw-respond` was asked nothing**, and heard of a login at a decoy afterwards | pass, 6 tests | `cargo test -p hushwatch-engine --test lists_run`
+An event with 200,000 entries: 1.5 microseconds, and 0.06 when switched on without a list (medians of 9). On a busy machine | measured | `runs/r440-vm/2026-12-26-lists-engine.json`
+How long an event waits while such a list is replaced, 5 times each: **257 to 293 ms before** (read in place under the lock), **0.08 ms at most now** (read beside), with 0.035 ms at most when nothing changes | measured | the same
+24 faults put in on purpose, one at a time | 20 noticed at once. 3 were not and got a test: "not modified" that did not reach the store, a line believed to be done before its hit was saved, and a line that counts twice when read again. 1 changes nothing: reflex knows no sign called `list_hit` anyway | by hand
+When `start.sh` adds the service | pass | `python3 deploy/test_start.py`, on a copy with the submodules' files
+The image of the service, offline, with the limits of `compose.yml`: it starts, says for each list that nobody could be reached, and can write into a volume that the engine had mounted first | pass | `docker build -f deploy/Dockerfile --target lists .`, then `fetch` with `--network none`
+The whole workspace: fmt, clippy, 1193 passed, 1 ignored, with Docker | pass, exit 0. The run before it failed in one new test, which took a disk that stalled for a source that hangs; the test now times the question alone | `cargo test --workspace --locked -j 8`
+ARM64 | type check passes; not run | `cargo check -p hushwatch-lists -p hushwatch-engine -p tw-marks -p tw-device -p tw-reflex --all-targets --target aarch64-unknown-linux-gnu`
+
+After a second review, 2026-12-27. Each defect was first shown by a test that failed:
+
+check | result | command that produced it
+--- | --- | ---
+Each state of a list is made once, and all but `good` and `empty` are reported. A list that is deleted while the engine runs, which nobody had reported, and its age after 20 days | pass, 23 tests | `cargo test -p hushwatch-engine --test lists`
+40 forged packets with listed senders, then 2 real calls to 2 listed servers: the text says 2 with an answer and 40 that prove little, and both servers lead the marks. Before, it said 42, and one server was named nowhere | pass | the same, `forged_ones_stay_apart`
+A clock 300 days ahead during one fetch, or behind now: the age is right after the next confirmation, a good list stays, no question within 5 minutes, and a wait that the source wants is kept | pass, 26 and 25 tests | `cargo test -p hushwatch-lists --test fetch`, `cargo test -p tw-marks --test store`
+Eight programs that want a list at once ask once; before, 7 of 8 asked | pass | `cargo test -p hushwatch-lists --test fetch many_at_once`
+Memory while three lists at the limits and the owner's own are all replaced, 20 times: at most **175 MB**. With the limits as they were, three lists of 1,000,000 marks, and the reading of today: **646 MB**, more than the 512 MB of the engine's container. Only the lists, not the rest of the engine | measured | `runs/r440-vm/2026-12-27-lists-memory.json`
+26 faults put in on purpose, one at a time | 22 noticed at once. 4 in how the fetcher treats a wrong clock were not, and got tests | by hand
+The whole workspace: fmt, clippy, 1214 passed, 1 ignored | pass, exit 0 | `cargo test --workspace --locked -j 8`
+ARM64 | type check passes; not run | as above
+
 Two mistakes were found by a review before this was published, and first proved with a test that failed:
 
 - **Somebody outside could cast a vote against a machine of the home**, by calling a service on it and
@@ -139,7 +190,16 @@ Two mistakes were found by a review before this was published, and first proved 
 
 The README has those of the matching. Beside them:
 
-- Not tried: a real list, a real network, ARM64 beyond building, Windows at all.
+- Not tried: a real list, the real servers, a real network, ARM64 beyond type checking, Windows at all.
+  **Whether the heading, the columns and the empty list of Feodo Tracker look as this expects can only
+  be settled with a real file.** If not, the list is refused and the owner is told.
+- Whether abuse.ch always says how long an answer is, is not known either. If not, nothing is fetched, and the status says why.
+- Was the clock behind when the source asked for a wait, and is it set right while `hushwatch-lists` does not run, then nobody knows
+  how much of that wait is left, and it can end early. In the same way the 5 minutes can: it can ask again at once when it starts.
+  While it runs, another clock measures both.
+- `hushwatch-lists` has no setting for `max_marks`: a list with more than 300,000 marks is refused there, whatever the engine allows.
+- A list whose date lies ahead of the clock counts as new again at each start of the engine, until its source confirms it. It is reported each day.
+- A connection's own event and its TLS event can each be evidence for reflex. They are the same sign, so they count once.
 - The time was measured on a machine that did other work, with generated events.
 - The generated week is 420,000 events of 30 devices; a real home has more kinds of traffic.
 

@@ -7,8 +7,13 @@
 //! | login with a planted name (SSH, MySQL, SQL Server) | the visitor | Act alone |
 //! | signature in a completed connection, of a category in the settings | who is inside, else who began | vote, Signature |
 //! | any other signature | the same | sign `signature_seen` |
+//! | something on a list of known bad marks that is a vote by `tw-marks` | its machine of the home | vote, Signature |
+//! | anything else on such a list | the same | sign `signature_seen` |
 //! | failed logins to many accounts, told by the machine itself | who tried | vote, Log |
 //! | a report of the engine about a host | the host | the sign of its rule, see [`of_rule`] |
+//!
+//! A list is one more way to know an attack by its marks, so it speaks in the same channel as
+//! a signature: the two together are one kind of evidence, however many lists there are.
 //!
 //! Only votes lead to Act. Whatever could have been sent in another's name without
 //! an answer has none: it is a sign, for Watch at most.
@@ -20,6 +25,7 @@ use super::Settings;
 use serde_json::Value;
 use std::net::IpAddr;
 use tw_event::{Event, Source, clean, proto};
+use tw_marks::{Hit, Worth};
 use tw_reflex::{Channel, Evidence, Sign, Strength};
 use tw_rules::{Detection, PROVEN as LOGINS, Rules};
 
@@ -49,6 +55,8 @@ pub fn of_rule(rule: &str) -> Option<Sign> {
         | "fading" => Sign::Absence,
         // These two are not names of rules.
         "decoy_touched" | "signature_seen" => return None,
+        // The hits were evidence already, when the event came.
+        "list_hit" | "list_hits" | "list_trouble" => return None,
         _ => return Sign::from_name(rule),
     })
 }
@@ -76,12 +84,21 @@ pub fn address(entity: &str) -> Option<IpAddr> {
     entity.strip_prefix("addr:")?.parse().ok()
 }
 
-/// All that an event says. `found` is what the rules made of it.
-pub fn of(e: &Event, rules: &Rules, found: &[Detection], set: &Settings) -> Vec<Found> {
+/// All that an event says. `found` is what the rules made of it, and `hits` what of it is on
+/// a list, the best first.
+pub fn of(
+    e: &Event,
+    rules: &Rules,
+    found: &[Detection],
+    hits: &[Hit],
+    set: &Settings,
+) -> Vec<Found> {
     let visit = decoy(e);
     let decoy = visit.is_some();
     let mut out: Vec<Found> = visit.into_iter().collect();
     signature(e, rules, set, &mut out);
+    // All are about the same machine and the same event, so the best one says it all.
+    out.extend(hits.first().and_then(listed));
     for d in found {
         // The same visit once more.
         if d.rule == "canary" && decoy {
@@ -148,6 +165,17 @@ fn decoy(e: &Event) -> Option<Found> {
         ),
     };
     Some(Found { who, is, what })
+}
+
+fn listed(h: &Hit) -> Option<Found> {
+    Some(Found {
+        who: h.host?,
+        is: match h.worth {
+            Worth::Vote => Evidence::Vote(Channel::Signature),
+            _ => Evidence::Sign(Sign::SignatureSeen),
+        },
+        what: format!("{} is on the list {}", h.mark, h.list),
+    })
 }
 
 fn signature(e: &Event, rules: &Rules, set: &Settings, out: &mut Vec<Found>) {

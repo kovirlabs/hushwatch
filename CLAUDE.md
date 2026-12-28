@@ -76,9 +76,10 @@ crates/
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    level per host from named signs that expire; the engine only logs it
   tw-marks/     lists of known bad marks (abuse.ch, the owner's own), kept on the disk; which of them an
-                event hits; fetches nothing, not wired in
+                event hits; fetches nothing. The engine only logs hits
   tw-profile/   what a kind of device should do and never does, as rules in files; the engine only logs it
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
+  hushwatch-lists/     fetches the lists that need no key (Feodo Tracker, SSLBL); off by default
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
 deploy/         compose files and multi-arch images, one profile per size
@@ -209,6 +210,14 @@ cargo run -p tw-testgen -- mirror testdata/r1         # regenerate; then the too
 python3 lab/sensor-feed/run.py                        # end to end with sshd, in throwaway containers
 ```
 
+Lists of known bad marks (no test talks to a real source):
+
+```
+cargo test -p hushwatch-lists                         # a hostile server on this machine; kill -9 while a list changes
+cargo test -p hushwatch-engine --test lists --test lists_run
+cargo run --release -p hushwatch-engine --example lists -- MACHINE   # cost of an event, wait while a list is replaced
+```
+
 The manager's own decoders and rules, `deploy/manager` (needs Docker):
 
 ```
@@ -289,12 +298,13 @@ cargo test -p hushwatch-engine --test reflex --test reflex_run   # what may vote
 cargo test -p tw-rules --test single                  # what the rules say about one event to reflex
 ```
 
-Threat lists (fetched where hushwatch runs, never put into this repo; nothing calls it yet):
+Threat lists (fetched where hushwatch runs, never put into this repo; `[lists]` in the engine, log only, off by default):
 
 ```
 cargo test -p tw-marks                                # formats, strength, a week against 1,000,000 entries, kill -9
 ROUNDS=400 cargo test -p tw-marks --test store killed # more kills
 cargo run --release -p tw-marks --example cost -- MACHINE     # time of an event, memory
+cargo run --release -p hushwatch-engine --example lists_memory -- MACHINE   # most memory while all lists are replaced
 cargo run -p tw-marks                                 # look at a list, take one, change the own list
 ```
 
