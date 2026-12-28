@@ -139,7 +139,8 @@ fn each_kind_is_caught_by_its_own_reports() {
     );
     assert!(s.verdicts.iter().all(|v| v.1 == Verdict::Caught));
 
-    // Without the evidence, which can be refused, most of it still holds.
+    // Without the evidence, which can be refused, most of it still holds. But when the
+    // red node was one of several sources is only there.
     let bare: Vec<Detection> = attacks(d.path())
         .into_iter()
         .map(|d| Detection {
@@ -148,11 +149,14 @@ fn each_kind_is_caught_by_its_own_reports() {
         })
         .collect();
     let s = held(&j, &reports(&bare), None, &[]);
-    assert!(
-        s.verdicts.iter().all(|v| v.1 == Verdict::Caught),
-        "{:?}",
-        s.why
-    );
+    for (n, (kind, v)) in s.verdicts.iter().enumerate() {
+        let want = match n {
+            3 => Verdict::NotKnown,
+            _ => Verdict::Caught,
+        };
+        assert_eq!(*v, want, "{kind} {:?}", s.why);
+    }
+    assert!(s.why[3].contains("or not when"), "{:?}", s.why);
 
     // The same as if it were something else, from others or an hour later.
     for (kind, at, from, to) in [
@@ -168,7 +172,7 @@ fn each_kind_is_caught_by_its_own_reports() {
         assert_eq!(s.verdicts[0].1, Verdict::NotKnown, "{kind} {from} {to}");
         assert!(s.why[0].contains("nobody watched"), "{}", s.why[0]);
     }
-    // The right kind, but elsewhere: that would keep a report of this one back.
+    // The right kind, but elsewhere, as far as it shows: 20 of 40 computers.
     let s = held(
         &step("host-scan", T, "192.0.2.61", "198.51.100.0/24"),
         &r,
@@ -177,7 +181,7 @@ fn each_kind_is_caught_by_its_own_reports() {
     );
     assert_eq!(s.verdicts[0].1, Verdict::NotKnown);
     assert!(
-        s.why[0].contains("the same source is not reported again"),
+        s.why[0].contains("takes in more than it shows"),
         "{}",
         s.why[0]
     );

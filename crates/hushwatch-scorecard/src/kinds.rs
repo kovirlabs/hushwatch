@@ -51,7 +51,7 @@ pub enum Part {
 
 /// All reports the engine can make, and by which part. A rule that is not here is one
 /// this program knows nothing about, and then it says so.
-const RULES: [(Part, &[&str]); 10] = [
+const RULES: [(Part, &[&str]); 11] = [
     (
         Part::Rules,
         &[
@@ -89,6 +89,7 @@ const RULES: [(Part, &[&str]); 10] = [
         &[
             "new_message",
             "rare_message",
+            "catalogue_full",
             "signature_and_new_message",
             "signature_and_rare_message",
         ],
@@ -131,13 +132,17 @@ const RULES: [(Part, &[&str]); 10] = [
         ],
     ),
     (Part::Lists, &["list_hit", "list_hits", "list_trouble"]),
+    (Part::Sources, &["source_silent", "source_heard_again"]),
 ];
+
+/// Every report that is known here. For each of them `tests/rules.rs` says what it
+/// proves, and one without a decision fails there.
+pub fn rules() -> impl Iterator<Item = &'static str> {
+    RULES.iter().flat_map(|(_, all)| all.iter().copied())
+}
 
 /// The part that makes this report, if it is known here.
 pub fn part_of(rule: &str) -> Option<Part> {
-    if ["source_silent", "source_heard_again"].contains(&rule) {
-        return Some(Part::Sources);
-    }
     let of = RULES.iter().find(|(_, all)| all.contains(&rule));
     of.map(|(p, _)| *p)
 }
@@ -386,9 +391,10 @@ pub fn once(rule: &str) -> bool {
     .contains(&rule)
 }
 
-/// Whether a report of this rule names what was reached, so that one about
-/// another target is another matter. A decoy often knows only an inner address of
-/// its own, and a log of logins only the name of the machine.
+/// Whether a report of this rule can name what was reached. Then it has to: one about
+/// another target is another matter, and one that does not say it proves nothing. A
+/// decoy often knows only an inner address of its own, and a log of logins only the name
+/// of the machine; the others here are about a device and not about whom it reached.
 pub fn names_target(rule: &str) -> bool {
     [
         "port_sweep",
@@ -396,15 +402,27 @@ pub fn names_target(rule: &str) -> bool {
         "signature",
         "signature_and_port_sweep",
         "signature_and_host_sweep",
+        "late_events",
+        "signature_and_late_events",
         "new_contact",
         "new_service",
+        "regular_contact",
+        "slow_upload",
+        "slow_upload_udp",
+        "profile_notice",
         "list_hit",
     ]
     .contains(&rule)
 }
 
 /// Reports about something in a connection, which can be in the question or in the
-/// answer: the red node is at either end.
+/// answer: the red node is at either end. All others are about the one who did it.
 pub fn either_way(rule: &str) -> bool {
-    rule.starts_with("signature") || rule == "list_hit"
+    ["signature", "list_hit"].contains(&rule)
+}
+
+/// Reports of another rule, stored a second time as there was a signature, too. They are
+/// about the one who did what the other rule tells, whatever the signature is about.
+pub fn with_signature(rule: &str) -> bool {
+    rule.starts_with("signature_and_")
 }

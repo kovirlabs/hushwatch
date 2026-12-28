@@ -1113,13 +1113,15 @@ fn some_entries_are_answers() {
     open(&on("", from_out()), "a", "came to the red node");
     let l = on("198.51.100.9", from_out());
     assert!(l.something_else[0].note.contains(OUT), "{l:#?}");
-    // No entry at all, and a list of whom it reached.
-    let more = json!({"counted": "hosts", "observed": 1, "values": ["192.0.2.20"], "weight": [1, 1, 0, 1, 1, 0]});
+    // No entry at all, and what it counted are the names of signatures.
+    let more = json!({"observed": 1, "values": ["192.0.2.20"], "weight": [1, 1, 0, 1, 1, 0]});
     let r = report("a", "signature_and_host_sweep", 5, "addr:192.0.2.66", more);
     let zeek = watched(|_, _| (), &[(20, "a")]);
     let on_scan = |to: &str| held(&step("host-scan", to, ""), std::slice::from_ref(&r), &zeek);
-    is(&on_scan("192.0.2.0/24"), Verdict::Caught, "");
-    assert_ne!(on_scan("192.0.2.10").verdict, Verdict::Caught);
+    for to in ["192.0.2.0/24", "192.0.2.20", "192.0.2.10"] {
+        open(&on_scan(to), "a", "does not show with whom");
+    }
+    is(&on_scan(""), Verdict::Caught, "");
     // About the other end, which is inside, too.
     for rule in ["signature", "list_hit"] {
         let r = spoke(rule, "192.0.2.10", 1, &[(now, "192.0.2.10", RED)]);

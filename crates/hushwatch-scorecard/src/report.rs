@@ -4,6 +4,7 @@
 //! places that the engine or a sensor filled in, never out of such a text.
 
 use crate::journal::folded;
+use crate::kinds;
 use serde_json::Value;
 use std::net::IpAddr;
 use tw_event::{clean, parse_timestamp, parse_zeek_ts};
@@ -17,6 +18,10 @@ pub struct Seen {
     /// Of an entry about a device: its hardware address, and the address it uses.
     pub device: Option<String>,
     pub uses: Vec<IpAddr>,
+    /// Too large to be stored, so only its start was, and nothing is known of it.
+    pub cut: bool,
+    /// A hit of a signature, or a line of a log, and not a connection.
+    pub hit: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -81,6 +86,8 @@ fn seen(v: &Value) -> Seen {
         ts,
         device: v["device"].as_str().map(|m| clean(m, 32)),
         uses: addrs(v, &["address"]),
+        cut: v["cut"] == true,
+        hit: v["event_type"] == "alert" || v["rule"].is_object(),
         from: addrs(
             v,
             &[
@@ -130,15 +137,32 @@ impl Report {
         let who = entity.strip_prefix("addr:").and_then(|a| a.parse().ok());
         let list = |k: &str| s[k].as_array().map_or(&[][..], |v| v);
         let seen: Vec<Seen> = list("evidence").iter().take(MOST).map(seen).collect();
+        let entries = seen.iter().filter(|s| !s.cut).count();
         // Each hit of a signature is an entry, and what is counted is the signatures.
         let (n, shown) = if rule.starts_with("signature") {
-            (s["weight"][3].as_u64(), seen.len())
+            (s["weight"][3].as_u64(), entries)
         } else if rule == "list_hit" {
             // The values are marks, and connections are counted.
-            (s["observed"].as_u64(), seen.len())
+            (s["observed"].as_u64(), entries)
         } else {
-            (s["observed"].as_u64(), seen.len().max(list("values").len()))
+            (s["observed"].as_u64(), entries.max(list("values").len()))
         };
+        let mut values: Vec<IpAddr> = list("values").iter().filter_map(addr).collect();
+        if rule.starts_with("signature") {
+            // Names of signatures.
+            values.clear();
+        } else if rule.starts_with("slow_upload") {
+            // `pair FROM > TO`, or only who sent it.
+            let to = |v: &Value| {
+                v.as_str()?
+                    .strip_prefix("pair ")?
+                    .split_once(" > ")?
+                    .1
+                    .parse()
+                    .ok()
+            };
+            values.extend(list("values").iter().filter_map(to).map(folded));
+        }
         let mut r = Report {
             whole: n.is_some_and(|n| n <= shown as u64),
             mac: entity.strip_prefix("mac:").map(|m| clean(m, 32)),
@@ -150,14 +174,14 @@ impl Report {
             summary: text("summary", 400).unwrap_or_default(),
             counted: text("counted", 64).unwrap_or_default(),
             threshold: s["threshold"].as_i64().unwrap_or(0),
-            values: list("values").iter().filter_map(addr).collect(),
+            values,
             seen,
             rule,
         };
         // Evidence can be refused, or left out for lack of room. The text of this rule
-        // is the engine's own, and holds nothing but addresses and numbers.
-        if r.rule == "port_sweep" {
-            let to = r.summary.rsplit_once(" ports of ").map(|x| x.1);
+        // is the engine's own up to there; what follows can have names of signatures.
+        if ["port_sweep", "signature_and_port_sweep"].contains(&r.rule.as_str()) {
+            let to = r.summary.split_once(" ports of ").map(|x| x.1);
             let to = to.and_then(|t| t.split(' ').next()?.parse().ok());
             r.values.extend(to.map(folded));
         }
@@ -166,6 +190,10 @@ impl Report {
 
     /// Whether this address did what is reported.
     pub fn by(&self, a: IpAddr) -> bool {
+        if kinds::with_signature(&self.rule) {
+            // An entry can be that of the signature.
+            return self.who == Some(a);
+        }
         let shown = || self.seen.iter().any(|s| s.from.contains(&a));
         match self.who {
             Some(w) if w == a => true,
@@ -187,8 +215,17 @@ impl Report {
     /// The addresses that were reached, as far as it says.
     pub fn reached(&self) -> impl Iterator<Item = IpAddr> {
         let values = self.values.iter().filter(|_| self.counted != "sources");
-        let to = self.seen.iter().flat_map(|s| &s.to);
-        values.chain(to).copied().filter(|a| self.who != Some(*a))
+        // With whom a signature had to do is another matter.
+        let both = kinds::with_signature(&self.rule);
+        let to = self.seen.iter().filter(move |s| !(both && s.hit));
+        values.chain(to.flat_map(|s| &s.to)).copied()
+    }
+
+    /// Whether it can have reached more than it shows. Ports are always those of one.
+    pub fn more(&self) -> bool {
+        let ports = self.rule.ends_with("port_sweep") || self.counted == "ports";
+        // Of what the other rule counted, only the first entries are kept.
+        !ports && (!self.whole || kinds::with_signature(&self.rule))
     }
 }
 
