@@ -8,6 +8,7 @@
 use crate::config::Config;
 use crate::index::Client;
 use crate::reflex::{Attention, REPORTED, Raised, name_of};
+use crate::watch::Packets;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -147,6 +148,8 @@ pub struct Owner {
     pub mac: String,
     /// It passes on the traffic of others, so it may have been one of those.
     pub behind: bool,
+    /// It had more addresses at that time than are kept, and nothing says that this is one.
+    pub unsure: bool,
 }
 
 /// All that may have had an address at any time between two. None if nobody knows.
@@ -157,7 +160,7 @@ fn ms(micros: i64) -> i64 {
 }
 
 fn owners(all: &[Owner]) -> Value {
-    let one = |o: &Owner| json!({"mac": o.mac, "behind": o.behind});
+    let one = |o: &Owner| json!({"mac": o.mac, "behind": o.behind, "unsure": o.unsure});
     all.iter().take(OWNERS).map(one).collect()
 }
 
@@ -203,7 +206,13 @@ fn host(r: &Raised, had: Had, wall: i64, used: &mut BTreeSet<Evidence>) -> Value
 
 /// What takes away from "nothing needs attention", by name, for the page and for the mark at
 /// the links to it. Both only show it: what is worth a doubt is decided here.
-pub fn doubts(set: &Set, sources: &Value, reading: bool, a: &Attention) -> Vec<Value> {
+pub fn doubts(
+    set: &Set,
+    sources: &Value,
+    packets: &[(String, Packets)],
+    reading: bool,
+    a: &Attention,
+) -> Vec<Value> {
     let mut out = vec![];
     let mut say = |yes: bool, why: &str| {
         if yes {
@@ -220,13 +229,16 @@ pub fn doubts(set: &Set, sources: &Value, reading: bool, a: &Attention) -> Vec<V
     say(a.votes_lost, "votes_lost");
     say(a.placeless > 0, "placeless");
     say(a.full.contains(&true), "full");
-    let mut name = |why: &str, fits: &dyn Fn(&Value) -> bool| {
-        let all: Vec<_> = sources.iter().filter(|(_, s)| fits(s)).collect();
+    let mut tell = |why: &str, all: Vec<String>| {
         if !all.is_empty() {
-            let names = all.iter().take(NAMES).map(|(n, _)| clean(n, TEXT));
+            let names = all.iter().take(NAMES).map(|n| clean(n, TEXT));
             out.push(json!({"why": why, "sources": names.collect::<Vec<_>>(),
                 "more": all.len().saturating_sub(NAMES)}));
         }
+    };
+    let mut name = |why: &str, fits: &dyn Fn(&Value) -> bool| {
+        let all = sources.iter().filter(|(_, s)| fits(s));
+        tell(why, all.map(|(n, _)| n.clone()).collect());
     };
     // One that may be silent forever says nothing by that.
     name("never_heard", &|s| {
@@ -235,11 +247,25 @@ pub fn doubts(set: &Set, sources: &Value, reading: bool, a: &Attention) -> Vec<V
     name("silent", &|s| s["state"] == "silent");
     // The report comes some time after the engine was started. It may have fallen silent
     // while no engine ran.
-    name("overdue", &|s| {
-        s["state"] == "heard" && s["limit_secs"].is_u64() && {
-            s["silent_secs"].as_u64() > s["limit_secs"].as_u64()
-        }
+    let overdue = |s: &Value| {
+        s["limit_secs"].is_u64() && s["silent_secs"].as_u64() > s["limit_secs"].as_u64()
+    };
+    name("overdue", &|s| s["state"] == "heard" && overdue(s));
+    // Of the others nothing more need be said. These write on, and that is all they do.
+    let heard = |s: &Value| s["state"] == "heard" && !overdue(s);
+    let nothing = sources.iter().filter(|(_, s)| heard(s)).flat_map(|(n, s)| {
+        let all = s["nothing_from"].as_array().into_iter().flatten();
+        all.filter_map(move |p| Some(format!("{n}: {}", p.as_str()?)))
     });
+    tell("nothing_from", nothing.collect());
+    for (why, what) in [("deaf", Packets::None), ("no_word", Packets::Unknown)] {
+        let all = packets.iter().filter(|(_, p)| *p == what).map(|(n, _)| n);
+        let all: BTreeSet<_> = all
+            .filter(|n| sources.get(*n).is_some_and(heard))
+            .cloned()
+            .collect();
+        tell(why, all.into_iter().collect());
+    }
     out
 }
 
@@ -293,6 +319,9 @@ pub fn off(wall: i64) -> Value {
 pub struct Set {
     /// Evidence for which there is no input at all.
     pub without: Vec<&'static str>,
+    /// Inputs where a capture tool says how many packets it saw, each with its source and
+    /// how long it may be silent.
+    counters: Vec<(usize, String, Duration)>,
     pub guests: bool,
     pub ignored: usize,
     pub reports: bool,
@@ -318,8 +347,13 @@ impl Set {
             ("logs", any(&["wazuh-alerts"])),
         ];
         let without = there.iter().filter(|x| !x.1).map(|x| x.0);
+        let counters = c.inputs.iter().enumerate().filter_map(|(n, i)| {
+            let limit = i.silent_after().filter(|_| i.counts_packets())?;
+            Some((n, i.source_name(), limit))
+        });
         let d = &c.devices;
         Set {
+            counters: counters.collect(),
             without: without.collect(),
             guests: !(d.guest_networks.is_empty() && d.guest_vlans.is_empty()),
             ignored: c.rules.ignore_sources.len(),
@@ -327,6 +361,13 @@ impl Set {
             absence: c.absence.enabled,
             slow: c.slow.enabled,
         }
+    }
+
+    /// Whether packets arrive at the capture tools, by their source.
+    pub fn packets(&self, of: impl Fn(usize, Duration) -> Packets) -> Vec<(String, Packets)> {
+        let all = self.counters.iter();
+        all.map(|(i, name, limit)| (name.clone(), of(*i, *limit)))
+            .collect()
     }
 }
 
@@ -525,6 +566,7 @@ mod tests {
         let of = |n: u8, behind| Owner {
             mac: format!("00:00:5e:00:53:{n:02x}"),
             behind,
+            unsure: n == 8,
         };
         let see = |x: Raised, periods: &[(u8, i64, i64)]| {
             let had = |_: IpAddr, from: i64, to: i64| {
@@ -545,7 +587,7 @@ mod tests {
             let all = had["all"].as_bool().unwrap();
             (macs(had), all, macs(&h["now"]), h["device"].clone())
         };
-        let own = |n: u8| json!({"mac": of(n, false).mac, "behind": n == 9});
+        let own = |n: u8| json!({"mac": of(n, false).mac, "behind": n == 9, "unsure": false});
         let none = Value::Null;
 
         let h = see(sign(), &[(5, 0, 9_000)]);
@@ -557,6 +599,11 @@ mod tests {
         far.inside = false;
         let h = see(far, &[(5, 0, 9_000)]);
         assert_eq!(look(&h), (vec![5], true, vec![5], none.clone()));
+        // One of which not all addresses are known may have had it, too.
+        let h = see(sign(), &[(5, 0, 9_000), (8, 1_000, 2_000)]);
+        assert_eq!(look(&h), (vec![5, 8], true, vec![5], none.clone()));
+        assert_eq!(h["now"]["by"][0]["unsure"], false);
+        assert_eq!(h["signs"][0]["had"]["by"][1]["unsure"], true);
         // Somebody else has it by now, or nobody.
         let h = see(sign(), &[(5, 0, 3_000), (6, 4_000, 9_000)]);
         assert_eq!(look(&h), (vec![5], true, vec![6], none.clone()));
@@ -649,6 +696,7 @@ mod tests {
             why(&doubts(
                 &set,
                 &sources(&c, heard),
+                &[],
                 false,
                 &Attention::default(),
             ))
@@ -662,8 +710,37 @@ mod tests {
         assert_eq!(late, ["overdue /s,sensor"]);
         let mut v = sources(&c, &[("sensor", 1000), ("/s", 1)]);
         v["sensor"]["state"] = "silent".into();
-        let all = doubts(&set, &v, false, &Attention::default());
+        let all = doubts(&set, &v, &[], false, &Attention::default());
         assert_eq!(why(&all), ["silent sensor"]);
+    }
+
+    #[test]
+    fn a_source_that_writes_may_still_hear_nothing() {
+        let c = config(
+            "[[input]]\npath='/c'\nformat='zeek-conn'\nsource='zeek'
+             [[input]]\npath='/s'\nformat='zeek-stats'\nsource='zeek'
+             [[input]]\npath='/h'\nformat='zeek-http'\nsource='zeek'
+             [[input]]\npath='/e'\nformat='suricata-eve'\nsilent_secs=60
+             [[input]]\npath='/demo'\nformat='suricata-eve'\nsilent_secs=0\n",
+        );
+        let set = Set::new(&c);
+        let limits: Vec<_> = set.counters.iter().map(|x| (x.0, x.2.as_secs())).collect();
+        assert_eq!(limits, [(1, 900), (3, 60)]);
+        let of = |v: &Value, zeek, eve| {
+            let all = set.packets(|i, _| if i == 1 { zeek } else { eve });
+            why(&doubts(&set, v, &all, false, &Attention::default()))
+        };
+        use Packets::{Arrive, None as Deaf, Unknown};
+        let mut v = sources(&c, &[("zeek", 1), ("/e", 1)]);
+        assert_eq!(of(&v, Arrive, Arrive), Vec::<String>::new());
+        assert_eq!(of(&v, Arrive, Deaf), ["deaf /e"]);
+        assert_eq!(of(&v, Deaf, Unknown), ["deaf zeek", "no_word /e"]);
+        v["zeek"]["nothing_from"] = json!(["/c"]);
+        assert_eq!(of(&v, Arrive, Arrive), ["nothing_from zeek: /c"]);
+        // One that is silent or was never heard is told as that and no more.
+        v["zeek"]["state"] = "silent".into();
+        v["/e"]["silent_secs"] = 61.into();
+        assert_eq!(of(&v, Deaf, Unknown), ["silent zeek", "overdue /e"]);
     }
 
     #[test]
@@ -684,14 +761,17 @@ mod tests {
             "placeless",
             "full",
         ];
-        assert_eq!(why(&doubts(&Set::new(&c), &heard, true, &a)), want);
+        assert_eq!(why(&doubts(&Set::new(&c), &heard, &[], true, &a)), want);
         let set = Set {
             without: vec!["decoys", "logs"],
             ..Set::new(&c)
         };
         let calm = Attention::default();
-        assert!(doubts(&set, &heard, false, &calm).is_empty());
-        let nothing = doubts(&set, &json!({}), false, &calm);
+        assert!(doubts(&set, &heard, &[], false, &calm).is_empty());
+        let nothing = doubts(&set, &json!({}), &[], false, &calm);
+        assert_eq!(why(&nothing), ["no_sources"]);
+        let packets = [("zeek".to_string(), Packets::Unknown)];
+        let nothing = doubts(&set, &json!({}), &packets, false, &calm);
         assert_eq!(why(&nothing), ["no_sources"]);
     }
 
@@ -729,7 +809,13 @@ mod tests {
         std::fs::write(p("c.toml"), own).unwrap();
         let c = Config::read(&d.path().join("c.toml")).unwrap_or_else(|e| panic!("{e}"));
         let v = sources(&c, &[]);
-        let all = why(&doubts(&Set::new(&c), &v, false, &Attention::default()));
+        let all = why(&doubts(
+            &Set::new(&c),
+            &v,
+            &[],
+            false,
+            &Attention::default(),
+        ));
         assert_eq!(
             all,
             ["never_heard flowlanes,sensor-suricata,sensor-zeek,wazuh"]
@@ -764,6 +850,7 @@ mod tests {
     #[test]
     fn a_detector_that_is_off_or_learns_is_named() {
         let mut set = Set {
+            counters: vec![],
             without: vec!["decoys"],
             guests: false,
             ignored: 0,

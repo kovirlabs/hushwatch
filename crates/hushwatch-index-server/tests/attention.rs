@@ -20,10 +20,10 @@ fn host(level: &str, address: &str) -> Value {
 
 fn report() -> Value {
     let mut own = host("act", "192.0.2.5");
-    own["device"] = json!({"mac": MAC, "behind": false});
+    own["device"] = json!({"mac": MAC, "behind": false, "unsure": true});
     // The address was that of one device, and is another's by now.
     let mut other = host("watch", "192.0.2.6");
-    let of = |mac| json!({"mac": mac, "behind": false});
+    let of = |mac| json!({"mac": mac, "behind": false, "unsure": true});
     other["now"] = json!({"by": [of(OTHER)], "more": 0});
     other["signs"][0]["had"] = json!({"by": [of(MAC), of(OTHER)], "more": 0, "all": true});
     let hosts = [own, other, host("watch", "192.0.2.7")];
@@ -213,7 +213,7 @@ fn a_device_has_the_name_that_the_record_has_now() {
     let own = || s.see("")["report"]["hosts"][0]["device"].clone();
     assert_eq!(own(), Value::Null, "the record is not here yet");
     s.tell(DEVICES, &devices(EVIL));
-    let want = json!({"mac": MAC, "label": null, "calls_itself": EVIL, "gateway_calls_it": null, "behind": false});
+    let want = json!({"mac": MAC, "label": null, "calls_itself": EVIL, "gateway_calls_it": null, "behind": false, "unsure": true});
     assert_eq!(own(), want);
     let other = s.see("")["report"]["hosts"][1].clone();
     assert!(other.get("device").is_none());

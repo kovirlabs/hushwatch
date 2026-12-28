@@ -25,7 +25,7 @@ use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use tw_device::Book;
 use tw_event::{Event, Source};
-use tw_ingest::{Counts, Format, Reject, Tally, capture, read_bytes};
+use tw_ingest::{Counts, Format, Reject, Tally, capture, capture_time, read_bytes};
 use tw_rules::{Detection, Rules};
 use tw_template::MASK_VERSION;
 use tw_template::alert::{self, Found};
@@ -314,9 +314,11 @@ impl Engine {
         let lists = lists::open(&cfg)?;
         let absence = series::absence(&cfg, series.as_ref())?;
         let habits = habits::open(&cfg, series.as_ref())?;
+        let names: Vec<String> = cfg.inputs.iter().map(name).collect();
         let shared = Arc::new(Shared {
             respond: asker.as_ref().map(Asker::counts),
-            names: cfg.inputs.iter().map(name).collect(),
+            captures: Mutex::new(Captures::from_before(&heard, &names)),
+            names,
             catalogue: catalogue.map(Mutex::new),
             devices,
             series,
@@ -477,7 +479,8 @@ impl Engine {
                                 .filter(|_| skipped)
                                 .and_then(|t| capture(formats[l.input], t))
                             {
-                                lock(&s.captures).add(l.input, now_micros(), x);
+                                let at = text.and_then(capture_time);
+                                lock(&s.captures).add(l.input, now_micros(), at, x);
                                 said = text.and_then(|t| Said::new(x, t));
                             }
                             None
@@ -795,10 +798,14 @@ impl Shared {
         let looks = states.as_ref().map(|(_, v)| v.clone());
         let reading = caught.check(&lock(&self.behind), Instant::now()).is_some();
         let sources = lock(&self.sources).clone();
+        let packets = {
+            let c = lock(&self.captures);
+            set.packets(|input, limit| c.packets(input, limit, wall))
+        };
         // The lock of reflex is free again before the record is asked and any text is made.
         let a = b.attention(wall);
         let more = json!({
-            "doubts": attention::doubts(set, &sources, reading, &a),
+            "doubts": attention::doubts(set, &sources, &packets, reading, &a),
             "sources": sources,
             "looks": looks,
             "reading": reading,
@@ -814,6 +821,7 @@ impl Shared {
             let one = |(d, behind): (&tw_device::Device, bool)| Owner {
                 mac: d.mac.to_string(),
                 behind,
+                unsure: !d.used(who, from, to),
             };
             all.map(one).collect()
         };
@@ -1053,7 +1061,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             sleep(SECOND * 2);
             continue;
         }
-        watch.save(&cfg.state, reported || ended);
+        watch.save(&cfg.state, reported || ended, &s.captures);
         if let (Some(c), Some(d)) = (&s.catalogue, due.take()) {
             // Without the lock: the disk may be slow.
             let dir = lock(c).dir();

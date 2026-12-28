@@ -111,6 +111,7 @@ fn whole(app: &App) -> Reply {
             Some(name) => {
                 let mut v = name.clone();
                 v["behind"] = own["behind"].clone();
+                v["unsure"] = own["unsure"].clone();
                 v
             }
         };

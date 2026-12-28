@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tw_ingest::Capture;
 use tw_rules::{Confidence, Detection};
@@ -83,6 +84,9 @@ struct Kept {
 pub struct State {
     sources: BTreeMap<String, Kept>,
     places: BTreeMap<String, Place>,
+    /// What the capture tools said last, by input.
+    #[serde(default)]
+    captures: BTreeMap<String, Said>,
 }
 
 impl State {
@@ -118,6 +122,8 @@ struct Source {
     /// Positions in the configuration.
     inputs: Vec<usize>,
     limit: Option<Duration>,
+    /// Those of `inputs` that get lines in any home that is in use.
+    busy: Vec<usize>,
     /// When it was last heard since the engine started.
     heard: Option<Instant>,
 }
@@ -149,9 +155,13 @@ impl Watch {
             let s = sources.entry(input.source_name()).or_insert(Source {
                 inputs: vec![],
                 limit: None,
+                busy: vec![],
                 heard: None,
             });
             s.inputs.push(i);
+            if input.records_connections() && input.silent_after().is_some() {
+                s.busy.push(i);
+            }
             // The one that must be heard the soonest says when it is too long.
             let limit = input.silent_after();
             s.limit = [s.limit, limit].into_iter().flatten().min();
@@ -230,10 +240,14 @@ impl Watch {
 
     /// Records the state, when it is time or `at_once`. Call it when the
     /// reports have been stored.
-    pub fn save(&mut self, dir: &Path, at_once: bool) {
+    pub fn save(&mut self, dir: &Path, at_once: bool, captures: &Mutex<Captures>) {
         if !self.changed || !(at_once || self.written.elapsed() >= Duration::from_secs(10)) {
             return;
         }
+        self.state.captures = {
+            let c = captures.lock().unwrap_or_else(|e| e.into_inner());
+            c.by_name(&self.names)
+        };
         match self.state.write(dir) {
             Ok(()) => (self.changed, self.written) = (false, Instant::now()),
             Err(e) => eprintln!("hushwatch-engine: cannot record what was heard: {e}"),
@@ -243,7 +257,7 @@ impl Watch {
     pub fn status(&self, wall: i64) -> Value {
         let one = |(name, s): (&String, &Source)| {
             let kept = self.state.sources.get(name).cloned().unwrap_or_default();
-            let v = json!({
+            let mut v = json!({
                 "last_heard": kept.at.map(time),
                 "silent_secs": kept.at.map(|at| wall.saturating_sub(at).max(0) / 1_000_000),
                 "limit_secs": s.limit.map(|l| l.as_secs()),
@@ -253,6 +267,12 @@ impl Watch {
                     _ => "heard",
                 },
             });
+            // It is heard, but not of what matters most.
+            let never = s.busy.iter().map(|i| &self.names[*i]);
+            let never: Vec<_> = never.filter(|n| self.state.place(n).is_none()).collect();
+            if kept.at.is_some() && !never.is_empty() {
+                v["nothing_from"] = json!(never);
+            }
             (name.clone(), v)
         };
         self.sources
@@ -288,39 +308,104 @@ fn report(
 }
 
 /// What a capture tool last said about its work.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Said {
+    /// When it was read, by this machine's clock, and when the one before was.
     wall: i64,
+    before: Option<i64>,
+    /// When the tool wrote it, by its own clock.
+    at: Option<i64>,
     what: Capture,
     /// Packets seen and dropped since the time before.
     packets: Option<(u64, u64)>,
+    /// Whether packets came since the time before, if that can be told.
+    came: Option<bool>,
 }
 
 /// The same per input.
 #[derive(Default)]
 pub struct Captures(BTreeMap<usize, Said>);
 
+/// Whether packets arrive at the capture tool of an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Packets {
+    Arrive,
+    /// It runs, and there were none between the last two times that it said how many.
+    None,
+    /// It has not said it, or not lately.
+    Unknown,
+}
+
 impl Captures {
-    pub fn add(&mut self, input: usize, wall: i64, what: Capture) {
-        let before = self.0.get(&input).map(|s| s.what);
-        let packets = match (what, before) {
-            (Capture::SinceLast { packets, dropped }, _) => Some((packets, dropped)),
+    /// What was known when the engine was stopped.
+    pub fn from_before(s: &State, names: &[String]) -> Captures {
+        let all = names.iter().enumerate();
+        Captures(
+            all.filter_map(|(i, n)| Some((i, *s.captures.get(n)?)))
+                .collect(),
+        )
+    }
+
+    fn by_name(&self, names: &[String]) -> BTreeMap<String, Said> {
+        let all = self.0.iter();
+        all.map(|(i, s)| (names[*i].clone(), *s)).collect()
+    }
+
+    /// `at` is when the tool wrote it.
+    pub fn add(&mut self, input: usize, wall: i64, at: Option<i64>, what: Capture) {
+        let before = self.0.get(&input);
+        // Read once more after a restart: that nothing came since then says nothing.
+        if before.is_some_and(|s| at.is_some() && s.at == at && s.what == what) {
+            return;
+        }
+        let (packets, came) = match (what, before.map(|s| s.what)) {
+            (Capture::SinceLast { packets, dropped }, _) => {
+                (Some((packets, dropped)), Some(packets > 0))
+            }
             (
                 Capture::SinceStart { packets, dropped },
                 Some(Capture::SinceStart {
                     packets: p,
                     dropped: d,
                 }),
-            ) if packets >= p && dropped >= d => Some((packets - p, dropped - d)),
-            // The first one, or the tool was started anew.
-            (Capture::SinceStart { packets, dropped }, _) => Some((packets, dropped)),
-            (Capture::Missed { .. }, _) => None,
+            ) => match packets >= p && dropped >= d {
+                true => (Some((packets - p, dropped - d)), Some(packets > p)),
+                // The tool was started anew. It may not have had the time to see any.
+                false => (Some((packets, dropped)), (packets > 0).then_some(true)),
+            },
+            // The first one: these may have come at any time since the tool was started.
+            (Capture::SinceStart { packets, dropped }, _) => (Some((packets, dropped)), None),
+            (Capture::Missed { .. }, _) => (None, None),
         };
         let said = Said {
             wall,
+            before: before.map(|s| s.wall),
+            at,
             what,
             packets,
+            came,
         };
         self.0.insert(input, said);
+    }
+
+    /// What is known of an input at `wall`. What was said more than `limit` ago, or is about
+    /// a longer time than that, does not show that packets arrive.
+    pub fn packets(&self, input: usize, limit: Duration, wall: i64) -> Packets {
+        let Some(s) = self.0.get(&input) else {
+            return Packets::Unknown;
+        };
+        // The clock may have been put back since.
+        let near = |t: i64, to: i64| to.abs_diff(t) <= micros(limit).unsigned_abs();
+        let of = match s.what {
+            Capture::SinceStart { .. } => s.before,
+            _ => Some(s.wall),
+        };
+        match s.came {
+            _ if !near(s.wall, wall) => Packets::Unknown,
+            Some(false) => Packets::None,
+            Some(true) if of.is_some_and(|t| near(t, s.wall)) => Packets::Arrive,
+            _ => Packets::Unknown,
+        }
     }
 
     /// `name` gives the name of an input.
@@ -549,14 +634,92 @@ mod tests {
         let mut c = Captures::default();
         let total = |packets, dropped| Capture::SinceStart { packets, dropped };
         let mut see = |x| {
-            c.add(0, WALL, x);
+            c.add(0, WALL, None, x);
             let v = c.status(|_| "s".into());
             (v["s"]["packets"].as_u64(), v["s"]["dropped"].as_u64())
         };
         assert_eq!(see(total(100, 1)), (Some(100), Some(1)));
         assert_eq!(see(total(150, 4)), (Some(50), Some(3)));
         assert_eq!(see(total(20, 0)), (Some(20), Some(0)), "started anew");
-        c.add(1, WALL, Capture::Missed { percent: 2.5 });
+        c.add(1, WALL, None, Capture::Missed { percent: 2.5 });
         assert_eq!(c.status(|i| i.to_string())["1"]["missed_percent"], 2.5);
+    }
+
+    /// Suricata counts since it was started, Zeek since the last time.
+    #[test]
+    fn only_a_difference_shows_whether_packets_arrive() {
+        use Packets::{Arrive, None as Deaf, Unknown};
+        let limit = S * 300;
+        let sec = 1_000_000;
+        let total = |n| Capture::SinceStart {
+            packets: n,
+            dropped: 0,
+        };
+        let since = |n| Capture::SinceLast {
+            packets: n,
+            dropped: 0,
+        };
+        let mut c = Captures::default();
+        let is = |c: &Captures, t: i64| c.packets(0, limit, WALL + t * sec);
+        assert_eq!(is(&c, 0), Unknown);
+        let say = |c: &mut Captures, t: i64, what| {
+            c.add(0, WALL + t * sec, Some(t), what);
+            is(c, t)
+        };
+        // They may have come long ago, and one that was just started has seen none.
+        assert_eq!(say(&mut c, 0, total(500)), Unknown);
+        assert_eq!(say(&mut c, 8, total(500)), Deaf);
+        assert_eq!(say(&mut c, 16, total(501)), Arrive);
+        assert_eq!(say(&mut c, 24, total(501)), Deaf);
+        assert_eq!(say(&mut c, 32, total(0)), Unknown, "started anew");
+        assert_eq!(say(&mut c, 40, total(0)), Deaf);
+        assert_eq!(say(&mut c, 48, total(9)), Arrive);
+        assert_eq!(say(&mut c, 56, total(3)), Arrive, "anew, and it saw some");
+        // The same line once more, after a restart of the engine.
+        c.add(0, WALL + 60 * sec, Some(56), total(3));
+        assert_eq!(is(&c, 60), Arrive);
+        // Old is not good, whatever it said, nor is a clock that was put back.
+        assert_eq!((is(&c, 356), is(&c, 357)), (Arrive, Unknown));
+        assert_eq!(is(&c, -300), Unknown);
+        // Some came within an hour, and maybe not lately.
+        assert_eq!(say(&mut c, 3656, total(90)), Unknown);
+        assert_eq!(say(&mut c, 3664, total(99)), Arrive);
+        let mut c = Captures::default();
+        assert_eq!(say(&mut c, 0, since(0)), Deaf);
+        assert_eq!(say(&mut c, 300, since(7)), Arrive);
+        assert_eq!(say(&mut c, 600, since(0)), Deaf);
+        assert_eq!(is(&c, 901), Unknown);
+        // What was lost on the way says nothing of whether anything came.
+        assert_eq!(say(&mut c, 901, Capture::Missed { percent: 0.0 }), Unknown);
+    }
+
+    #[test]
+    fn what_a_capture_tool_said_is_kept_over_a_restart() {
+        let d = tempfile::tempdir().unwrap();
+        let mut c = Captures::default();
+        for (t, n) in [(0, 5), (8_000_000, 5)] {
+            let what = Capture::SinceStart {
+                packets: n,
+                dropped: 0,
+            };
+            c.add(3, WALL + t, Some(t), what);
+        }
+        let mut s = Sim::new(State::default(), WALL);
+        s.at(1, &[1]);
+        // The connections of a sensor that is heard, and never any.
+        let of = |s: &Sim| s.w.status(WALL)["zeek"]["nothing_from"].clone();
+        assert_eq!(of(&s), json!(["c"]));
+        s.w.save(d.path(), true, &Mutex::new(c));
+        let names: Vec<String> = ["c", "s", "o", "f"].map(String::from).into();
+        let state = State::read(d.path());
+        let c = Captures::from_before(&state, &names);
+        assert_eq!(c.packets(3, S * 300, WALL + 9_000_000), Packets::None);
+        assert_eq!(c.packets(1, S * 300, WALL), Packets::Unknown);
+        let mut s = Sim::new(state, WALL);
+        assert_eq!(of(&s), json!(["c"]));
+        s.at(1, &[0]);
+        s.w.save(d.path(), true, &Mutex::new(c));
+        let s = Sim::new(State::read(d.path()), WALL);
+        assert_eq!(of(&s), Value::Null);
     }
 }

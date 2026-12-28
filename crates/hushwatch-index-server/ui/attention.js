@@ -10,6 +10,10 @@ const YOUNG = 60e3;
 const OURS = 600; // longest text of our own
 const EVERY = 5e3; // from one question to the next
 const PATIENCE = 10e3; // for an answer
+const LOOK = 1e3; // how often it looks whether it is time for the next
+// How old an answer can be though all goes well: the next one was only asked for when this one
+// came, and may take as long. One that fails is known at once.
+const OLDEST = 2 * PATIENCE + 2 * LOOK;
 // Clocks that differ by more are worth a word.
 const APART = 120e3;
 
@@ -34,7 +38,7 @@ const now = () => last.report.made + age();
 const past = () => last.about.away || age() > AWAY;
 const over = (s) => s.until <= now();
 // This page has nothing newer, whatever the engine did.
-const deaf = () => !reached || passed() > PATIENCE + EVERY;
+const deaf = () => !reached || passed() > OLDEST;
 
 function title(h) {
   const d = h.device;
@@ -49,7 +53,7 @@ const anyOf = (all, more) => [all.map((d, i) => [i === 0 ? '' : i === all.length
 function called(d) {
   if (!d) return 'a device that the list of devices does not have, or not yet';
   const name = d.label ? [said(d.label), ' '] : d.calls_itself ? ['one that calls itself ', said(d.calls_itself), ' '] : d.gateway_calls_it ? ['one that the gateway calls ', said(d.gateway_calls_it), ' '] : [];
-  return [name, `(${plain(d.mac)})`, d.behind ? ', or something whose traffic it passes on' : ''];
+  return [name, `(${plain(d.mac)})`, d.behind ? ', or something whose traffic it passes on' : '', d.unsure ? ', which had more addresses than are kept, so maybe this one' : ''];
 }
 
 // Who had the address when this sign was seen, for a host that has not been one device.
@@ -180,6 +184,9 @@ const DOUBTS = {
   never_heard: (d) => ['Never heard: ', names(d), '. What only this would tell is missing here. If you do not have it, take it out of the settings of the engine.'],
   silent: (d) => ['Silent for too long: ', names(d), '. A silent sensor looks like a quiet network, so something may be missing here.'],
   overdue: (d) => ['Not heard for longer than usual: ', names(d), '. The engine may have been started only just now, and cannot say yet whether this is silent. Until then something may be missing here.'],
+  deaf: (d) => ['No packets arrive at: ', names(d), '. It runs and is heard, but it says itself that it sees no traffic, as if a cable or the mirror port were gone. So nobody would notice a scan or an attack there. Check the cable, the mirror port of the switch, and the sensor.'],
+  no_word: (d) => ['Not known whether packets arrive at: ', names(d), '. It is heard, but has not said lately how many packets it saw. After a start that takes some minutes. If this stays, its statistics are missing.'],
+  nothing_from: (d) => ['Never a record of a connection from: ', names(d), '. The source is heard, but this file of it was always empty, so nobody would notice a scan there. If you do not have it, take it out of the settings of the engine.'],
   votes_lost: null, placeless: null, full: null,
 };
 
@@ -351,5 +358,5 @@ setInterval(() => {
   if (!document.hidden && performance.now() - asked >= EVERY) load();
   // What ends, ends without the server.
   if (last && signature() !== drawn) draw();
-}, 1000);
+}, LOOK);
 load();

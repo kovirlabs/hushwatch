@@ -298,6 +298,174 @@ fn from_an_event_to_the_page_and_away_again() {
     i.stop();
 }
 
+/// The settings as they are shipped, with their paths below `dir`, and reflex switched on.
+fn shipped(dir: &Path, url: &str) -> Config {
+    config(dir, url, "");
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../deploy/engine/engine.toml"
+    );
+    let mut toml = std::fs::read_to_string(file).unwrap();
+    let p = |n: &str| dir.join(n).display().to_string();
+    for (from, to) in [
+        ("https://hushwatch-index:9200", url),
+        ("/run/secrets/engine_password", &p("pw")),
+        ("/run/secrets/ca", &p("ca")),
+        ("\"/data\"", &format!("\"{}\"", p("state"))),
+        ("# [reflex]\n# enabled = true", "[reflex]\nenabled = true"),
+    ] {
+        assert!(toml.contains(from), "{from}");
+        toml = toml.replace(from, to);
+    }
+    let toml = toml.replace("\npath = \"", &format!("\npath = \"{}", dir.display()));
+    let paths = toml.lines().filter_map(|l| l.strip_prefix("path = "));
+    for path in paths.map(|p| Path::new(p.trim_matches('"'))) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut f = std::fs::File::options();
+        f.append(true).create(true).open(path).unwrap();
+    }
+    std::fs::write(p("shipped.toml"), &toml).unwrap();
+    Config::read(&dir.join("shipped.toml")).unwrap()
+}
+
+/// What the sensor writes when it is alive, with the packets that each tool has seen: Zeek
+/// since the last time, Suricata since it was started.
+fn beat(dir: &Path, zeek: u64, suricata: u64) {
+    let now = now_micros();
+    let ts = now as f64 / 1e6;
+    let time = jiff::Timestamp::from_microsecond(now).unwrap().to_string();
+    let of = |file: &str, v: Value| say(dir, file, &v);
+    of(
+        "sensor/zeek-stats.log",
+        json!({"ts": ts, "peer": "zeek", "pkts_proc": zeek, "pkts_dropped": 0}),
+    );
+    of(
+        "sensor/zeek-capture_loss.log",
+        json!({"ts": ts, "peer": "zeek", "gaps": 0, "acks": 0, "percent_lost": 0.0}),
+    );
+    of(
+        "sensor/suricata-eve.json",
+        json!({"timestamp": time, "event_type": "stats",
+            "stats": {"capture": {"kernel_packets": suricata, "kernel_drops": 0}}}),
+    );
+    of(
+        "wazuh-logs/alerts/alerts.json",
+        json!({"timestamp": time, "rule": {"id": "502", "level": 3, "description": "x"},
+            "agent": {"id": "000", "name": "x"}, "id": "1.1"}),
+    );
+    of(
+        "flows/flowlanes.json",
+        json!({"event": "flow", "fields": {"sourceIPv4Address": "10.20.0.5",
+            "destinationIPv4Address": "198.51.100.7", "protocolIdentifier": 17,
+            "sourceTransportPort": 50000, "destinationTransportPort": 53,
+            "flowStartMilliseconds": now / 1000}}),
+    );
+}
+
+/// A sensor whose cable was pulled goes on writing, but only that nothing came. All sources
+/// are heard then, and it looks like a quiet home.
+#[test]
+fn a_sensor_that_hears_nothing_is_a_doubt_with_the_settings_as_shipped() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let i = Index::start(&dir.join("index"), None);
+    let url = format!("http://{}", i.at);
+    let start = || Engine::start(shipped(dir, &url)).unwrap();
+    let mut e = start();
+    let why = |v: &Value| -> Vec<String> {
+        let all = v["doubts"].as_array().unwrap().iter();
+        let names = |d: &Value| d["sources"].to_string().replace(&url, "");
+        all.map(|d| format!("{} {}", d["why"], names(d)).replace('"', ""))
+            .map(|s| s.replace(&dir.display().to_string(), ""))
+            .collect()
+    };
+    // Once each has said something, and twice, so that there is a difference.
+    let says = |what: &str, zeek: u64, suricata: u64, want: &[&str]| {
+        for _ in 0..2 {
+            beat(dir, zeek, suricata);
+            std::thread::sleep(Duration::from_millis(1100));
+        }
+        let from = now_micros() / 1000;
+        let v = i.report(what, |v| {
+            // None are known at the very start.
+            let all = v["sources"].as_object();
+            let all = all.into_iter().flatten().map(|x| x.1);
+            let mut limited = all.filter(|s| !s["limit_secs"].is_null()).peekable();
+            v["made"].as_i64() > Some(from)
+                && v["reading"] == false
+                && limited.peek().is_some()
+                && limited.all(|s| s["state"] == "heard")
+        });
+        assert_eq!(why(&v), want, "{what}");
+        assert_eq!(hosts(&v), []);
+        let c = i.ask("owner:owner-pass-12", "GET", "attention/count");
+        assert_eq!(c["doubt"], !want.is_empty(), "{what}");
+    };
+    let conn = "nothing_from [sensor-zeek: /sensor/zeek-conn.log]";
+    let both = "deaf [sensor-suricata,sensor-zeek]";
+    says("deaf from the start", 0, 0, &[conn, both]);
+    says(
+        "packets, no connection",
+        90,
+        70,
+        &[conn, "deaf [sensor-suricata]"],
+    );
+    let v = json!({"ts": now_micros() as f64 / 1e6, "uid": "C1", "id.orig_h": "10.20.0.5",
+        "id.orig_p": 50000, "id.resp_h": "198.51.100.7", "id.resp_p": 443, "proto": "tcp",
+        "conn_state": "SF", "history": "ShADadFf"});
+    say(dir, "sensor/zeek-conn.log", &v);
+    // The home is quiet, and all is well: no alert, no touched decoy, no other log of Zeek.
+    let calm = |what: &str, from: u64| {
+        beat(dir, 5, from);
+        std::thread::sleep(Duration::from_millis(1100));
+        beat(dir, 5, from + 9);
+        let v = i.report(what, |v| why(v).is_empty() && v["reading"] == false);
+        assert_eq!(hosts(&v), []);
+        let c = i.ask("owner:owner-pass-12", "GET", "attention/count");
+        assert_eq!(c["doubt"], false);
+    };
+    calm("calm", 80);
+    says("only Suricata is deaf", 5, 89, &["deaf [sensor-suricata]"]);
+    calm("Suricata again", 100);
+    // Suricata was started anew as well, and its count is lower.
+    beat(dir, 0, 3);
+    std::thread::sleep(Duration::from_millis(1100));
+    beat(dir, 0, 9);
+    let v = i.report("only Zeek is deaf", |v| !why(v).is_empty());
+    assert_eq!(why(&v), ["deaf [sensor-zeek]"]);
+    says("both again", 0, 9, &[both]);
+
+    // The engine is started again, and nothing new comes from the sensor. No report may say
+    // that all is well, from the first one on.
+    e.stop();
+    let from = now_micros() / 1000;
+    e = start();
+    let end = Instant::now() + Duration::from_secs(12);
+    let mut seen = 0;
+    while Instant::now() < end {
+        let v = i.see()["report"].take();
+        if v["made"].as_i64() > Some(from) {
+            assert!(!why(&v).is_empty(), "{v}");
+            seen += 1;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(seen > 10, "{seen}");
+    let v = i.report("deaf as before", |v| v["reading"] == false);
+    assert_eq!(why(&v), [both]);
+    calm("packets again", 200);
+    e.stop();
+    // All was well when it was stopped, so it need not wait for the next statistics.
+    e = start();
+    let from = now_micros() / 1000;
+    let v = i.report("calm as before", |v| {
+        v["made"].as_i64() > Some(from) && v["reading"] == false && v["sources"] != json!({})
+    });
+    assert_eq!(why(&v), Vec::<String>::new());
+    e.stop();
+    i.stop();
+}
+
 /// An index from before this page refuses the path. The page about devices goes on, and
 /// the engine does not ask all the time.
 #[test]
