@@ -131,6 +131,7 @@ impl Sim {
             number,
             event: &e,
             found: &found,
+            hits: &[],
         };
         self.b().see(line, &self.rules, self.wall, self.now());
     }
@@ -611,6 +612,7 @@ fn one_event_does_not_count_twice() {
             number,
             event: &e,
             found: &found,
+            hits: &[],
         };
         s.b().see(line, &s.rules, s.wall, s.now());
     };
@@ -1098,6 +1100,7 @@ fn a_guest_is_not_at_home_because_of_the_vlan_of_another() {
             number: s.line,
             event: &e,
             found: &found,
+            hits: &[],
         };
         s.b().see(line, &s.rules, s.wall, s.now());
     }

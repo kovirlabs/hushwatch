@@ -22,14 +22,14 @@ mod seen;
 mod set;
 mod store;
 
-pub use config::{List, Origin, Settings, Worth, worth};
+pub use config::{List, OPEN_LISTS, Origin, Settings, Worth, worth};
 pub use local::{Entry, NAME as LOCAL, Wanted};
 pub use mark::{Host, Kind, Link, Mark};
-pub use matcher::{Counts, Hit, ListStatus, Matcher, Side, Status};
+pub use matcher::{Counts, Hit, ListStatus, Lists, Matcher, Side, Status};
 pub use never::Never;
 pub use parse::{Format, Report};
 pub use seen::{Exchange, Way};
-pub use store::{Note, Offer, Refusal, Store, Verdict};
+pub use store::{AHEAD, Fetch, NEVER_FETCHED, Note, Offer, Refusal, Store, TOO_LARGE, Verdict};
 
 /// What is in a list, in numbers, without keeping it. The first list of the settings
 /// says which format it has. `now` is in microseconds since 1970.

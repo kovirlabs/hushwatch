@@ -32,6 +32,7 @@ def stand_in(args):
         # The decoder in the image. Not Wazuh's own text, which is not in this repo.
         print(s["image"])
         return 0
+    s["args"] = args
     assert args[0] == "compose" and "up" in args, args
     if s["fail"] == "before":
         return 1
@@ -91,6 +92,14 @@ def main():
         expect("the first start makes one", start(), (1, True, True))
         expect("without a change it stays", start(), (0, True, True))
         # Before this, the checksum was not there, and neither were our own files.
+        lists = lambda: "lists" in json.loads(state.read_text())["args"]
+        check("nobody fetches lists", not lists())
+        for word, runs in [("no", False), ("yes", True), ("", False)]:
+            change("deploy/.env", f"\nHW_LISTS={word}\n")
+            expect(f"HW_LISTS={word}", (*start(), lists()), (0, True, True, runs))
+        change("deploy/.env", "\nHW_LISTS=maybe\n")
+        check("HW_LISTS=maybe is refused", start("refused")[:2] == (0, False))
+        change("deploy/.env", "\nHW_LISTS=\n")
         s = json.loads(state.read_text())
         state.write_text(json.dumps({**s, "manager": "made by an older version", "read": "old"}))
         expect("the first update makes one, not two", start(), (1, True, True))

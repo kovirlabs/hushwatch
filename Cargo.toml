@@ -10,6 +10,7 @@ members = [
     "crates/hushwatch-engine",
     "crates/hushwatch-feed",
     "crates/hushwatch-index-store",
+    "crates/hushwatch-lists",
     "crates/hushwatch-index-server",
     "crates/hushwatch-index-bench",
     "crates/tw-template",
@@ -32,6 +33,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 tw-event = { path = "crates/tw-event" }
 tw-device = { path = "crates/tw-device" }
+tw-marks = { path = "crates/tw-marks" }
 tw-key = { path = "crates/tw-key" }
 tw-signal = { path = "crates/tw-signal" }
 tw-profile = { path = "crates/tw-profile" }
@@ -59,6 +61,8 @@ base64 = "0.23.1"
 tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "lz4-compression", "zstd-compression", "columnar-zstd-compression"] }
 # Unlicense OR MIT. Time zones and calendar arithmetic.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
+# MIT OR Apache-2.0. The three forms of a date in HTTP; hyper brings it anyway.
+httpdate = "1.0.4"
 # MIT OR Apache-2.0.
 regex = "1.13.2"
 # MIT OR Apache-2.0.

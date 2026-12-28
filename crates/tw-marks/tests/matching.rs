@@ -281,7 +281,7 @@ fn certificates_fingerprints_and_files() {
         };
         l.store.add(w, NOW).unwrap();
     }
-    let mut m = l.store.load();
+    let mut m = l.store.load(NOW);
     let pairs: Vec<&str> = (0..20).map(|i| &sha1[2 * i..2 * i + 2]).collect();
     let tls = |version: &str| {
         eve(
@@ -350,7 +350,7 @@ fn a_mark_on_several_lists() {
         ..Wanted::default()
     };
     l.store.add(w, NOW).unwrap();
-    let mut m = l.store.load();
+    let mut m = l.store.load(NOW);
     let show = |h: Vec<Hit>| {
         h.iter()
             .map(|h| format!("{} {:?} {}", h.list, h.worth, h.lists.join("+")))
@@ -434,7 +434,7 @@ fn entries_get_old() {
     assert_eq!((s.lists[0].live, s.counts.expired), (0, 7));
     // It says nothing about today that an old list is loaded today.
     drop(m);
-    let mut m = l.store.load();
+    let mut m = l.store.load(NOW + 29 * DAY);
     assert_eq!(m.look(&e, NOW + 29 * DAY).len(), 0);
 }
 
@@ -445,13 +445,11 @@ fn an_old_entry_of_a_current_list_counts_from_the_fetch() {
     let (l, m) = with(settings(&[("x", Format::SslblAddressCsv)]), s);
     let e = conn("192.0.2.1", 8443, "tcp", DONE);
     let count = |mut m: Matcher, d: i64| m.look(&e, NOW + d * DAY).len();
-    assert_eq!((count(m, 29), count(l.store.load(), 30)), (1, 0));
+    let load = |d: i64| l.store.load(NOW + d * DAY);
+    assert_eq!((count(m, 29), count(load(30), 30)), (1, 0));
     // Nothing has changed at the source: they are still bad.
     l.store.unchanged("x", NOW + 10 * DAY).unwrap();
-    assert_eq!(
-        (count(l.store.load(), 39), count(l.store.load(), 40)),
-        (1, 0)
-    );
+    assert_eq!((count(load(39), 39), count(load(40), 40)), (1, 0));
 }
 
 /// A list with mistakes, or with an attacker's lines in it.
@@ -527,7 +525,7 @@ fn the_local_list() {
         Some(T + 90 * 86_400)
     );
     add("http://links.example/a", false, None).unwrap();
-    let mut m = l.store.load();
+    let mut m = l.store.load(NOW);
     let h = m.look(&ssl("bad.example", true), NOW);
     assert_eq!(
         (short(&h), h[0].origin),
@@ -588,7 +586,7 @@ fn the_status_has_numbers_only() {
         ..Wanted::default()
     };
     l.store.add(w, NOW).unwrap();
-    l.store.refresh(&mut m);
+    l.store.refresh(&mut m, NOW);
     m.look(&ssl("bad.example", true), NOW);
     m.look(&ssl("own.example", true), NOW);
     let s = serde_json::to_string(&m.status(NOW)).unwrap();
@@ -639,7 +637,7 @@ fn a_stranger_who_calls_in_brands_nobody() {
             )
             .unwrap();
     }
-    let mut m = l.store.load();
+    let mut m = l.store.load(NOW);
     let zeek = |kind, from: &str, to: &str, port: u16| {
         let more = match kind {
             Line::ZeekSsl => {

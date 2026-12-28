@@ -3,6 +3,7 @@
 
 use hushwatch_engine::config::Config;
 use hushwatch_engine::habits;
+use hushwatch_engine::lists;
 use hushwatch_engine::run::{Engine, once};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,15 @@ const HELP: &str = "hushwatch-engine: looks for attack patterns in events (log o
                                     the same for something that was not reported,
                                     such as queries; without a reason it only shows
                                     what there is
+  hushwatch-engine marks CONFIG     list your own marks of attacks: addresses, names,
+                                    links, certificates, fingerprints, files
+  hushwatch-engine marks CONFIG add MARK WHO \"WHY\" [under] [days=N]
+                                    put one on it; WHO says so, and WHY. under: also
+                                    all names under it. Give - for MARK, and paste it
+                                    when asked: strangers choose such names, and no
+                                    shell should read them
+  hushwatch-engine marks CONFIG remove MARK
+                                    take one off
   hushwatch-engine once [--rules FILE] FORMAT:FILE ...
                                     read files once and print detections
 
@@ -95,19 +105,25 @@ fn main() -> ExitCode {
         ["rhythms", c] => rhythms(c, ""),
         ["rhythms", c, only] => rhythms(c, only),
         ["absence", c] => absence(c),
-        ["habit", "show", c] => habit(c, |c| habits::show(c, "")),
-        ["habit", "show", c, only] => habit(c, |c| habits::show(c, &named(only)?)),
+        ["habit", "show", c] => said(c, |c| habits::show(c, "")),
+        ["habit", "show", c, only] => said(c, |c| habits::show(c, &named(only)?)),
         ["habit", "accept", c, who, why] => {
-            habit(c, |c| habits::accept(c, &named(who)?, why, None))
+            said(c, |c| habits::accept(c, &named(who)?, why, None))
         },
         ["habit", "accept", c, who, why, rule] => {
-            habit(c, |c| habits::accept(c, &named(who)?, why, Some(rule)))
+            said(c, |c| habits::accept(c, &named(who)?, why, Some(rule)))
         }
-        ["habit", "also", c, who] => habit(c, |c| habits::present(c, &named(who)?)),
+        ["habit", "also", c, who] => said(c, |c| habits::present(c, &named(who)?)),
         ["habit", "also", c, who, why, ref what @ ..] if !what.is_empty() => {
-            habit(c, |c| habits::also(c, &named(who)?, why, what))
+            said(c, |c| habits::also(c, &named(who)?, why, what))
         }
         ["habit", ..] => Err("habit needs show, accept or also, the configuration, and for the last two a device and a reason; nothing was done".into()),
+        ["marks", c] => said(c, lists::marks),
+        ["marks", c, "add", mark, by, why, ref more @ ..] => {
+            said(c, |c| lists::add(c, &typed(mark, MARK)?, by, why, more))
+        }
+        ["marks", c, "remove", mark] => said(c, |c| lists::remove(c, &typed(mark, MARK)?)),
+        ["marks", ..] => Err("marks needs the configuration, and then nothing, add MARK WHO WHY, or remove MARK; nothing was done".into()),
         ["once", ref rest @ ..] => replay(rest),
         _ => {
             print!("{HELP}");
@@ -207,20 +223,30 @@ fn absence(c: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `-` stands for a line that is typed or pasted. Strangers choose the names of accounts, and
-/// there no shell reads them.
+const MARK: &str = "Type or paste the mark, such as bad.example or cert:SHA1, then Enter.";
+
 fn named(who: &str) -> Result<String, String> {
-    if who != "-" {
-        return Ok(who.into());
+    typed(
+        who,
+        "Type or paste the name as in the report, such as account:ann, then Enter.",
+    )
+}
+
+/// `-` stands for a line that is typed or pasted. Strangers choose the names of accounts and
+/// of their servers, and there no shell reads them.
+fn typed(what: &str, ask: &str) -> Result<String, String> {
+    if what != "-" {
+        return Ok(what.into());
     }
-    eprintln!("Type or paste the name as in the report, such as account:ann, then Enter.");
+    eprintln!("{ask}");
     let mut line = String::new();
     let r = std::io::stdin().read_line(&mut line);
     r.map_err(|e| format!("cannot read the name: {e}"))?;
     Ok(line.trim_end_matches(['\r', '\n']).into())
 }
 
-fn habit(c: &str, what: impl FnOnce(&Config) -> Result<String, String>) -> Result<(), String> {
+/// Reads the configuration, and writes out what comes of it.
+fn said(c: &str, what: impl FnOnce(&Config) -> Result<String, String>) -> Result<(), String> {
     use std::io::Write;
     let text = what(&Config::read(Path::new(c))?)?;
     let _ = std::io::stdout().write_all(format!("{}\n", text.trim_end()).as_bytes());

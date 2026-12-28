@@ -742,6 +742,7 @@ dependencies = [
  "tw-event",
  "tw-ingest",
  "tw-key",
+ "tw-marks",
  "tw-profile",
  "tw-reflex",
  "tw-rhythm",
@@ -810,6 +811,18 @@ dependencies = [
  "tempfile",
  "tw-template",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "hushwatch-lists"
+version = "0.1.0"
+dependencies = [
+ "httpdate",
+ "rcgen",
+ "rustls",
+ "tempfile",
+ "tw-marks",
+ "ureq",
 ]
 
 [[package]]
@@ -2162,6 +2175,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "tw-device",
  "tw-event",
  "tw-ingest",
 ]

@@ -47,6 +47,7 @@ use std::time::{Duration, Instant};
 use tw_device::{Guests, Who};
 use tw_event::{Event, Mac};
 use tw_key::EntityId;
+use tw_marks::Hit;
 use tw_reflex::{Channel, Evidence, HostReflex, Level, Now, Sign, Standing, Strength, Transition};
 use tw_rules::{Confidence, Detection, Rules};
 
@@ -528,6 +529,8 @@ pub struct Line<'a> {
     pub event: &'a Event,
     /// What the rules found when they looked at it.
     pub found: &'a [Detection],
+    /// What in it is on a list of known bad marks, the best first.
+    pub hits: &'a [Hit],
 }
 
 fn says(p: &Path, e: impl std::fmt::Display) -> String {
@@ -680,7 +683,7 @@ impl Book {
     pub fn see(&self, line: Line, rules: &Rules, wall: i64, now: Instant) {
         let e = line.event;
         let at = e.ts_micros.unwrap_or(wall);
-        let found = evidence::of(e, rules, line.found, &self.set);
+        let found = evidence::of(e, rules, line.found, line.hits, &self.set);
         let failed = rules.failed_at_itself(e);
         let answered = self.answered(e, wall);
         let mut i = self.lock();

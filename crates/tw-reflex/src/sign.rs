@@ -47,7 +47,8 @@ signs! {
     DeviceReturned "device_returned" Strong,
     /// Two devices claim the same address, or one passes on the traffic of others.
     DeviceConflict "device_conflict" Strong,
-    /// Any signatures without a vote: which, how bad and how many makes no difference.
+    /// Any signatures or marks on a list without a vote: which, how bad and how many makes no
+    /// difference.
     SignatureSeen "signature_seen" Weak,
     /// Failed logins to one account from many places.
     Stuffing "stuffing" Weak,

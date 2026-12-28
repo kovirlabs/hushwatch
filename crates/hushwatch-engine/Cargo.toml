@@ -14,6 +14,7 @@ workspace = true
 tw-event.workspace = true
 tw-device.workspace = true
 tw-ingest.workspace = true
+tw-marks.workspace = true
 tw-profile.workspace = true
 tw-rules.workspace = true
 tw-rhythm.workspace = true

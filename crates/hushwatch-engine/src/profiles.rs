@@ -49,16 +49,16 @@ use tw_profile::{
 };
 use tw_rules::{Confidence, Detection};
 
-const SECOND: i64 = 1_000_000;
-const DAY: i64 = 86_400 * SECOND;
+pub(crate) const SECOND: i64 = 1_000_000;
+pub(crate) const DAY: i64 = 86_400 * SECOND;
 /// A change is on the disk after this long.
-const SAVE: Duration = Duration::from_secs(600);
+pub(crate) const SAVE: Duration = Duration::from_secs(600);
 /// So often it is looked up whether the owner's file names a device that is not there.
 const LOOK: Duration = Duration::from_secs(60);
 /// What was found on a day that is over is told once nothing more came for this long.
 const QUIET: i64 = 3600 * SECOND;
 /// Days for which it is known what was reported. Events are believed up to seven days back.
-const KEPT: i64 = 9;
+pub(crate) const KEPT: i64 = 9;
 /// The clock has to go evenly for this long before anything is forgotten by it.
 const EVEN: Duration = Duration::from_secs(3600);
 /// Days that the status tells of.
@@ -384,7 +384,7 @@ impl Unchecked {
 }
 
 /// Whether to tell again of something that was seen `n` times.
-fn again(n: u64, told: u64, day: i64, changed: i64, wall: i64) -> bool {
+pub(crate) fn again(n: u64, told: u64, day: i64, changed: i64, wall: i64) -> bool {
     n >= told.saturating_mul(2).max(1) || n > told && over(day, changed, wall)
 }
 
@@ -431,8 +431,7 @@ struct Inner {
     all: BTreeMap<(i64, bool), usize>,
     its: BTreeMap<(i64, Mac, bool), usize>,
     unchecked: BTreeMap<(i64, Mac, Why), Unchecked>,
-    /// How the clock on the wall went with the other one, and since when it goes evenly.
-    clock: Option<(i64, Instant, Instant)>,
+    clock: Clock,
     /// The rules for a device, as long as it has this name and kind.
     plans: HashMap<Mac, (Option<String>, String, Arc<Plan>)>,
     /// Since the start.
@@ -489,6 +488,19 @@ fn says(p: &Path, e: impl std::fmt::Display) -> String {
 
 fn within(nets: &[IpNet], a: IpAddr) -> bool {
     nets.iter().any(|n| n.contains(&a))
+}
+
+/// Whether an address is a guest's, or nobody can tell. The VLAN of an event is that
+/// of the place where the packets were seen. If both ends are inside, that can be the
+/// network of either.
+pub(crate) fn guest_at(internal: &[IpNet], guests: &Guests, e: &Event, a: IpAddr) -> bool {
+    guests.maybe(a, vlan_of(internal, e)) || guests.maybe(a, None) && !within(internal, a)
+}
+
+fn vlan_of(internal: &[IpNet], e: &Event) -> Option<u16> {
+    let (v, f) = (e.link?.vlan?, e.flow?);
+    let inside = |a: IpAddr| within(internal, a.to_canonical());
+    (!(inside(f.src_ip) && inside(f.dst_ip))).then_some(v)
 }
 
 /// The book, if it is switched on. If not, a file from before is removed: it tells what
@@ -599,18 +611,13 @@ impl Book {
         self.lock().kept.lines.get(input).copied().unwrap_or(0)
     }
 
-    /// Whether an address is a guest's, or nobody can tell. The VLAN of an event is that
-    /// of the place where the packets were seen. If both ends are inside, that can be the
-    /// network of either.
+    /// See [`guest_at`].
     fn guest(&self, e: &Event, a: IpAddr) -> bool {
-        self.site.guests.maybe(a, self.vlan(e))
-            || self.site.guests.maybe(a, None) && !within(&self.site.internal, a)
+        guest_at(&self.site.internal, &self.site.guests, e, a)
     }
 
     fn vlan(&self, e: &Event) -> Option<u16> {
-        let (v, f) = (e.link?.vlan?, e.flow?);
-        let inside = |a: IpAddr| within(&self.site.internal, a.to_canonical());
-        (!(inside(f.src_ip) && inside(f.dst_ip))).then_some(v)
+        vlan_of(&self.site.internal, e)
     }
 
     /// Takes in an event, which the register has taken in already. `wall` is when it was
@@ -1006,7 +1013,7 @@ impl Book {
             i.hurry = true;
         }
         // A clock that jumps ahead and comes back must not make it forget what was told.
-        if i.even(wall, now) {
+        if even(&mut i.clock, wall, now) {
             let before = named(&i);
             let today = wall.div_euclid(DAY);
             i.found.retain(|_, f| today - f.day <= KEPT || f.n > f.told);
@@ -1272,25 +1279,6 @@ impl Inner {
         }
     }
 
-    /// Whether the clock on the wall went as evenly as the other one for long enough.
-    fn even(&mut self, wall: i64, now: Instant) -> bool {
-        let since = match self.clock {
-            Some((w, t, since)) => {
-                let went = now.saturating_duration_since(t).as_micros();
-                let went = i64::try_from(went).unwrap_or(i64::MAX);
-                let off = wall.saturating_sub(w).saturating_sub(went);
-                if off.unsigned_abs() < 60 * SECOND.unsigned_abs() {
-                    since
-                } else {
-                    now
-                }
-            }
-            None => now,
-        };
-        self.clock = Some((wall, now, since));
-        now.saturating_duration_since(since) >= EVEN
-    }
-
     /// The rules for a device, which has a kind.
     fn plan(&mut self, profiles: &Profiles, d: &Device) -> Arc<Plan> {
         let kind = d.kind.clone().unwrap_or_default();
@@ -1316,6 +1304,28 @@ impl Inner {
         self.plans.insert(d.mac, (d.label.clone(), kind, p.clone()));
         p
     }
+}
+
+/// How the clock on the wall went with the other one, and since when it goes evenly.
+pub(crate) type Clock = Option<(i64, Instant, Instant)>;
+
+/// Whether the clock on the wall went as evenly as the other one for long enough.
+pub(crate) fn even(clock: &mut Clock, wall: i64, now: Instant) -> bool {
+    let since = match *clock {
+        Some((w, t, since)) => {
+            let went = now.saturating_duration_since(t).as_micros();
+            let went = i64::try_from(went).unwrap_or(i64::MAX);
+            let off = wall.saturating_sub(w).saturating_sub(went);
+            if off.unsigned_abs() < 60 * SECOND.unsigned_abs() {
+                since
+            } else {
+                now
+            }
+        }
+        None => now,
+    };
+    *clock = Some((wall, now, since));
+    now.saturating_duration_since(since) >= EVEN
 }
 
 fn pack(i: &mut Inner) -> serde_json::Result<Vec<u8>> {
