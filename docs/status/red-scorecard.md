@@ -67,7 +67,7 @@ the engine. They are known here already. An engine without them shows no `lists`
 | One list of 146 good and bad addresses, targets and names: the script (dash and bash) and the program take and refuse the same, and what is refused runs nothing and writes nothing | pass | the same |
 | Journal with bad lines, control characters, a future step, an end before the start, 5 MB | pass | `cargo test -p hushwatch-scorecard` |
 | `admin` and `owner` are refused; a folder that git does not ignore is refused | pass | `cargo test -p hushwatch-scorecard --test whole` |
-| The whole workspace: 1188 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
+| The whole workspace: 1198 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
 
 Changes that break the code on purpose were tried one by one, 17 in the first version and 22 in the proof
 and the access checks. Six were not noticed at first. For five of them tests were added, which notice them. The
