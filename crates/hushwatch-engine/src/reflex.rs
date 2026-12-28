@@ -540,8 +540,10 @@ struct Stored {
     /// Hosts without a place whose planted login was reported, and on which day.
     placeless: (i64, BTreeSet<IpAddr>),
     /// When a vote was lost last, and when each host without a place tried to log in with a
-    /// planted name last. For the page: midnight ends neither.
-    lost_at: Option<i64>,
+    /// planted name last. For the page: midnight ends neither. A file from before this lacks
+    /// `lost_at`, and one that says that nothing was lost does not.
+    #[serde(deserialize_with = "there")]
+    lost_at: Option<Option<i64>>,
     without_place: BTreeMap<IpAddr, i64>,
     untold: Vec<Report>,
     /// Reports of others that were taken in, and when.
@@ -550,20 +552,29 @@ struct Stored {
     counts: Counts,
 }
 
+fn there<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
 impl Stored {
     /// A file from before this says of what was lost only on which day it was. It counts as
-    /// of the end of that day. No time lies ahead of the clock.
+    /// of the end of that day.
     fn when_lost(&mut self, wall: i64) {
         let end = |day: i64| (day + 1).saturating_mul(DAY).min(wall);
         if self.lost_at.is_none() {
             let lost = self.days.iter().rev().find(|(_, d)| d.votes_lost > 0);
-            self.lost_at = lost.map(|(day, _)| end(*day));
-        }
-        if self.without_place.is_empty() {
+            self.lost_at = Some(lost.map(|(day, _)| end(*day)));
             let (day, all) = &self.placeless;
             self.without_place = all.iter().map(|a| (*a, end(*day))).collect();
         }
-        let times = self.without_place.values_mut().chain(&mut self.lost_at);
+        self.no_later(wall);
+    }
+
+    /// No time lies ahead of the clock, or it would count for longer than a day after the
+    /// clock was put back.
+    fn no_later(&mut self, wall: i64) {
+        let lost = self.lost_at.iter_mut().flatten();
+        let times = self.without_place.values_mut().chain(lost);
         times.for_each(|t| *t = (*t).min(wall));
     }
 
@@ -878,7 +889,7 @@ impl Book {
                 if lost {
                     let day = i.kept.days.entry(wall.div_euclid(DAY)).or_default();
                     day.votes_lost += 1;
-                    i.kept.lost_at = Some(wall);
+                    i.kept.lost_at = Some(Some(wall));
                 }
                 let Some((_, _, x)) = least else {
                     i.kept.counts.without_room += 1;
@@ -1123,7 +1134,8 @@ impl Book {
         out.hosts = all.into_iter().filter_map(raised).collect();
         out.full = [taken[0] >= self.set.inside, taken[1] >= self.set.outside];
         let counts = |t: &i64| wall.saturating_sub(*t) < DAY;
-        out.votes_lost = i.kept.lost_at.as_ref().is_some_and(counts);
+        i.kept.no_later(wall);
+        out.votes_lost = i.kept.lost_at.flatten().is_some_and(|t| counts(&t));
         out.placeless = i.kept.without_place.values().filter(|t| counts(t)).count();
         out
     }
@@ -1244,7 +1256,9 @@ impl Book {
         }
         let old = |t: i64| wall.saturating_sub(t) >= DAY;
         i.kept.without_place.retain(|_, t| !old(*t));
-        i.kept.lost_at.take_if(|t| old(*t));
+        if let Some(t) = &mut i.kept.lost_at {
+            t.take_if(|t| old(*t));
+        }
         let all = i.hosts.iter().map(|(a, h)| (*a, h.memory(wall)));
         i.kept.hosts = all.filter(|(_, m)| m.matters(wall)).collect();
         let b = serde_json::to_vec(&i.kept);

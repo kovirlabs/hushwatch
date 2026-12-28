@@ -1971,3 +1971,57 @@ fn settings_have_limits() {
     }
     assert!(bad(&|s| s.holds.extend([("canary".into(), 5)])));
 }
+
+/// What has ended does not come back when the engine is started again, though the day on
+/// which it was is still in the file.
+#[test]
+fn what_was_lost_and_is_over_stays_over() {
+    let mut s = small();
+    // 01:00 by UTC, so that the day is kept for long.
+    s.wall = START + 17 * HOUR;
+    for n in 1..=10 {
+        s.say(s.kit("lead_used", &format!("192.0.2.{n}"), Some(4002)));
+    }
+    votes(&mut s, "decoy", "192.0.2.11");
+    s.say(s.kit("lead_used", "192.0.2.12", Some(4002)));
+    let lost = |s: &Sim| {
+        let a = s.b().attention(s.wall);
+        (a.votes_lost, a.placeless)
+    };
+    assert_eq!(lost(&s), (true, 1));
+    s.wall += 20 * HOUR;
+    s.save();
+    s.restart();
+    assert_eq!(lost(&s), (true, 1));
+    // Only an hour after the day itself would have been over.
+    s.wall += 5 * HOUR;
+    s.b().tick(s.wall);
+    s.say(s.kit("lead_used", "192.0.2.1", Some(4002)));
+    assert_eq!(lost(&s), (false, 0));
+    s.save();
+    s.restart();
+    assert_eq!(lost(&s), (false, 0), "after a restart");
+}
+
+/// The clock was wrong when it was noted, and was put right since.
+#[test]
+fn what_was_lost_in_the_future_ends_a_day_after_the_clock_is_right() {
+    let mut s = small();
+    let real = s.wall;
+    s.wall += 30 * DAY;
+    for n in 1..=10 {
+        s.say(s.kit("lead_used", &format!("192.0.2.{n}"), Some(4002)));
+    }
+    votes(&mut s, "decoy", "192.0.2.11");
+    s.say(s.kit("lead_used", "192.0.2.12", Some(4002)));
+    let lost = |s: &Sim| {
+        let a = s.b().attention(s.wall);
+        (a.votes_lost, a.placeless)
+    };
+    s.wall = real;
+    assert_eq!(lost(&s), (true, 1));
+    s.wall += DAY - SECOND;
+    assert_eq!(lost(&s), (true, 1));
+    s.wall += 2 * SECOND;
+    assert_eq!(lost(&s), (false, 0));
+}
