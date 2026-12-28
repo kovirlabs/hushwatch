@@ -55,7 +55,7 @@ look at first. How to use it: "What needs attention" in `deploy/README.md`. It o
 | Who may see it and report; other sites; age; whole or not at all; nothing in a file | pass | `cargo test -p hushwatch-index-server --test attention` |
 | The page in a real browser, with the real programs, in every state, with hostile texts raw in every field, by keyboard, at 360 pixels, contrast in light and dark, with an address that went to another device, a slow server, one that hangs, clocks that differ and a computer that sleeps, and together with the programs from before it | pass, 115 checks each in Chromium, Firefox and WebKit | `OLD=FOLDER UI_BROWSER=chromium lab/index/attention.sh`, also `firefox`, `webkit` (Playwright 1.66.0) |
 | The page of devices as before | pass, 77 checks each in Chromium, Firefox and WebKit | `UI_BROWSER=chromium lab/index/devices.sh`, also `firefox`, `webkit` |
-| The search page as before | pass, 30 checks in Chromium, against the program of this branch before the changes that follow from the review, and not the image that `ui.sh` starts | `node lab/index/ui.mjs` |
+| The search page as before | pass, 30 checks in Chromium, against the program of this branch, and not the image that `ui.sh` starts | `node lab/index/ui.mjs` |
 | Time under the lock that events wait for, with all 4000 places taken: 1.8 ms in the middle, 3.9 ms at most, every 5 seconds | measured, `runs/r440-vm/2026-12-28-attention-lock.json` | `cargo run --release -p hushwatch-engine --example attention -- MACHINE` |
 
 The tests can fail: 14 changes that break the code on purpose, one at a time, were each caught
@@ -65,8 +65,10 @@ was running. Both are repaired.
 
 An independent review found that the page was calm while sensors were never heard, named the
 wrong device after an address had gone to another, and stayed empty with a slow server, among
-others. The browser test as it is now, run against the programs from before the repairs, fails
+others. The browser test of that time, run against the programs from before the repairs, fails
 35 of its checks. Nine more changes that take one repair of the engine away were each caught.
+A second review found the page calm with a sensor that ran and heard nothing, among others. Of
+the 115 checks of today, 10 fail against the programs from before that repair.
 
 ## Limits
 
