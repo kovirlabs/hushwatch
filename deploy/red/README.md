@@ -110,7 +110,7 @@ The limits are those of the settings as they come. A report that joins one of th
 
 | Result | Meaning |
 | --- | --- |
-| caught | a report fits by address, time and kind |
+| caught | a report shows it: the red node did it, at that time, and to that target. The reports about decoys and logins, and about devices as such, do not always name the target; if so, that is said |
 | caught, or another step | the steps overlap, and the report fits another one just as well |
 | reported, target unclear | a report fits, and the journal has the target by name only (or none of its addresses fits, and there is a name, too). The report's address is shown: is it your target? |
 | covered by earlier report | the same was reported a short time before, or is only told once. No second report was due, and whether this step alone would have been reported is not known |
