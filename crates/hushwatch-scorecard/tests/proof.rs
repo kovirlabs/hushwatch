@@ -861,13 +861,15 @@ fn a_note_says_which_other_address_a_report_shows() {
     let w = watched(speaks, &[(20, "a")]);
     let j = step("decoy", "192.0.2.10", "");
     let l = held(&j, &[touch("a", 5, RED, "192.0.2.30")], &w);
-    is(&l, Verdict::Caught, "");
+    is(&l, Verdict::TargetNotCompared, "inner address");
     assert!(l.reports[0].note.contains("192.0.2.30"), "{l:#?}");
     // It is the target, or it shows none.
     let l = held(&j, &[touch("a", 5, RED, "192.0.2.10")], &w);
+    is(&l, Verdict::Caught, "");
     assert_eq!(l.reports[0].note, "");
     let bare = report("a", "canary", 5, "addr:192.0.2.66", json!({}));
     let l = held(&j, &[bare], &w);
+    is(&l, Verdict::TargetNotCompared, "");
     assert!(l.reports[0].note.contains("does not say"), "{l:#?}");
     // Of the right kind, and about another one.
     let w = watched(|_, _| (), &[(20, "a"), (20, "b")]);

@@ -345,18 +345,19 @@ fn renamed(d: &Value, all: &[(&str, &str)]) -> Value {
 /// For each report, first for a step with a target and then for one without: what comes
 /// of it when it is whole, when its evidence was cut, when it has none, when another
 /// computer did the same, and when that one did it to the red node (and is the target of
-/// the step). C is caught, M is missed, and - is neither of them.
+/// the step). C is caught, U is reported with the target unclear, M is missed, and - is
+/// none of them.
 #[rustfmt::skip]
 const DECIDED: [(&str, &str, &str); 54] = [
-    // The decoy that was touched is not in all of them, and only that is said. That one
-    // is missed needs a target.
-    ("canary",                     "CCCM-", "CCC--"),
-    ("signature_and_canary",       "CCCM-", "CCC--"),
-    // A log of logins often names no address of the computer it is from.
-    ("spraying",                   "CCCMM", "CCCMM"),
-    ("signature_and_spraying",     "CCCMM", "CCCMM"),
+    // The decoy that was touched is only in the evidence, and may be an inner address.
+    // That one is missed needs a target.
+    ("canary",                     "CUUM-", "CCC--"),
+    ("signature_and_canary",       "CUUM-", "CCC--"),
+    // These logs name only the machine; with its address it would be caught.
+    ("spraying",                   "UUUMM", "CCCMM"),
+    ("signature_and_spraying",     "UUUMM", "CCCMM"),
     // About an account. When the red node tried it is only in the evidence.
-    ("stuffing",                   "C--MM", "C--MM"),
+    ("stuffing",                   "U--MM", "C--MM"),
     // Its first three sources only, so it proves nothing. The one above comes with it.
     ("signature_and_stuffing",     "-----", "-----"),
     // Who was reached is in its values, and of ports in its text.
@@ -466,6 +467,7 @@ fn each_report_has_a_decision() {
             let sign = |l: &Line| match l.verdict {
                 Verdict::Caught => 'C',
                 Verdict::Missed => 'M',
+                Verdict::TargetNotCompared => 'U',
                 _ => '-',
             };
             (lines.iter().map(sign).collect(), lines)
@@ -763,10 +765,108 @@ fn what_the_other_rule_found_is_told_apart_from_the_signature() {
         "{l:#?}"
     );
 
-    // Logins that came late name no target, as those in time do not.
+    // Logins that came late name their target no better than those in time.
     let mut late = written("late_events");
     late["counted"] = "accounts".into();
     late["evidence"] = json!([]);
     let l = held(T, &step(T, "login-attempts", TARGET, ""), &[late], &[]);
-    assert_eq!(l.verdict, Verdict::Caught, "{l:#?}");
+    assert_eq!(l.verdict, Verdict::TargetNotCompared, "{l:#?}");
+}
+
+/// One login each to these accounts of a machine, as Wazuh stores it (second, from,
+/// account, address of the machine).
+fn logins(all: &[(i64, &str, String, Option<&str>)]) -> Vec<Value> {
+    let mut out = String::new();
+    for (s, from, user, ip) in all {
+        let at = time(T + s).strftime("%Y-%m-%dT%H:%M:%S.000+0000");
+        let mut l = json!({"timestamp": at.to_string(), "id": format!("{s}.{user}"),
+            "rule": {"id": "5710", "level": 5, "description": "failed login", "groups": ["sshd", "authentication_failed"]},
+            "agent": {"name": "srv"}, "data": {"srcip": from, "srcuser": user}});
+        if let Some(ip) = ip {
+            l["agent"]["ip"] = (*ip).into();
+        }
+        writeln!(out, "{l}").unwrap();
+    }
+    engine(&[], &[], &[(Format::WazuhAlerts, out)])
+}
+
+#[test]
+fn logins_are_caught_if_the_log_has_the_address_of_the_target() {
+    let spray = |ip: Option<&'static str>| {
+        let all: Vec<_> = (1..=9).map(|i| (i, RED, format!("user{i}"), ip)).collect();
+        logins(&all)
+    };
+    let others: Vec<String> = (1..=9).map(|i| format!("192.0.2.{}", 70 + i)).collect();
+    // Those of the others are to the target, whatever the red node did.
+    let stuff = |ip: Option<&'static str>| {
+        let mut all = vec![(1, RED, "root".to_string(), ip)];
+        let more = others.iter().zip(2..);
+        all.extend(more.map(|(a, s)| (s, a.as_str(), "root".to_string(), Some(TARGET))));
+        logins(&all)
+    };
+    let on = |to: &str, d: &[Value]| held(T, &step(T, "login-attempts", to, ""), d, &[]);
+    for (name, of) in [
+        (
+            "spraying",
+            &spray as &dyn Fn(Option<&'static str>) -> Vec<Value>,
+        ),
+        ("stuffing", &stuff),
+    ] {
+        let d = of(Some(TARGET));
+        rule(&d, name);
+        assert_eq!(on(TARGET, &d).verdict, Verdict::Caught, "{name}");
+        for (ip, shown) in [(Some("192.0.2.30"), "192.0.2.30"), (None, "\"srv\"")] {
+            let d = of(ip);
+            let l = on(TARGET, &d);
+            assert_eq!(l.verdict, Verdict::TargetNotCompared, "{name} {l:#?}");
+            assert!(l.reports[0].note.contains(shown), "{l:#?}");
+            assert!(l.why[0].contains("inner address"), "{l:#?}");
+            assert_eq!(on("", &d).verdict, Verdict::Caught, "{name}");
+        }
+    }
+    // The target was tried before the step, and another one during it.
+    let all: Vec<_> = (0..9)
+        .map(|i| {
+            let (s, ip) = if i < 4 {
+                (i - 200, TARGET)
+            } else {
+                (i, "192.0.2.30")
+            };
+            (s, RED, format!("user{i}"), Some(ip))
+        })
+        .collect();
+    let l = on(TARGET, &logins(&all));
+    assert_eq!(l.verdict, Verdict::TargetNotCompared, "{l:#?}");
+    assert!(!l.reports[0].note.contains(TARGET), "{l:#?}");
+}
+
+/// The decoy is known by one address outside, and gives an inner one itself.
+#[test]
+fn a_decoy_that_knows_only_an_inner_address() {
+    let inner = "198.51.100.9";
+    let touched = |by: &str| {
+        let t = time(T + 5).strftime("%Y-%m-%d %H:%M:%S.000000").to_string();
+        let e = json!({"dst_host": inner, "dst_port": 22, "src_host": by, "src_port": 50000,
+            "logtype": 4002, "node_id": "trap\u{1b}[2J", "utc_time": t, "logdata": {}});
+        engine(&[], &[], &[(Format::Opencanary, e.to_string() + "\n")])
+    };
+    let on = |to: &str, by: &str| held(T, &step(T, "decoy", to, ""), &touched(by), &[]);
+    let l = on(TARGET, RED);
+    assert_eq!(l.verdict, Verdict::TargetNotCompared, "{l:#?}");
+    let n = &l.reports[0].note;
+    assert!(n.contains(inner) && n.contains("trap"), "{n}");
+    assert!(!n.contains('\u{1b}'), "{n:?}");
+    // Both addresses, or only the one it gives.
+    let both = format!("{TARGET}, {inner}");
+    for to in [both.as_str(), inner] {
+        assert_eq!(on(to, RED).verdict, Verdict::Caught, "{to}");
+    }
+    // Only another computer touched it. That it works is shown for the inner address, and
+    // of two addresses nobody knows that they are one decoy.
+    assert_eq!(on(inner, OTHER).verdict, Verdict::Missed);
+    for to in [both.as_str(), TARGET] {
+        let l = on(to, OTHER);
+        assert_eq!(l.verdict, Verdict::NotKnown, "{l:#?}");
+        assert!(l.why[0].contains("this decoy"), "{l:#?}");
+    }
 }

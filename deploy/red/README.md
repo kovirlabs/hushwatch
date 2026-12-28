@@ -110,9 +110,9 @@ The limits are those of the settings as they come. A report that joins one of th
 
 | Result | Meaning |
 | --- | --- |
-| caught | a report shows it: the red node did it, at that time, and to that target. The reports about decoys and logins, and about devices as such, do not always name the target; if so, that is said |
+| caught | a report shows it: the red node did it, at that time, and to that target. Reports about devices as such (`new_device`, for example) never name a target; if so, that is said |
 | caught, or another step | the steps overlap, and the report fits another one just as well |
-| reported, target unclear | a report fits, and the journal has the target by name only (or none of its addresses fits, and there is a name, too). The report's address is shown: is it your target? |
+| reported, target unclear | a report fits, and the journal has the target by name only (or none of its addresses fits, and there is a name, too). The report's address is shown: is it your target? Also if a report about a decoy or logins shows another address, only a name, or nothing, see below |
 | covered by earlier report | the same was reported a short time before, or is only told once. No second report was due, and whether this step alone would have been reported is not known |
 | still learning | that part of hushwatch needs days to learn what is usual, and they were not over |
 | MISSED | hushwatch was seen working before, during and after the step, with new lines from each source it needs, had read everything of that time, and reported nothing that fits. Nothing came that could not be placed |
@@ -141,6 +141,13 @@ nothing to do with the step. So give the target as an address.
 a step with `decoy` or `-e canary` is only called missed if a report shows that this very decoy was touched
 by another computer during the step. For that the target has to be the one address that the decoy
 itself gives, and many give only an inner one. Otherwise it is "not known".
+
+**Decoys and logins with another address.** A decoy often knows only an inner address of its own, and the log of a
+login often has only the name of the machine. Then the step is "reported, target unclear", and never missed for that. The
+report is listed with the address or name that it shows. Compare that with your decoy or machine: if it is the same, the step was
+caught. For the next time you can give the address that the decoy knows as a target, too: `-t 192.0.2.10,198.51.100.9`.
+One of them in the report is enough for "caught". "MISSED" needs a sign of life from each target, though, so for
+that give only the address that the decoy itself knows.
 
 **The exit code.** It matters only where a step would be called missed. 126 and 127 mean that the command was not started,
 and a number above 128 that it was broken off (130 is Ctrl-C). Then the step is "not known". Some programs end with

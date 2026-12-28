@@ -392,9 +392,9 @@ pub fn once(rule: &str) -> bool {
 }
 
 /// Whether a report of this rule can name what was reached. Then it has to: one about
-/// another target is another matter, and one that does not say it proves nothing. A
-/// decoy often knows only an inner address of its own, and a log of logins only the name
-/// of the machine; the others here are about a device and not about whom it reached.
+/// another target is another matter, and one that does not say it proves nothing. For
+/// decoys and logins see [`names_loosely`]; the others are about a device and not about
+/// whom it reached.
 pub fn names_target(rule: &str) -> bool {
     [
         "port_sweep",
@@ -413,6 +413,14 @@ pub fn names_target(rule: &str) -> bool {
         "list_hit",
     ]
     .contains(&rule)
+}
+
+/// Reports whose target may have another address or only a name in them: a decoy often
+/// knows only an inner address of its own, and a log of logins only the name of the
+/// machine. What they show can prove the target, and never that it was another one.
+pub fn names_loosely(rule: &str) -> bool {
+    let rule = rule.strip_prefix("signature_and_").unwrap_or(rule);
+    ["canary", "spraying", "stuffing"].contains(&rule)
 }
 
 /// Reports about something in a connection, which can be in the question or in the

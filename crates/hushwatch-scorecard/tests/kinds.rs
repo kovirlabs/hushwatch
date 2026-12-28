@@ -120,7 +120,8 @@ fn each_kind_is_caught_by_its_own_reports() {
     let d = tempfile::tempdir().unwrap();
     let r = reports(&attacks(d.path()));
     assert_eq!(r.len(), 5, "{r:?}");
-    // The decoy knows only an inner address of its own; logins know no address.
+    // The decoy knows only an inner address of its own, and the logins only the name of
+    // the machine.
     let j = step("host-scan", T, "192.0.2.61", "192.0.2.0/24")
         + &step("port-scan", T, "192.0.2.62", "192.0.2.10")
         + &step("login-attempts", T, "192.0.2.63", "192.0.2.10")
@@ -137,10 +138,13 @@ fn each_kind_is_caught_by_its_own_reports() {
         rules,
         ["host_sweep", "port_sweep", "spraying", "stuffing", "canary"]
     );
-    assert!(s.verdicts.iter().all(|v| v.1 == Verdict::Caught));
+    use Verdict::*;
+    let of = |s: &Seen| -> Vec<Verdict> { s.verdicts.iter().map(|v| v.1).collect() };
+    let unclear = TargetNotCompared;
+    assert_eq!(of(&s), [Caught, Caught, unclear, unclear, unclear]);
 
-    // Without the evidence, which can be refused, most of it still holds. But when the
-    // red node was one of several sources is only there.
+    // The same without the evidence, which can be refused. But when the red node was one
+    // of several sources is only there.
     let bare: Vec<Detection> = attacks(d.path())
         .into_iter()
         .map(|d| Detection {
@@ -149,13 +153,7 @@ fn each_kind_is_caught_by_its_own_reports() {
         })
         .collect();
     let s = held(&j, &reports(&bare), None, &[]);
-    for (n, (kind, v)) in s.verdicts.iter().enumerate() {
-        let want = match n {
-            3 => Verdict::NotKnown,
-            _ => Verdict::Caught,
-        };
-        assert_eq!(*v, want, "{kind} {:?}", s.why);
-    }
+    assert_eq!(of(&s), [Caught, Caught, unclear, NotKnown, unclear]);
     assert!(s.why[3].contains("or not when"), "{:?}", s.why);
 
     // The same as if it were something else, from others or an hour later.

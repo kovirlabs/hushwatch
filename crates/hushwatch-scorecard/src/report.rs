@@ -18,6 +18,8 @@ pub struct Seen {
     /// Of an entry about a device: its hardware address, and the address it uses.
     pub device: Option<String>,
     pub uses: Vec<IpAddr>,
+    /// What the machine that tells of it calls itself: of a log or a decoy.
+    pub machine: Option<String>,
     /// Too large to be stored, so only its start was, and nothing is known of it.
     pub cut: bool,
     /// A hit of a signature, or a line of a log, and not a connection.
@@ -86,6 +88,9 @@ fn seen(v: &Value) -> Seen {
         ts,
         device: v["device"].as_str().map(|m| clean(m, 32)),
         uses: addrs(v, &["address"]),
+        machine: (v["agent"]["name"].as_str())
+            .or(v["node_id"].as_str())
+            .map(|n| clean(n, 64)),
         cut: v["cut"] == true,
         hit: v["event_type"] == "alert" || v["rule"].is_object(),
         from: addrs(

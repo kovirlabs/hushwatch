@@ -236,7 +236,7 @@ pub struct Card {
 #[derive(Clone, Debug, PartialEq)]
 enum Fit {
     Yes,
-    /// It names these, and the journal has its target by name.
+    /// All but the target, and why that is not known.
     Unnamed(String),
     /// It may belong to the step or not.
     Unclear(&'static str),
@@ -413,8 +413,7 @@ impl<'a> At<'a> {
     }
 
     fn same_target(&self, r: &Report) -> Same {
-        let logins = ["accounts", "sources"].contains(&r.counted.as_str());
-        if !kinds::names_target(&r.rule) || logins {
+        if !kinds::names_target(&r.rule) || loosely(r) {
             return Same::Free;
         }
         if !kinds::either_way(&r.rule) {
@@ -590,13 +589,44 @@ impl<'a> At<'a> {
         }
     }
 
+    /// How the target of a report about a decoy or logins stands to that of the step, by
+    /// what the red node did at that time.
+    fn loose(&self, r: &Report) -> Fit {
+        let both = kinds::with_signature(&r.rule);
+        let own: Vec<&Seen> = (r.seen.iter())
+            .filter(|s| !(both && s.hit) && (s.ts.is_none() || self.has(s)))
+            .filter(|s| self.piece(r, s).is_some())
+            .collect();
+        let mut to: Vec<IpAddr> = own.iter().flat_map(|s| &s.to).copied().collect();
+        if matches!(self.compare(&to), Same::Yes | Same::Free) {
+            return Fit::Yes;
+        }
+        to.sort();
+        to.dedup();
+        let mut names: Vec<String> = own.iter().filter_map(|s| s.machine.clone()).collect();
+        names.sort();
+        names.dedup();
+        let more = if names.len() > 5 { " and others" } else { "" };
+        let names: Vec<String> = names.iter().take(5).map(|n| format!("\"{n}\"")).collect();
+        let names = names.join(", ") + more;
+        Fit::Unnamed(match (to.is_empty(), names.is_empty()) {
+            (true, true) => "it does not say which target".into(),
+            (true, false) => format!("of the target it shows only a name: {names}"),
+            (false, true) => format!("the target it shows is {}", addresses(&to)),
+            (false, false) => format!("the target it shows is {}, named {names}", addresses(&to)),
+        })
+    }
+
     /// A report of the right kind about the red node, by what it is dated and by its
     /// target. One piece of it has to fit in both: it can have grown for hours. What it
     /// leaves open is no fit.
     fn dated(&self, r: &Report) -> Option<Fit> {
         let of = |s: Same, now: bool| match s {
             Same::Yes | Same::Free => Fit::Yes,
-            Same::Name => Fit::Unnamed(addresses(&self.reached(r, now))),
+            Same::Name => Fit::Unnamed(format!(
+                "its target is {}; whether that is yours is not known, as the journal has a name",
+                addresses(&self.reached(r, now))
+            )),
             Same::Unsaid if !self.reached(r, now).is_empty() => Fit::Unclear(MORE),
             Same::Unsaid => Fit::Unclear(WHOM),
             Same::Came => Fit::Unclear(CAME),
@@ -608,9 +638,12 @@ impl<'a> At<'a> {
         if r.counted == "sources" {
             // Each source is shown once, whenever that was; it counts when the last came.
             return self.window.has(r.ts).then(|| match now.first() {
-                Some(_) => Fit::Yes,
+                Some(_) => self.loose(r),
                 None => Fit::Unclear("it shows the red node only at another time, or not when"),
             });
+        }
+        if loosely(r) {
+            return self.window.has(r.ts).then(|| self.loose(r));
         }
         let dated = r.seen.iter().any(|s| s.ts.is_some());
         let either = kinds::either_way(&r.rule);
@@ -733,6 +766,12 @@ impl<'a> At<'a> {
     }
 }
 
+/// Whether the target may have another address in the report. Logins that came late have
+/// the same logs as those in time.
+fn loosely(r: &Report) -> bool {
+    kinds::names_loosely(&r.rule) || ["accounts", "sources"].contains(&r.counted.as_str())
+}
+
 /// The first of them, as text.
 fn addresses(all: &[IpAddr]) -> String {
     let more = if all.len() > 5 { " and others" } else { "" };
@@ -825,6 +864,7 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
         };
         let mut reports = Vec::new();
         let mut unnamed = Vec::new();
+        let mut loose = false;
         let mut unclear = Vec::new();
         let mut something_else = Vec::new();
         // Came at that time and is dated before, and is that of another step.
@@ -837,12 +877,13 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
                     fits_also: shared(*i),
                     ..with(&a.target_note(r))
                 }),
-                Fit::Unnamed(names) => unnamed.push(Shown {
-                    fits_also: shared(*i),
-                    ..with(&format!(
-                        "its target is {names}; whether that is yours is not known, as the journal has a name"
-                    ))
-                }),
+                Fit::Unnamed(why) => {
+                    loose |= loosely(r);
+                    unnamed.push(Shown {
+                        fits_also: shared(*i),
+                        ..with(why)
+                    });
+                }
                 Fit::Unclear(why) if *why == WRONG_CLOCK && !shared(*i).is_empty() => {
                     before = Some(with(why));
                 }
@@ -882,7 +923,11 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
             reports.append(&mut unnamed);
             Found::new(
                 Verdict::TargetNotCompared,
-                "all fits but the target: the journal has a name, and reports have addresses. Give the address with -t",
+                if loose {
+                    "all fits but the target: a decoy may know only an inner address of its own, and a log only the name of the machine. Compare what the report shows with your target"
+                } else {
+                    "all fits but the target: the journal has a name, and reports have addresses. Give the address with -t"
+                },
             )
         } else {
             let other = !something_else.is_empty();

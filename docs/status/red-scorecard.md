@@ -22,7 +22,7 @@ clock of what saw it. After the test nothing in the index could show that the en
 working during a step. So without a record of the watch, "missed" is never said.
 
 **Results.** Besides caught, missed and not known there are four that are neither: *reported, target
-unclear* (the journal has a name, the report an address), *covered by
+unclear* (the journal has a name and the report an address, or a report about a decoy or logins shows another address, only a name, or none), *covered by
 an earlier report* (the same source is not reported again for 600 s, some things only once),
 *caught, or another step* (steps that overlap) and *still learning*. They are counted apart.
 
@@ -75,7 +75,7 @@ the engine. They are known here already. An engine without them shows no `lists`
 | One list of 150 good and bad addresses, targets and names: the script (dash and bash) and the program take and refuse the same, and what is refused runs nothing and writes nothing | pass | the same |
 | Journal with bad lines, control characters, a future step, an end before the start, 5 MB | pass | `cargo test -p hushwatch-scorecard` |
 | `admin` and `owner` are refused; a folder that git does not ignore is refused | pass | `cargo test -p hushwatch-scorecard --test whole` |
-| The crate at the commit that brought in this line: 14 unit tests, 4 `kinds`, 33 `proof`, 9 `rules`, 8 `script`, 3 `whole` | pass | `cargo test -p hushwatch-scorecard` |
+| The crate at the commit that brought in this line: 14 unit tests, 4 `kinds`, 33 `proof`, 11 `rules`, 8 `script`, 3 `whole` | pass | `cargo test -p hushwatch-scorecard` |
 | The whole workspace, last run on commit 93e7359, so before the latest changes to this crate: 1198 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
 
 Changes that break the code on purpose were tried one by one, 17 in the first version and 22 in the proof
@@ -83,7 +83,7 @@ and the access checks. Six were not noticed at first. For five of them tests wer
 last one only changes which of two reasons is given for "not known".
 In the third round there were 27, of which 4 were not noticed. They got a test each, and were noticed then.
 In the fourth there were 15; 3 were not noticed at first, and are now.
-In the fifth there were 22; 8 were not noticed at first, and are now.
+In the fifth there were 22; 8 were not noticed at first, and are now. In the sixth there were 6, all noticed.
 
 The container was built and started through `scorecard.sh` in a compose project of its own, without
 an index: it wrote its files with mode 0600 for the user who called it.
@@ -121,8 +121,8 @@ an index: it wrote its files with mode 0600 for the user who called it.
   is missing there is called unknown, and never missed.
 - A target wider than /96 in IPv6, such as `::/0`, matches no IPv4 report, and the step can be wrongly called missed: use
   `0.0.0.0/0` or the IPv4 network.
-- Reports about decoys and logins often have no address of the target, or an inner one. They count as caught for any
-  target, and it is said beside them which address they show. So a login to another computer at the same time is taken for the step.
+- Reports about decoys and logins often have no address of the target, or an inner one. Then the step is "reported,
+  target unclear", and the reader has to compare. The program cannot tell an inner address of the target from another computer.
 - A host scan shows 20 of the computers it reached, and one joined with a signature three. If none of them is a
   target, the step is "not known", also when it was about others.
 - Which account was tried from many computers is joined with a signature without saying from which: that report is always
