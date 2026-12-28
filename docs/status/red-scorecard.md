@@ -67,7 +67,7 @@ the engine. They are known here already. An engine without them shows no `lists`
 | Engine stopped during the step: not known, and what it read later is caught, with the true delay | pass | the same |
 | Index gone, wrong certificate authority: not known | pass | the same |
 | Reports of the real rules for host scan, port scan, both kinds of login attempts, a decoy and a first contact fit their kind and no other | pass | `cargo test -p hushwatch-scorecard --test kinds` |
-| All 54 reports that are known here, each with a decision; one without fails the test. 14 of them are made by the real rules, the others written in the form of the engine | pass | `cargo test -p hushwatch-scorecard --test rules` |
+| All 55 reports that are known here, each with a decision, and two of them also in the form for a group of devices; one without fails the test. 16 of these 57 are made by the real rules, the others written in the form of the engine | pass | `cargo test -p hushwatch-scorecard --test rules` |
 | Of real reports: an alert of 6000 characters is not known in both directions; a sweep by another computer with an alert to the red node is missed, and the red node's own large one caught | pass | the same |
 | Each piece of the proof taken away or put in doubt, 33 tests with made-up records: nothing is missed; with all pieces it is | pass | `cargo test -p hushwatch-scorecard --test proof` |
 | A real report of a new device is matched by hardware address, and not if two devices had the address; one piece of a grown report has to fit in time and target | pass | `cargo test -p hushwatch-scorecard --test kinds` |
@@ -75,8 +75,8 @@ the engine. They are known here already. An engine without them shows no `lists`
 | One list of 150 good and bad addresses, targets and names: the script (dash and bash) and the program take and refuse the same, and what is refused runs nothing and writes nothing | pass | the same |
 | Journal with bad lines, control characters, a future step, an end before the start, 5 MB | pass | `cargo test -p hushwatch-scorecard` |
 | `admin` and `owner` are refused; a folder that git does not ignore is refused | pass | `cargo test -p hushwatch-scorecard --test whole` |
-| The crate at the commit that brought in this line: 14 unit tests, 4 `kinds`, 33 `proof`, 11 `rules`, 8 `script`, 3 `whole` | pass | `cargo test -p hushwatch-scorecard` |
-| The whole workspace, last run on commit 93e7359, so before the latest changes to this crate: 1198 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
+| The crate at the commit that brought in this line: 14 unit tests, 4 `kinds`, 33 `proof`, 13 `rules`, 8 `script`, 3 `whole` | pass | `cargo test -p hushwatch-scorecard` |
+| The whole workspace, last run on commit 2adb114, so before the latest changes to this crate | see the pull request | `cargo test --workspace --locked --no-fail-fast` |
 
 Changes that break the code on purpose were tried one by one, 17 in the first version and 22 in the proof
 and the access checks. Six were not noticed at first. For five of them tests were added, which notice them. The

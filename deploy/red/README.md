@@ -112,7 +112,7 @@ The limits are those of the settings as they come. A report that joins one of th
 | --- | --- |
 | caught | a report shows it: the red node did it, at that time, and to that target. Reports about devices as such (`new_device`, for example) never name a target; if so, that is said |
 | caught, or another step | the steps overlap, and the report fits another one just as well |
-| reported, target unclear | a report fits, and the journal has the target by name only (or none of its addresses fits, and there is a name, too). The report's address is shown: is it your target? Also if a report about a decoy or logins shows another address, only a name, or nothing, see below |
+| reported, target unclear | a report fits, and the journal has the target by name only (or none of its addresses fits, and there is a name, too). The report's address is shown: is it your target? If yes, it was caught; next time give the address. Also if a report about a decoy or logins shows another address, only a name, or nothing, see below |
 | covered by earlier report | the same was reported a short time before, or is only told once. No second report was due, and whether this step alone would have been reported is not known |
 | still learning | that part of hushwatch needs days to learn what is usual, and they were not over |
 | MISSED | hushwatch was seen working before, during and after the step, with new lines from each source it needs, had read everything of that time, and reported nothing that fits. Nothing came that could not be placed |

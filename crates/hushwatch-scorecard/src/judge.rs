@@ -275,7 +275,7 @@ impl Same {
     }
 }
 
-const WRONG_CLOCK: &str = "it came during the step or soon after, and is dated outside of it: the clock of the sensor seems wrong, or it is about something before";
+const WRONG_CLOCK: &str = "it came during the step or soon after, and is dated outside of it: it is about something before, or about a whole day and has the time of its beginning, or the clock of the sensor is wrong";
 const CAME: &str = "it shows something that came to the red node, and nothing in it is a target of the step: it may be the answer to the step, or a connection that has nothing to do with it";
 const OWN: &str = "an address of the red node itself";
 const WHOM: &str = "it does not show with whom: what hushwatch keeps of a large event is only its start, and sometimes nothing";
@@ -507,13 +507,19 @@ impl<'a> At<'a> {
         nets > 0 && nets == self.step.target.len() && self.step.nets().all(of)
     }
 
+    /// Whether this entry is about the red node as a device. A report about a group of
+    /// them has each in an entry of its own.
+    fn names_device(&self, s: &Seen) -> bool {
+        s.device.as_ref().is_some_and(|m| self.macs.contains(m))
+    }
+
     /// Whether this entry is about the red node, and which target it has. A hit of a
     /// signature or a list can be on the question or on the answer.
     fn piece(&self, r: &Report, s: &Seen) -> Option<Same> {
         let red = |a: &IpAddr| self.step.source.contains(a);
         let of_red = s.from.iter().any(red);
         let mac = || r.mac.as_ref().is_some_and(|m| self.macs.contains(m));
-        let about = r.who.is_some_and(|w| red(&w)) || mac();
+        let about = r.who.is_some_and(|w| red(&w)) || mac() || self.names_device(s);
         let unsaid = s.from.is_empty() && about;
         if !kinds::either_way(&r.rule) {
             return (of_red || unsaid).then(|| match self.compare(&s.to) {
@@ -544,7 +550,7 @@ impl<'a> At<'a> {
     fn who(&self, r: &Report) -> Who {
         let named = |m: &Option<String>| m.as_ref().is_some_and(|m| self.macs.contains(m));
         let red = self.step.source.iter().any(|a| r.by(*a));
-        if red || named(&r.mac) || r.seen.iter().any(|s| named(&s.device)) {
+        if red || named(&r.mac) || r.seen.iter().any(|s| self.names_device(s)) {
             return Who::Red;
         }
         let signature = kinds::either_way(&r.rule);
@@ -694,7 +700,8 @@ impl<'a> At<'a> {
     fn is_dated(&self, r: &Report) -> bool {
         let named = |a: &IpAddr| self.step.source.contains(a);
         let ts = |s: &Seen| {
-            s.ts.is_some_and(|t| self.window.has(t)) && s.from.iter().chain(&s.to).any(named)
+            s.ts.is_some_and(|t| self.window.has(t))
+                && (s.from.iter().chain(&s.to).any(named) || self.names_device(s))
         };
         self.window.has(r.ts) || kinds::grows(&r.rule) && r.seen.iter().any(ts)
     }

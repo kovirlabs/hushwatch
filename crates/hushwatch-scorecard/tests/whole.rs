@@ -515,7 +515,8 @@ fn program(s: &mut Site, journal: &str, engine: Engine) {
     let files = |s: &Site| {
         let all = std::fs::read_dir(s.path(OUT)).unwrap();
         let mut all: Vec<_> = all.map(|f| f.unwrap().path()).collect();
-        all.retain(|p| p.to_str().unwrap().contains("card-"));
+        // Not the whole path: the folder of the sources can be called like that.
+        all.retain(|p| p.file_name().unwrap().to_str().unwrap().contains("card-"));
         all.sort();
         all
     };

@@ -90,6 +90,7 @@ const RULES: [(Part, &[&str]); 11] = [
             "new_message",
             "rare_message",
             "catalogue_full",
+            "unreadable_message",
             "signature_and_new_message",
             "signature_and_rare_message",
         ],

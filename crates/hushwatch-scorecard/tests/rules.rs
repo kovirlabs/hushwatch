@@ -215,12 +215,46 @@ fn devices() -> Vec<(i64, Value)> {
         serde_json::from_str(&t.replace(to, TARGET)).unwrap()
     };
     let one = |rule: &str| s.found(rule).remove(0);
-    vec![
+    let mut all = vec![
         (first, named(&one("new_device"), red, b.1)),
         (then, named(&one("new_contact"), red, b.1)),
         // It is about the one that answers.
         (then, named(&one("new_service"), b, red.1)),
-    ]
+    ];
+
+    // One with a made-up address, which has no report of its own, and one that takes the
+    // address of another one.
+    let made_up = (mac(true, 66), "10.20.0.67");
+    let new = s.wall() / SECOND;
+    s.dhcp(made_up.0, made_up.1, "phone");
+    s.conn(made_up, (router, "203.0.113.7"), 443, 20);
+    s.pass(1200);
+    let taken = s.wall() / SECOND;
+    for _ in 0..2 {
+        s.conn((red.0, a.1), b, 445, 20);
+        s.conn(a, b, 445, 20);
+        s.pass(1200);
+    }
+    let group = |rule: &str, entity: &str| {
+        let mut all = s.found(rule).into_iter();
+        all.find(|d| d.entity == entity)
+            .unwrap_or_else(|| panic!("no {entity}: {:#?}", s.found(rule)))
+    };
+    all.extend([
+        (
+            new,
+            named(&group("new_device", "devices:made-up"), made_up, b.1),
+        ),
+        (
+            taken,
+            named(
+                &group("device_conflict", "devices:address-in-use"),
+                red,
+                b.1,
+            ),
+        ),
+    ]);
+    all
 }
 
 /// The others in the form in which the engine writes them.
@@ -244,6 +278,8 @@ fn written(rule: &str) -> Value {
         "devices_learned" => ("devices:learned".into(), "devices", 1, vec![], vec![item]),
         "new_message" | "rare_message" => ("srv".into(), "messages", 1, vec!["x"], vec![log]),
         "catalogue_full" => ("srv".into(), "messages without room", 1, vec![], vec![]),
+        // Its evidence is a line that nobody can read.
+        "unreadable_message" => ("srv".into(), "lines", 1, vec!["x"], vec![json!("x")]),
         "signature_and_new_message" | "signature_and_rare_message" => {
             let counted = "signatures between two hosts";
             (addr, counted, 1, vec!["1:2 x"], vec![log, alert])
@@ -346,9 +382,9 @@ fn renamed(d: &Value, all: &[(&str, &str)]) -> Value {
 /// of it when it is whole, when its evidence was cut, when it has none, when another
 /// computer did the same, and when that one did it to the red node (and is the target of
 /// the step). C is caught, U is reported with the target unclear, M is missed, and - is
-/// none of them.
+/// none of them. A name in brackets is that of a report about a group.
 #[rustfmt::skip]
-const DECIDED: [(&str, &str, &str); 54] = [
+const DECIDED: [(&str, &str, &str); 57] = [
     // The decoy that was touched is only in the evidence, and may be an inner address.
     // That one is missed needs a target.
     ("canary",                     "CUUM-", "CCC--"),
@@ -391,6 +427,8 @@ const DECIDED: [(&str, &str, &str); 54] = [
     ("profile_unchecked",          "CCC--", "CCC--"),
     ("lookups_silent",             "CCC--", "CCC--"),
     // About several devices, and which ones is only in the evidence.
+    ("new_device (devices:made-up)", "C----", "C----"),
+    ("device_conflict (devices:address-in-use)", "C----", "C----"),
     ("devices_learned", "C----", "C----"),
     // About a log. Who is behind it is only in the evidence.
     ("new_message",                "C----", "C----"),
@@ -401,6 +439,7 @@ const DECIDED: [(&str, &str, &str); 54] = [
     ("table_full",                 "-----", "-----"),
     ("devices_full",               "-----", "-----"),
     ("catalogue_full",             "-----", "-----"),
+    ("unreadable_message",         "-----", "-----"),
     ("agent_silent",               "-----", "-----"),
     ("sensor_deaf",                "-----", "-----"),
     ("events_missing",             "-----", "-----"),
@@ -423,7 +462,8 @@ const DECIDED: [(&str, &str, &str); 54] = [
 fn each_report_has_a_decision() {
     let decided: BTreeMap<&str, (&str, &str)> = DECIDED.iter().map(|d| (d.0, (d.1, d.2))).collect();
     let known: BTreeSet<&str> = kinds::rules().collect();
-    let both: BTreeSet<&str> = decided.keys().copied().collect();
+    let rule_of = |name: &'static str| name.split(' ').next().unwrap();
+    let both: BTreeSet<&str> = decided.keys().map(|n| rule_of(n)).collect();
     assert_eq!(
         both, known,
         "each report needs a decision here, and no other"
@@ -432,15 +472,23 @@ fn each_report_has_a_decision() {
     let mut real: BTreeMap<String, (i64, Value)> = BTreeMap::new();
     let events = attacks().into_iter().map(|d| (T, d));
     for (at, d) in events.chain(devices()) {
-        let name = d["rule"].as_str().unwrap().to_string();
+        let mut name = d["rule"].as_str().unwrap().to_string();
+        let entity = d["entity"].as_str().unwrap();
+        if entity.starts_with("devices:") {
+            name = format!("{name} ({entity})");
+        }
         real.entry(name).or_insert((at, d));
     }
-    assert_eq!(real.len(), 14, "{:?}", real.keys());
+    assert_eq!(real.len(), 16, "{:?}", real.keys());
     let mut wrong = Vec::new();
     let mut records: BTreeMap<i64, Record> = BTreeMap::new();
-    for rule in kinds::rules() {
-        let made = || (T, written(rule));
-        let (at, whole) = real.get(rule).cloned().unwrap_or_else(made);
+    for name in decided.keys().copied() {
+        let rule = rule_of(name);
+        let made = || {
+            assert_eq!(rule, name, "the group has to be made by the real rules");
+            (T, written(rule))
+        };
+        let (at, whole) = real.get(name).cloned().unwrap_or_else(made);
         let record = &*(records.entry(at)).or_insert_with(|| record(at - 2, 1));
         let had = [device(RED_MAC, at, &[RED]), device(OTHER_MAC, at, &[OTHER])];
         let others = [
@@ -472,14 +520,14 @@ fn each_report_has_a_decision() {
             };
             (lines.iter().map(sign).collect(), lines)
         };
-        for (with_target, want) in [(true, decided[rule].0), (false, decided[rule].1)] {
+        for (with_target, want) in [(true, decided[name].0), (false, decided[name].1)] {
             let (is, lines) = result(with_target);
-            println!("{rule:28} {with_target:5} {is}");
+            println!("{name:28} {with_target:5} {is}");
             if is != want {
                 let why = lines.iter().map(|l| (l.verdict, &l.why));
                 let why: Vec<_> = why.collect();
                 wrong.push(format!(
-                    "{rule}, target {with_target}: {is}, not {want}: {why:?}"
+                    "{name}, target {with_target}: {is}, not {want}: {why:?}"
                 ));
             }
         }
@@ -869,4 +917,66 @@ fn a_decoy_that_knows_only_an_inner_address() {
         assert_eq!(l.verdict, Verdict::NotKnown, "{l:#?}");
         assert!(l.why[0].contains("this decoy"), "{l:#?}");
     }
+}
+
+/// A habit is judged for a whole day, and the report has the time of its beginning. That
+/// is no reason to doubt the clock first.
+#[test]
+fn a_report_about_a_whole_day_is_dated_at_midnight() {
+    for rule in ["habit_changed", "slow_upload"] {
+        let mut d = written(rule);
+        d["@timestamp"] = time(T - T % 86_400).to_string().into();
+        let j = step(T, "other", "", &format!("expect = {rule}"));
+        let l = held(T, &j, &[d], &[]);
+        assert_eq!(l.verdict, Verdict::NotKnown, "{l:#?}");
+        let why = &l.unclear[0].note;
+        let (day, clock) = (why.find("a whole day"), why.find("clock"));
+        assert!(day.is_some() && day < clock, "{why}");
+    }
+}
+
+/// Devices with a made-up address have one report for all of a day. Which ones they are
+/// is only in its evidence.
+#[test]
+fn a_group_of_new_devices_is_about_each_of_them() {
+    let mut s = Sim::new(tw_device::Settings::default());
+    let router = mac(false, 1);
+    let known = (mac(false, 10), "10.20.0.10");
+    for _ in 0..64 {
+        s.dhcp(known.0, known.1, "x");
+        s.conn(known, (router, "203.0.113.7"), 443, 20);
+        s.pass(6 * 3600);
+    }
+    // Another one first, and the red node five hours later.
+    let mut came = |n: u32, ip: &'static str| {
+        let at = s.wall() / SECOND;
+        s.dhcp(mac(true, n), ip, &format!("phone{n}"));
+        s.conn((mac(true, n), ip), (router, "203.0.113.7"), 443, 20);
+        s.pass(5 * 3600);
+        let all = s.found("new_device");
+        assert_eq!(all.len(), 1, "{all:#?}");
+        (at, document(&all[0]))
+    };
+    let (first, alone) = came(7, "10.20.0.70");
+    let (then, both) = came(66, "10.20.0.66");
+    assert_eq!(alone["entity"], "devices:made-up", "{alone:#?}");
+    assert_eq!(both["evidence"].as_array().unwrap().len(), 2, "{both:#?}");
+    let red = |more: &str| format!("mac = {}\n{more}", mac(true, 66));
+    let on = |at: i64, d: &Value, new: usize| {
+        let j = step(at - 5, "new-device", "", &red(""));
+        held_with(&record(at - 5, new), &j, std::slice::from_ref(d), &[])
+    };
+    // Also if the report was there before, and only grew.
+    for new in [1, 0] {
+        let l = on(then, &both, new);
+        assert_eq!(l.verdict, Verdict::Caught, "{l:#?}");
+        // At that time only the other one came.
+        let l = on(first, &both, new);
+        assert_ne!(l.verdict, Verdict::Caught, "{l:#?}");
+        assert!(l.reports.is_empty(), "{l:#?}");
+    }
+    // The other one alone is not the red node.
+    let l = on(first, &alone, 1);
+    assert_eq!(l.verdict, Verdict::NotKnown, "{l:#?}");
+    assert!(l.reports.is_empty(), "{l:#?}");
 }
