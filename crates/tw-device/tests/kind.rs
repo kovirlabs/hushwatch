@@ -373,7 +373,7 @@ fn one_that_had_more_addresses_than_are_kept_may_have_had_any() {
     s.dhcp(b, ip, "b");
     s.wait(60);
     for n in 1..=16 {
-        s.conn((a, &format!("10.20.1.{n}")), (GATEWAY, OUT), 443, 10);
+        s.dhcp(a, &format!("10.20.1.{n}"), "a");
         s.wait(1);
     }
     let before = s.wall();
@@ -405,6 +405,18 @@ fn one_that_had_more_addresses_than_are_kept_may_have_had_any() {
         s.wait(1);
     }
     assert_eq!(had(&s, ip, t, t), [5, 6]);
+
+    // Limit: many that nobody gave it look like those behind a gateway.
+    let mut s = Sim::new(Settings::default());
+    s.dhcp(b, ip, "b");
+    s.wait(60);
+    for n in 1..=16 {
+        s.conn((a, &format!("10.20.1.{n}")), (GATEWAY, OUT), 443, 10);
+        s.wait(1);
+    }
+    s.wait(10);
+    s.conn((a, ip), (GATEWAY, OUT), 443, 10);
+    assert_eq!(had(&s, ip, s.wall(), s.wall()), [6]);
 }
 
 /// A visitor who comes every week for years, and gets another address each time.
@@ -423,4 +435,28 @@ fn whoever_comes_again_and_again_takes_nobody_away() {
     let all = r.had("10.20.0.5".parse().unwrap(), t - 3_600_000_000, t);
     let all: Vec<_> = all.iter().map(|d| d.0.mac.0[5]).collect();
     assert_eq!(all, [6]);
+}
+
+/// A gateway between the networks of a home shows the addresses of them all as its own, and
+/// needs no name in the settings. No title in such a home would be left.
+#[test]
+fn a_gateway_that_nobody_named_takes_nobody_away() {
+    for n in [10, 16, 17, 18, 20, 40] {
+        let mut s = Sim::new(Settings::default());
+        let (gateway, b) = (mac(false, 1), mac(false, 6));
+        s.dhcp(b, "10.20.0.5", "b");
+        s.wait(60);
+        for i in 0..n {
+            let from = (gateway, &*format!("10.30.1.{}", i + 1));
+            s.conn(from, (b, "10.20.0.5"), 443, 10);
+            s.wait(1);
+        }
+        let t = s.wall();
+        s.conn((b, "10.20.0.5"), (gateway, "203.0.113.80"), 443, 10);
+        s.wait(5);
+        let r = s.b().register();
+        let all = r.had("10.20.0.5".parse().unwrap(), t, t);
+        let all: Vec<_> = all.iter().map(|d| d.0.mac.0[5]).collect();
+        assert_eq!(all, [6], "{n}");
+    }
 }

@@ -956,7 +956,8 @@ impl Register {
     /// The past is known as far as the periods go that are kept of each device, so not of
     /// one that was deleted. If somebody is known for an IPv4 address, whoever had more of
     /// these at that time than are kept may have had it as well, see [`Device::used`] for
-    /// which it is. IPv6 addresses change so often that this is not said of them. A device
+    /// which it is. IPv6 addresses change so often that this is not said of them, and neither
+    /// is it of one that passes on traffic. A device
     /// counts until its lease ends, or for a day after it was last seen: that it gave the
     /// address back sooner is not kept, because anybody can say so in its name.
     pub fn had(&self, a: IpAddr, from: i64, to: i64) -> Vec<(&Device, bool)> {
@@ -971,6 +972,8 @@ impl Register {
         if a.is_ipv4() && !out.is_empty() {
             let more = self.more_addrs.iter().filter_map(of);
             let more = more.filter(|d| d.used_others(from, to) && !d.used(a, from, to));
+            // A gateway shows those of everybody behind it, and nobody would be sure here.
+            let more = more.filter(|d| !self.passes_on(d.mac));
             out.extend(more.map(|d| (d, self.passes_on(d.mac))));
         }
         out
