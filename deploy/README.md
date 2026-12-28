@@ -343,7 +343,8 @@ addresses, services and destinations. To name, confirm or delete one there, or t
 say that it has a single purpose or what kind of device it is, type
 the password of the user `owner` (`deploy/local/secrets/owner_password`) when it
 asks. The browser stays signed in as `reader`. Who changed what and when is at the
-end of the page.
+end of the page. If the server does not answer for 15 seconds, the page says so and
+goes on showing what it has, with its age.
 
 | Role in `users` | Searches | Sees devices | Changes devices | Writes to indices |
 | --- | --- | --- | --- | --- |

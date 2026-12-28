@@ -20,9 +20,10 @@ let page = null; // what the server said last
 let shown = ''; // what is on the screen, to leave it alone if nothing is new
 let display = null; // the hardware address of the device on the screen
 let form = null; // what the form for changes is about: { mac, touched() }
-let turn = 0;
-let wanted = 0; // the turn of the load that the person waits for, or 0
-let due = false; // what that load still has to do on the screen
+const PATIENCE = 15e3; // for one answer
+let read = null; // when the server was asked for `page`, by two clocks: { at, wall }
+let asking = null; // what ends the load that runs, or null
+let due = false; // what the person still waits to see on the screen
 let busy = false; // an order is running
 let keep = false; // the next change of the address is the page's own
 let lost = false; // the last load failed
@@ -79,9 +80,27 @@ const count = (n, one, many) => `${(n || 0).toLocaleString()} ${n === 1 ? one : 
 // The engine's clock at the time of the record, which the times in it are from.
 const now = () => page.list.made;
 
-async function ask(path, options = {}) {
-  const r = await fetch(`/_hushwatch/devices${path}`, { credentials: 'same-origin', cache: 'no-store', ...options });
-  const v = await r.json().catch(() => ({}));
+// Time since the server was asked for what is shown: its answer can take long, and this
+// computer can sleep, in which not every clock goes on.
+const passed = () => Math.max(0, performance.now() - read.at, Date.now() - read.wall);
+
+// Gives up a server that does not answer, or whatever waits for it would wait for good.
+async function ask(path, options = {}, end = new AbortController()) {
+  const late = setTimeout(() => end.abort(), PATIENCE);
+  let r; let v;
+  try {
+    r = await fetch(`/_hushwatch/devices${path}`, { credentials: 'same-origin', cache: 'no-store', ...options, signal: end.signal });
+    v = await r.json().catch(() => ({}));
+  } catch (e) {
+    if (!end.signal.aborted) throw e;
+  } finally {
+    clearTimeout(late);
+  }
+  if (end.signal.aborted) {
+    const e = new Error(`the server has not answered for ${PATIENCE / 1000} seconds`);
+    e.late = true;
+    throw e;
+  }
   if (r.ok) return v;
   const e = new Error(typeof v.error?.reason === 'string' ? v.error.reason : `the server answered ${r.status}`);
   e.status = r.status;
@@ -177,10 +196,11 @@ function drawState() {
     $('state').replaceChildren(...lines);
     return;
   }
-  const age = about.list_ms_ago;
+  const age = about.list_ms_ago + passed();
   if (about.engine_away) {
-    warn(`The engine is not running: it was last heard ${span(about.engine_called_ms_ago)} ago. What you see is as old as that, and nothing can be changed until it runs again.`);
-  } else if (age > OLD) {
+    warn(`The engine is not running: it was last heard ${span(about.engine_called_ms_ago + passed())} ago. What you see is as old as that, and nothing can be changed until it runs again.`);
+  } else if (about.list_ms_ago > OLD) {
+    // As the server said, for if that is what does not answer, it is not the engine's fault.
     warn(`The engine is running, but its last record is ${span(age)} old. Its log says why.`);
   }
   lines.push(el('p', {}, `As of ${time(list.made)}, ${span(age)} ago.`));
@@ -309,16 +329,26 @@ function as() {
 // What the address names, which is ahead of the screen while a page loads.
 const asked = () => location.hash.slice(1);
 
+// Nobody knows what became of an order without an answer.
+async function askOrder(path, options) {
+  try {
+    return await ask(path, options);
+  } catch (e) {
+    if (e.late) e.message += '. Look again later whether it was changed';
+    throw e;
+  }
+}
+
 async function order(mac, what, body) {
   if (mac !== display || mac !== asked()) throw new Error('this form was about another device than the one you asked for. Nothing was changed');
   const who = as();
   forget = Date.now() + 900e3;
-  const r = await ask(`/${mac}/${what}`, {
+  const r = await askOrder(`/${mac}/${what}`, {
     ...who, method: 'POST', headers: { ...who.headers, 'content-type': 'application/json', 'x-hushwatch': 'change' }, body: JSON.stringify(body),
   });
   for (let i = 0; i < 120; i += 1) {
     await new Promise((f) => { setTimeout(f, 500); });
-    const o = await ask(`/order/${encodeURIComponent(r.order)}`, who);
+    const o = await askOrder(`/order/${encodeURIComponent(r.order)}`, who);
     if (o.state === 'done') return;
     if (o.state === 'failed') throw new Error(plain(o.text));
     if (o.state === 'unknown') break;
@@ -433,24 +463,23 @@ function renewForm(d, how) {
 }
 
 // Loads what the address names. `how` is false for the timer, 'moved' after the
-// person went somewhere, and true if the same is to be shown anew. The timer
-// waits for what the person asked for, and never takes its place.
+// person went somewhere, and true if the same is to be shown anew. Only one runs
+// at a time: the timer waits for it, however slow the server is, or no answer
+// would ever be shown. What the person asks for ends it and takes its place.
 async function load(how) {
-  if (!how && wanted) return;
-  const mine = ++turn;
-  if (how) {
-    wanted = mine;
-    if (due !== 'moved') due = how;
-  }
+  if (!how && asking) return;
+  asking?.abort();
+  const mine = asking = new AbortController();
+  if (how && due !== 'moved') due = how;
   const mac = asked();
   const one = MAC.test(mac);
-  // A request that never ends would stop the timer for good.
-  const options = { signal: AbortSignal.timeout(30000) };
+  const since = { at: performance.now(), wall: Date.now() };
   try {
-    const p = await ask('', options);
-    const d = one && p.list ? await ask(`/${mac}`, options).catch((e) => { if (e.status === 404) return null; throw e; }) : null;
-    if (mine !== turn || mac !== asked()) return;
+    const p = await ask('', {}, mine);
+    const d = one && p.list ? await ask(`/${mac}`, {}, mine).catch((e) => { if (e.status === 404) return null; throw e; }) : null;
+    if (mine !== asking || mac !== asked()) return;
     page = p;
+    read = since;
     if (lost) fail('');
     lost = false;
     drawState();
@@ -479,11 +508,11 @@ async function load(how) {
     if (todo && one && fresh) $('title')?.focus();
     if (todo === 'moved') scrollTo(0, 0);
   } catch (e) {
-    if (mine !== turn) return;
+    if (mine !== asking) return;
     lost = true;
     fail(`The devices could not be loaded: ${plain(e.message)}`);
   } finally {
-    if (wanted === mine) wanted = 0;
+    if (asking === mine) asking = null;
   }
 }
 
@@ -499,5 +528,12 @@ window.addEventListener('hashchange', () => {
   keep = false;
   load('moved');
 });
-setInterval(() => { if (!document.hidden && !busy) load(false); }, 10000);
+function look() {
+  if (document.hidden) return;
+  // It gets older also while no answer comes.
+  if (page) drawState();
+  if (!busy) load(false);
+}
+setInterval(look, 10000);
+document.addEventListener('visibilitychange', look);
 load('moved');
