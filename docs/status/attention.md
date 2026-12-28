@@ -48,7 +48,7 @@ look at first. How to use it: "What needs attention" in `deploy/README.md`. It o
 | The page in a real browser, with the real programs, in every state, with hostile texts raw in every field, by keyboard, at 360 pixels, contrast in light and dark, with an address that went to another device, a slow server, one that hangs, clocks that differ and a computer that sleeps, and together with the programs from before it | pass, 104 checks each in Chromium, Firefox and WebKit | `OLD=FOLDER UI_BROWSER=chromium lab/index/attention.sh`, also `firefox`, `webkit` (Playwright 1.66.0) |
 | The page of devices as before | pass, 77 checks each in Chromium, Firefox and WebKit | `UI_BROWSER=chromium lab/index/devices.sh`, also `firefox`, `webkit` |
 | The search page as before | pass, 30 checks in Chromium, against the program of this branch before the changes that follow from the review, and not the image that `ui.sh` starts | `node lab/index/ui.mjs` |
-| Time under the lock that events wait for, with all 4000 places taken: 1.7 ms in the middle, 2.1 ms at most, every 5 seconds | measured, `runs/r440-vm/2026-12-27-attention-lock.json` | `cargo run --release -p hushwatch-engine --example attention -- MACHINE` |
+| Time under the lock that events wait for, with all 4000 places taken: 1.8 ms in the middle, 3.9 ms at most, every 5 seconds | measured, `runs/r440-vm/2026-12-28-attention-lock.json` | `cargo run --release -p hushwatch-engine --example attention -- MACHINE` |
 
 The tests can fail: 14 changes that break the code on purpose, one at a time, were each caught
 by the test meant for it, and a new sign in `tw-reflex` stopped the build. The browser found a
