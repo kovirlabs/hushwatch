@@ -61,18 +61,20 @@ the engine. They are known here already. An engine without them shows no `lists`
 | Engine stopped during the step: not known, and what it read later is caught, with the true delay | pass | the same |
 | Index gone, wrong certificate authority: not known | pass | the same |
 | Reports of the real rules for host scan, port scan, both kinds of login attempts, a decoy and a first contact fit their kind and no other | pass | `cargo test -p hushwatch-scorecard --test kinds` |
-| Each piece of the proof taken away or put in doubt, 29 tests with made-up records: nothing is missed; with all pieces it is | pass | `cargo test -p hushwatch-scorecard --test proof` |
+| Each piece of the proof taken away or put in doubt, 33 tests with made-up records: nothing is missed; with all pieces it is | pass | `cargo test -p hushwatch-scorecard --test proof` |
 | A real report of a new device is matched by hardware address, and not if two devices had the address; one piece of a grown report has to fit in time and target | pass | `cargo test -p hushwatch-scorecard --test kinds` |
 | The script: no command line or output in the journal; exit code; Ctrl-C; killed; forged lines in a label; words of the shell and functions of the script are not run; addresses looked at first; under dash and bash | pass | `cargo test -p hushwatch-scorecard --test script` |
-| One list of 146 good and bad addresses, targets and names: the script (dash and bash) and the program take and refuse the same, and what is refused runs nothing and writes nothing | pass | the same |
+| One list of 150 good and bad addresses, targets and names: the script (dash and bash) and the program take and refuse the same, and what is refused runs nothing and writes nothing | pass | the same |
 | Journal with bad lines, control characters, a future step, an end before the start, 5 MB | pass | `cargo test -p hushwatch-scorecard` |
 | `admin` and `owner` are refused; a folder that git does not ignore is refused | pass | `cargo test -p hushwatch-scorecard --test whole` |
-| The whole workspace: 1198 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
+| The crate at the commit that brought in this line: 14 unit tests, 4 `kinds`, 33 `proof`, 8 `script`, 3 `whole` | pass | `cargo test -p hushwatch-scorecard` |
+| The whole workspace, last run on commit 93e7359, so before the latest changes to this crate: 1198 passed, 0 failed, 1 ignored | pass | `cargo test --workspace --locked --no-fail-fast` |
 
 Changes that break the code on purpose were tried one by one, 17 in the first version and 22 in the proof
 and the access checks. Six were not noticed at first. For five of them tests were added, which notice them. The
 last one only changes which of two reasons is given for "not known".
 In the third round there were 27, of which 4 were not noticed. They got a test each, and were noticed then.
+In the fourth there were 15; 3 were not noticed at first, and are now.
 
 The container was built and started through `scorecard.sh` in a compose project of its own, without
 an index: it wrote its files with mode 0600 for the user who called it.
@@ -85,7 +87,8 @@ an index: it wrote its files with mode 0600 for the user who called it.
   only alerts of Wazuh are looked up.
 - The decoys of `deploy/decoys` send their alerts themselves, and those are not in the index. A step with a decoy is
   "not known" unless a report names that decoy by the address in the journal.
-- With the engine that has lists nothing was run here but the making of its reports, whose form the tests use.
+- With the engine that has lists only one run was made by hand, on commit 9fa3f87 of that change: a contact with a listed
+  address was caught. No test here repeats that, as this branch does not have that engine; the tests use the form of its reports.
 - The status counts lines, and does not tell the time of a source's newest event. A source that hands in
   old events after a break looks as if it were working. Nor does it show one file of a sensor that stands
   still while another goes on.

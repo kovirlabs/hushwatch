@@ -95,7 +95,7 @@ put them into a repository.
 | `host-scan` | `host_sweep` | from 40 computers in a minute |
 | `login-attempts` | `spraying`, `stuffing` | from 8 accounts, or 8 sources for one account, in ten minutes. Needs logs of the target in Wazuh |
 | `decoy` | `canary` | the decoys of `deploy/decoys` send their alerts themselves, and those are not in the index: look there too. Never called missed unless that very decoy was seen to work, see below |
-| `listed-address` | `list_hit`, `signature` | `list_hit` needs a hushwatch that has lists of known bad addresses, with `[lists]` switched on in `deploy/engine/engine.toml`. Without them only a signature of the sensor could report it. Never called missed, except with `-e signature` |
+| `listed-address` | `list_hit`, `signature` | `list_hit` needs a hushwatch that has lists of known bad addresses, with `[lists]` switched on in `deploy/engine/engine.toml`. Without them only a signature of the sensor could report it. Never called missed, except with `-e`, see below |
 | `new-device` | `new_device`, `device_returned` | these name only the hardware address, see `-m` |
 | `new-connection` | `new_contact` | only after 14 days of learning. `new_service` does not fit: it tells who answered, and not who asked. It is listed, and you decide |
 | `regular-contact` | `regular_contact` | takes days; off by default |
@@ -132,6 +132,11 @@ the step, or for more than two minutes at a stretch. This is strict on purpose: 
 quiet or dead. If a sensor speaks rarely, let the step last for some minutes, or let other computers use the
 network meanwhile.
 
+**Signatures and lists.** These can speak about what the red node asked, or about the answer that came to it. An
+answer counts if its other end is a target. If the target is a name, the result is "reported, target unclear", with
+the address of the other end. Without any target the step is "not known": it can also be a connection from outside that has
+nothing to do with the step. So give the target as an address.
+
 **Decoys.** A decoy speaks only when somebody touches it, and hushwatch's counts do not say which one did. So
 a step with `decoy` or `-e canary` is only called missed if a report shows that this very decoy was touched
 by another computer during the step. For that the target has to be the one address that the decoy
@@ -145,6 +150,8 @@ only noted with the step, also 124, with which `timeout` ends a command.
 
 **Lists.** Which addresses were on a list at the time of a step is not in the index, so no step is called missed
 for want of a `list_hit`. If this hushwatch has no lists, or they are switched off, the table says so.
+A `listed-address` step can still be called missed with `-e signature`, or with `-e` for another report that needs no
+list, such as `-e port_sweep`.
 
 A step with `-e` for a report that depends on what was learned before (all but `canary`, `spraying`,
 `stuffing`, `host_sweep`, `port_sweep`, `late_events`, `signature` and those joined with a signature), or that this program does
