@@ -536,7 +536,7 @@ see it, and nobody else.
 | It says | Meaning |
 | --- | --- |
 | Nothing needs attention | nobody is at Watch or Act, as far as anything is looked at. What is not looked at stands below: detectors that are off or still learn, and every source with when it was last heard |
-| Nothing is known that needs attention | the same, but something may be missing, and the page says what: a source is silent, was never heard though it should have been, or was not heard for longer than usual when the engine was started; no records of connections or no signatures are read; older records are still being read; there was no room for all that was found in the last 24 hours; or the page gets no answer from its server |
+| Nothing is known that needs attention | the same, but something may be missing, and the page says what: a source is silent, was never heard though it should have been, or was not heard for longer than usual when the engine was started; no packets arrive at the sensor, or it has not said lately whether they do; a file for connections was always empty; no records of connections or no signatures are read; older records are still being read; there was no room for all that was found in the last 24 hours; or the page gets no answer from its server |
 | Not known | the page has no answer yet, or none for over 30 seconds; or the engine has not called for 30 seconds, or not yet since the index was started, or is an older one. What stood last is shown as the past |
 | Switched off | `[reflex]` is not switched on |
 | could be made up | another device may have sent this in the name of this one, or it is only unusual. It never leads to Act |
@@ -549,7 +549,11 @@ see it, and nobody else.
   knows a period for each address: from when it was given or first seen until the lease ends,
   or until a day after it was last seen. So it cannot tell that an address was given back
   sooner, and then says that it may be either. It does not know what a deleted device had, nor
-  more than the last 16 addresses of a kind. A device in it is never proof of who did it.
+  more than 16 addresses of a kind for each device. A device that had more IPv4 addresses than
+  that at the time may have had any, so then no other one is named in the title either. **For
+  IPv6 this is not so**: phones and computers change these all the time, and hardly any device
+  would keep its name here. So a wrong device can be named for an IPv6 address if another one
+  used it too, and has had more than 16. A device in it is never proof of who did it.
 - **IPv6.** "Not in the networks of the home" only means: in none of the networks under
   `internal` in `[rules]`. The public IPv6 network of your home belongs there; without it your
   own devices are shown like strangers. The record of devices may have such an address, but
@@ -559,6 +563,19 @@ see it, and nobody else.
   nothing needs attention. Take it out of `engine.toml`. The shipped file names Wazuh, flowlanes,
   Zeek and Suricata. An input with `silent_secs = 0`, as those for the demo have, is never
   missed, and does not count as one that looks at anything.
+- **A sensor that hears nothing.** If its cable is pulled or the switch no longer copies the
+  traffic, Zeek and Suricata go on writing, and only their statistics show it. "No packets
+  arrive" is said as soon as the latest ones show none: Zeek writes them every 5 minutes,
+  Suricata every 8 seconds. Until each has said something of use after its first start, and if
+  its latest word is older than its limit (`silent_secs`; 15 minutes for Zeek, 5 for
+  Suricata), the page says that it is not known. So both have to write them, as they do with
+  `deploy/sensor`: `policy/misc/stats` in Zeek with an input `zeek-stats`, and `stats` in the
+  `eve-log` of Suricata.
+- **Records of connections.** An input `zeek-conn` or `flowlanes` that never gave a line is
+  named, also if the rest of its source is heard. Not noticed here: that one stops which gave
+  some before, while the statistics go on and show packets, or that only a part of the
+  traffic is copied. `[absence]` can notice more, and is switched off as shipped. That Suricata
+  has no alert, nobody touches a decoy, or another file of Zeek is empty is normal and not said.
 - After a start the engine needs some minutes (`silence_grace_secs`) to report that a source is silent. Until
   then the page says that it was not heard for longer than usual.
 - All times are by the clock of the engine. If your computer's differs by over 2 minutes, the

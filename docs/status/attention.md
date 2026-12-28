@@ -28,8 +28,14 @@ look at first. How to use it: "What needs attention" in `deploy/README.md`. It o
   page and for the mark at the links: sources that are silent, overdue or never heard, no input
   for connections or signatures, old records being read, votes and hosts for which there was no
   room in the last 24 hours. Inputs with `silent_secs = 0` are no inputs here.
+- **A sensor that is heard and hears nothing** is one of these: `deaf` if the latest statistics
+  of a capture tool show no packets, `no_word` if there are none, or old ones, `nothing_from` if
+  an input for connections never gave a line. Zeek counts since the last time. Suricata counts
+  since its start, so only a difference counts, and its first word says nothing. The last word of
+  each tool is kept in `heard.json`, so a deaf sensor is still known after a restart.
 - **A slow server** is waited for, up to 10 seconds, with one question at a time. The age of an
-  answer counts from when it was asked for, so also over a sleep of the computer.
+  answer counts from when it was asked for, so also over a sleep of the computer. The mark at the
+  links asks one question at a time as well, and drops an answer from before the page was hidden.
 - **What is not known** is said as that: the server has just started, the engine was never heard,
   fell silent, or is an older one, the server cannot be reached, a source is silent, older
   records are still being read. What stood last is then shown as the past.
@@ -43,9 +49,11 @@ look at first. How to use it: "What needs attention" in `deploy/README.md`. It o
 | Every sign has a text of its own; limits in bytes; detectors that are off, learn or wait; whose an address was; what is a doubt, also with `deploy/engine/engine.toml` as it is shipped | pass | `cargo test -p hushwatch-engine --lib attention` |
 | Order; since when, also over a restart and for a level that fell meanwhile; limits; what was lost, over midnight and a restart; no guest and no secret | pass | `cargo test -p hushwatch-engine --test reflex` |
 | From an event to the page; a source that was never heard; a second device at the address; a sign that ends; a deleted device; index and engine started again; engine stopped; reflex off; an index that refuses the path | pass | `cargo test -p hushwatch-engine --test attention` |
-| Whose an address was at a time that is over | pass | `cargo test -p tw-device --test kind` |
+| A deaf sensor with `deploy/engine/engine.toml` as it is shipped: both tools or one, packets again, a tool or the engine started again; calm in a quiet home | pass | `cargo test -p hushwatch-engine --test attention a_sensor` |
+| How the tools count, and what is old or missing | pass | `cargo test -p hushwatch-engine --lib watch` |
+| Whose an address was at a time that is over, also if a device had more than are kept | pass | `cargo test -p tw-device --test kind` |
 | Who may see it and report; other sites; age; whole or not at all; nothing in a file | pass | `cargo test -p hushwatch-index-server --test attention` |
-| The page in a real browser, with the real programs, in every state, with hostile texts raw in every field, by keyboard, at 360 pixels, contrast in light and dark, with an address that went to another device, a slow server, one that hangs, clocks that differ and a computer that sleeps, and together with the programs from before it | pass, 104 checks each in Chromium, Firefox and WebKit | `OLD=FOLDER UI_BROWSER=chromium lab/index/attention.sh`, also `firefox`, `webkit` (Playwright 1.66.0) |
+| The page in a real browser, with the real programs, in every state, with hostile texts raw in every field, by keyboard, at 360 pixels, contrast in light and dark, with an address that went to another device, a slow server, one that hangs, clocks that differ and a computer that sleeps, and together with the programs from before it | pass, 115 checks each in Chromium, Firefox and WebKit | `OLD=FOLDER UI_BROWSER=chromium lab/index/attention.sh`, also `firefox`, `webkit` (Playwright 1.66.0) |
 | The page of devices as before | pass, 77 checks each in Chromium, Firefox and WebKit | `UI_BROWSER=chromium lab/index/devices.sh`, also `firefox`, `webkit` |
 | The search page as before | pass, 30 checks in Chromium, against the program of this branch before the changes that follow from the review, and not the image that `ui.sh` starts | `node lab/index/ui.mjs` |
 | Time under the lock that events wait for, with all 4000 places taken: 1.8 ms in the middle, 3.9 ms at most, every 5 seconds | measured, `runs/r440-vm/2026-12-28-attention-lock.json` | `cargo run --release -p hushwatch-engine --example attention -- MACHINE` |
@@ -77,8 +85,16 @@ others. The browser test as it is now, run against the programs from before the 
   like one of the home that is not under `internal`. So no device is ever named in the title
   for an address outside. With guests named, the record says nothing about these at all, nor
   about any IPv6 address if no IPv6 network of the guests is named.
-- "Never heard" holds for a source, not for each of its inputs: if Zeek writes its statistics
-  but no connections, the page does not notice.
+- A device that had more than 16 IPv6 addresses may have had another one, and that is not said:
+  a wrong device can be named then. Evictions from before this change are not known.
+- No records of connections any more, from an input that gave some before, is not noticed as long
+  as the statistics show packets. There is no setting that says how long that may last. A mirror
+  that copies only a part of the traffic is not noticed either.
+- Only the last word of an input counts. Several Zeek processes that write into one `stats.log`,
+  as in a cluster, would be told as deaf whenever the last one had no packets. `deploy/sensor`
+  runs one.
+- On a network with no packet at all for 8 seconds, Suricata counts as deaf until the next one.
+- A Suricata without `stats` in its `eve-log` is always a doubt.
 - A source that is overdue is told at once, but one that falls silent while the engine runs
   only once its limit is over: 5 minutes for Suricata, 15 for Zeek, 6 hours for Wazuh.
 - Texts from before this change ("logged in at decoy") stay in `reflex.json` until their sign

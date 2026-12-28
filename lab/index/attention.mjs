@@ -38,10 +38,13 @@ const order = async (what) => {
 
 const say = (file, v) => fs.appendFileSync(`${work}/${file}`, `${JSON.stringify(v)}\n`);
 const dhcp = (n, ip, name, more = {}) => say('zeek-dhcp', { ts: Date.now() / 1000, uids: ['C'], mac: mac(n), host_name: name, assigned_addr: ip, msg_types: ['REQUEST', 'ACK'], ...more });
-// One line of each source that is never silent for long.
+// One line of each source that is never silent for long. Suricata says how many packets it has
+// seen since it was started.
+let seen = 0;
+const beat = (more) => { seen += more; say('suricata-eve', { timestamp: new Date().toISOString().replace('Z', '000+0000'), event_type: 'stats', stats: { capture: { kernel_packets: seen, kernel_drops: 0 } } }); };
 const alive = () => {
   say('zeek-conn', { ts: Date.now() / 1000, uid: 'C', 'id.orig_h': '10.20.0.6', 'id.orig_p': 50000, 'id.resp_h': '198.51.100.7', 'id.resp_p': 443, proto: 'tcp', duration: 1, conn_state: 'SF', history: 'ShADadFf', orig_pkts: 5, resp_pkts: 5 });
-  say('suricata-eve', { timestamp: new Date().toISOString().replace('Z', '000+0000'), event_type: 'stats' });
+  beat(9); setTimeout(() => beat(9), 50);
   say('wazuh-alerts', { timestamp: new Date().toISOString().replace('Z', '+0000'), rule: { id: '502', level: 3, description: 'x' }, agent: { id: '000', name: 'x' }, manager: { name: 'x' }, id: '1.1' });
 };
 const decoy = (kind, src, tree = 'nas') => say('decoys', { v: 1, id: '0123456789abcdef', tree, src, kind, dport: 22, user: PLANTED, code: 4002, ts: Date.now() / 1000, allowlisted: false, charge: 6, confirmed: 6 });
@@ -107,6 +110,15 @@ check(/from-decoys: never heard/.test(await text(page)) && /from-zeek-dhcp: last
 check((await text(page)).includes('1 source was never heard. That is normal for a decoy'), 'and what it means that some never were');
 check((await page.textContent('#said')) === 'Nothing needs attention.', 'it is told to a screen reader', await page.textContent('#said'));
 await shot(page, 'attention-nothing');
+// The cable is pulled: the sensor goes on writing that nothing came.
+await wait(100); beat(0);
+await has(page, 'No packets arrive at: from-suricata-eve', 'a sensor that is heard and hears nothing takes the calm away', 20000);
+check(await fine(page) && (await page.textContent('#said')) === 'Nothing is known that needs attention.', 'also for a screen reader', await page.textContent('#said'));
+await shot(page, 'attention-deaf');
+await other.reload(); await until('the mark', async () => (await mark(other)) !== ' (not known)', 20);
+check((await mark(other)) === ' (not sure)', 'and from the mark', await mark(other));
+beat(9);
+await has(page, CALM, 'packets come again, and all is well', 20000);
 await other.reload(); await until('the mark', async () => (await mark(other)) === '', 20);
 check((await mark(other)) === '', 'the mark is silent then', await mark(other));
 
@@ -290,12 +302,13 @@ check(!/[\p{Cf}\u0000\u2028\u3164]/u.test(await text(raw)), 'and has nothing inv
 check((await raw.locator('main a').evaluateAll((a) => a.map((x) => x.getAttribute('href')))).every((h) => /^\/_ui\/(#%7B|devices#[0-9a-f:]{17}$)/.test(h)), 'links lead to our own pages only');
 check((await raw.locator('.said').allTextContents()).every((x) => x.length < 2000), 'and texts are short');
 
-await show(good({ hosts: [hostOf(1, { level: 'act' }), hostOf(2, { device: null }), hostOf(3), hostOf(4, { device: { mac: mac(4), behind: true, label: 'Router' } }), hostOf(5, { now: { by: [{ mac: mac(5), label: 'A' }, { mac: mac(6) }], more: 0 } })], left_out: { act: 2, watch: 1300 }, full: { inside: true, outside: false }, placeless: 1, votes_lost: true, doubts: ['votes_lost', 'placeless', 'full'].map((why) => ({ why })) }));
+await show(good({ hosts: [hostOf(1, { level: 'act' }), hostOf(2, { device: null }), hostOf(3), hostOf(4, { device: { mac: mac(4), behind: true, label: 'Router' } }), hostOf(5, { now: { by: [{ mac: mac(5), label: 'A' }, { mac: mac(6) }], more: 0 } }), hostOf(6, { now: { by: [{ mac: mac(7), label: 'B' }, { mac: mac(8), unsure: true }], more: 0 } })], left_out: { act: 2, watch: 1300 }, full: { inside: true, outside: false }, placeless: 1, votes_lost: true, doubts: ['votes_lost', 'placeless', 'full'].map((why) => ({ why })) }));
 t = await text(raw);
 check(t.includes('2 more hosts at Act and 1,300 at Watch') || /2 more hosts at Act and 1.?300 at Watch/.test(t), 'what a limit left out is counted', t.slice(0, 400));
 check(/All places for hosts in the home are taken/.test(t) && /At least 1 more host tried to log in/.test(t) && /in the last 24 hours/.test(t) && !/today/i.test(t) && /no room for all that was found/.test(t), 'and all other limits are told');
-check(/Act \(3\)/.test(t) && /Watch \(1.?304\)/.test(t), 'the numbers are those of all hosts');
+check(/Act \(3\)/.test(t) && /Watch \(1.?305\)/.test(t), 'the numbers are those of all hosts');
 check(t.includes('does not have this device yet, or it was just deleted') && t.includes('does not say who has this address, or who had it') && t.includes('passes on the traffic of others') && /Now it may be that of A \([0-9a-f:]{17}\) or \([0-9a-f:]{17}\)\. Nobody can say which/.test(t), 'whose an address is, is said as far as it is known');
+check(/B \([0-9a-f:]{17}\) or \([0-9a-f:]{17}\), which had more addresses than are kept, so maybe this one/.test(t), 'and that a device may have had it of which not all addresses are kept', t.match(/may be that of B.{0,160}/)?.[0]);
 await shot(raw, 'attention-limits');
 await show(good({ left_out: { act: 0, watch: 4 } }));
 check(await fine(raw) && (await text(raw)).includes('at Watch'), 'an empty list with a limit is not calm');
@@ -304,6 +317,9 @@ for (const [what, more, say_] of [
   ['a silent source', { doubts: [{ why: 'silent', sources: ['a'], more: 0 }], sources: { a: { state: 'silent', silent_secs: 7200, limit_secs: 900 }, b: { state: 'heard', silent_secs: 1 } } }, 'Silent for too long: a. A silent sensor looks like a quiet network'],
   ['a source that was never heard', { doubts: [{ why: 'never_heard', sources: ['a', 'b'], more: 3 }], sources: { a: { state: 'never_heard', limit_secs: 900 } } }, 'Never heard: a, b and 3 more'],
   ['one that fell silent before the engine was started', { doubts: [{ why: 'overdue', sources: ['a'], more: 0 }] }, 'Not heard for longer than usual: a. The engine may have been started only just now'],
+  ['a sensor that is deaf', { doubts: [{ why: 'deaf', sources: ['a'], more: 0 }] }, 'No packets arrive at: a. It runs and is heard'],
+  ['one that does not say whether it hears anything', { doubts: [{ why: 'no_word', sources: ['a'], more: 0 }] }, 'Not known whether packets arrive at: a'],
+  ['one that never told of a connection', { doubts: [{ why: 'nothing_from', sources: ['a: /x/conn.log'], more: 0 }] }, 'Never a record of a connection from: a: /x/conn.log'],
   ['no connections', { doubts: [{ why: 'no_connections' }] }, 'nobody would notice a scan'],
   ['no signatures', { doubts: [{ why: 'no_signatures' }] }, 'No signatures of known attacks are read'],
   ['no sources yet', { doubts: [{ why: 'no_sources' }], sources: {} }, 'not known yet which sources'],
@@ -362,7 +378,13 @@ check(!/clocks of/.test(await text(raw)), 'a minute is nothing');
   let stays = true;
   for (let i = 0; i < 28; i += 1) { await wait(500); stays &&= (await text(lazy)).includes(CALM); }
   check(stays, 'and the page does not go back and forth');
-  delay = 0; await wait(7000); hang = true;
+  // As slow as it may be. What is read aloud must not change all the time.
+  delay = 9000; await wait(8000);
+  await lazy.evaluate(() => { window.spoken = []; new MutationObserver(() => window.spoken.push(document.getElementById('said').textContent)).observe(document.getElementById('said'), { childList: true, characterData: true, subtree: true }); });
+  await wait(45000);
+  const spoken = await lazy.evaluate(() => window.spoken);
+  check(spoken.length === 0 && (await text(lazy)).includes(CALM), 'nor with 9 seconds for each answer', spoken.join(' | '));
+  delay = 0; await wait(12000); hang = true;
   const t0 = Date.now();
   await lazy.waitForFunction((c) => !document.querySelector('main').textContent.includes(c), CALM, { timeout: 40000 }).catch(() => {});
   check(Date.now() - t0 < 17000 && /gets no answer from its server/.test(await text(lazy)), 'a server that hangs takes the calm away soon', `${Date.now() - t0} ms ${(await text(lazy)).slice(0, 300)}`);
@@ -375,6 +397,29 @@ check(!/clocks of/.test(await text(raw)), 'a minute is nothing');
   await lazy.goto(`${base}/_ui/devices`); await wait(300);
   check((await mark(lazy)) === ' (not known)', 'the mark says so from the beginning', await mark(lazy));
   await lazy.close();
+}
+
+// The mark: somebody comes back to the page while an old answer is still on its way.
+for (const [was, is, mark_] of [[5, 0, ''], [0, 5, ' (5 now)']]) {
+  const back = await open('reader');
+  let act = was; let asked = 0; let live = 0; let most = 0;
+  await back.route('**/_hushwatch/attention/count', async (r) => {
+    const json = { state: 'on', act, watch: 0, doubt: false };
+    asked += 1; live += 1; most = Math.max(most, live);
+    await wait(asked === 1 ? 3000 : 100);
+    live -= 1;
+    await r.fulfill({ json }).catch(() => {});
+  });
+  await back.goto(`${base}/_ui/devices`); await until('the first question', () => asked === 1, 10);
+  act = is;
+  const texts = await back.evaluate(async () => {
+    const all = []; const m = document.querySelector('.mark');
+    for (let i = 0; i < 3; i += 1) document.dispatchEvent(new Event('visibilitychange'));
+    for (let i = 0; i < 50; i += 1) { if (all.at(-1) !== m.textContent) all.push(m.textContent); await new Promise((f) => { setTimeout(f, 100); }); }
+    return all;
+  });
+  check(most === 1 && texts.join() === [' (not known)', mark_].join(), `an old answer of ${was} never replaces or precedes the new one of ${is} at the mark`, `${most} at once: ${texts.join(' | ')}`);
+  await back.close();
 }
 
 // A sign ends, and nobody tells: the clock of the page is enough. The clocks differ.
