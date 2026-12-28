@@ -86,7 +86,10 @@ others. The browser test as it is now, run against the programs from before the 
   for an address outside. With guests named, the record says nothing about these at all, nor
   about any IPv6 address if no IPv6 network of the guests is named.
 - A device that had more than 16 IPv6 addresses may have had another one, and that is not said:
-  a wrong device can be named then. Evictions from before this change are not known.
+  a wrong device can be named then. The same holds for a device that seems to pass on traffic,
+  also if it only takes many addresses that nobody gave it. Otherwise a home with several
+  networks behind one gateway would have no name in any title. What made way before this
+  change is not known.
 - No records of connections any more, from an input that gave some before, is not noticed as long
   as the statistics show packets. There is no setting that says how long that may last. A mirror
   that copies only a part of the traffic is not noticed either.

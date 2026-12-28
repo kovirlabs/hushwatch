@@ -553,7 +553,10 @@ see it, and nobody else.
   that at the time may have had any, so then no other one is named in the title either. **For
   IPv6 this is not so**: phones and computers change these all the time, and hardly any device
   would keep its name here. So a wrong device can be named for an IPv6 address if another one
-  used it too, and has had more than 16. A device in it is never proof of who did it.
+  used it too, and has had more than 16. Nor is it so for what seems to pass on the traffic
+  of others, as a gateway does. A device that takes many addresses that nobody gave it looks
+  the same, so whoever does that on purpose can have the name of another one shown in the
+  title. A device in it is never proof of who did it.
 - **IPv6.** "Not in the networks of the home" only means: in none of the networks under
   `internal` in `[rules]`. The public IPv6 network of your home belongs there; without it your
   own devices are shown like strangers. The record of devices may have such an address, but

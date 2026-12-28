@@ -184,8 +184,8 @@ const DOUBTS = {
   never_heard: (d) => ['Never heard: ', names(d), '. What only this would tell is missing here. If you do not have it, take it out of the settings of the engine.'],
   silent: (d) => ['Silent for too long: ', names(d), '. A silent sensor looks like a quiet network, so something may be missing here.'],
   overdue: (d) => ['Not heard for longer than usual: ', names(d), '. The engine may have been started only just now, and cannot say yet whether this is silent. Until then something may be missing here.'],
-  deaf: (d) => ['No packets arrive at: ', names(d), '. It runs and is heard, but it says itself that it sees no traffic, as if a cable or the mirror port were gone. So nobody would notice a scan or an attack there. Check the cable, the mirror port of the switch, and the sensor.'],
-  no_word: (d) => ['Not known whether packets arrive at: ', names(d), '. It is heard, but has not said lately how many packets it saw. After a start that takes some minutes. If this stays, its statistics are missing.'],
+  deaf: (d) => ['No packets arrive at: ', names(d), '. The sensor runs, but says itself that it sees no traffic, as if a cable were pulled or the mirror port switched off. So nobody would notice a scan or an attack there. Check the cable, the mirror port of the switch, and the sensor.'],
+  no_word: (d) => ['Not known whether packets arrive at: ', names(d), '. The sensor runs, but has not said lately how many packets it saw. After a start that takes some minutes. If this stays, its statistics are missing.'],
   nothing_from: (d) => ['Never a record of a connection from: ', names(d), '. The source is heard, but this file of it was always empty, so nobody would notice a scan there. If you do not have it, take it out of the settings of the engine.'],
   votes_lost: null, placeless: null, full: null,
 };

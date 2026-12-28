@@ -223,11 +223,15 @@ await evil.close(); site.close(); await owner.close();
 
 // ---- a sign ends while the page is open ----
 await page.goto(`${base}/_ui/devices`); await page.goto(`${base}/_ui/attention`); await see(page, '10.20.0.5');
-await order('engine none');
 {
-  const kept = JSON.parse(fs.readFileSync(`${work}/state/reflex.json`, 'utf8'));
+  const ending = ['10.20.0.5', '10.20.0.77', '10.20.0.78'];
+  const saved = () => JSON.parse(fs.readFileSync(`${work}/state/reflex.json`, 'utf8'));
+  // It is killed, and may not have saved them all by now.
+  await until('all to be saved', async () => ending.every((who) => saved().hosts[who]?.standing.length), 90);
+  await order('engine none');
+  const kept = saved();
   const end = (Date.now() + 25000) * 1000;
-  for (const who of ['10.20.0.5', '10.20.0.77', '10.20.0.78']) {
+  for (const who of ending) {
     const s = kept.hosts[who].standing[0];
     s.last = end - 3600e6; s.since = s.last; s.until = end;
   }
@@ -317,7 +321,7 @@ for (const [what, more, say_] of [
   ['a silent source', { doubts: [{ why: 'silent', sources: ['a'], more: 0 }], sources: { a: { state: 'silent', silent_secs: 7200, limit_secs: 900 }, b: { state: 'heard', silent_secs: 1 } } }, 'Silent for too long: a. A silent sensor looks like a quiet network'],
   ['a source that was never heard', { doubts: [{ why: 'never_heard', sources: ['a', 'b'], more: 3 }], sources: { a: { state: 'never_heard', limit_secs: 900 } } }, 'Never heard: a, b and 3 more'],
   ['one that fell silent before the engine was started', { doubts: [{ why: 'overdue', sources: ['a'], more: 0 }] }, 'Not heard for longer than usual: a. The engine may have been started only just now'],
-  ['a sensor that is deaf', { doubts: [{ why: 'deaf', sources: ['a'], more: 0 }] }, 'No packets arrive at: a. It runs and is heard'],
+  ['a sensor that is deaf', { doubts: [{ why: 'deaf', sources: ['a'], more: 0 }] }, 'No packets arrive at: a. The sensor runs, but says itself that it sees no traffic'],
   ['one that does not say whether it hears anything', { doubts: [{ why: 'no_word', sources: ['a'], more: 0 }] }, 'Not known whether packets arrive at: a'],
   ['one that never told of a connection', { doubts: [{ why: 'nothing_from', sources: ['a: /x/conn.log'], more: 0 }] }, 'Never a record of a connection from: a: /x/conn.log'],
   ['no connections', { doubts: [{ why: 'no_connections' }] }, 'nobody would notice a scan'],
