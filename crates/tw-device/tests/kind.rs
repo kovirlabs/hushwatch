@@ -354,3 +354,73 @@ fn a_public_ipv6_address_may_only_be_that_of_a_stranger_behind_the_router() {
     s.conn((a, own), (GATEWAY, far), 443, 10);
     assert!(had(&s, own).is_empty());
 }
+
+/// There is room for 16 addresses. Whoever used more may have had any other, so nobody else is
+/// the only one who can have had it.
+#[test]
+fn one_that_had_more_addresses_than_are_kept_may_have_had_any() {
+    let had = |s: &Sim, ip: &str, from, to| {
+        let r = s.b().register();
+        let all = r.had(ip.parse().unwrap(), from, to);
+        let mut all: Vec<_> = all.iter().map(|d| d.0.mac.0[5]).collect();
+        all.sort();
+        all
+    };
+    let (a, b) = (mac(false, 5), mac(false, 6));
+    let ip = "10.20.0.5";
+    // Its list is full when it takes the address of another one.
+    let mut s = Sim::new(Settings::default());
+    s.dhcp(b, ip, "b");
+    s.wait(60);
+    for n in 1..=16 {
+        s.conn((a, &format!("10.20.1.{n}")), (GATEWAY, OUT), 443, 10);
+        s.wait(1);
+    }
+    let before = s.wall();
+    assert_eq!(had(&s, ip, before, before), [6]);
+    s.wait(10);
+    s.conn((a, ip), (GATEWAY, OUT), 443, 10);
+    s.wait(5);
+    let t = s.wall();
+    assert_eq!(had(&s, ip, t, t), [5, 6]);
+    // Where nobody is known, it is not named for that alone. IPv6 addresses change all the
+    // time in any home, so nothing is said of these.
+    assert!(had(&s, "10.20.0.77", t, t).is_empty());
+    s.dhcp(b, "2001:db8:1::5", "b");
+    assert_eq!(had(&s, "2001:db8:1::5", t, t), [6]);
+    // It is over a day after the last one that found no room.
+    s.wait(DAY + 3600);
+    s.dhcp(b, ip, "b");
+    assert_eq!(had(&s, ip, s.wall(), s.wall()), [6]);
+    assert_eq!(had(&s, ip, t, t), [5, 6]);
+
+    // It had the address first, and that made way for later ones.
+    let mut s = Sim::new(Settings::default());
+    s.dhcp(b, ip, "b");
+    s.wait(60);
+    let t = s.wall();
+    s.conn((a, ip), (GATEWAY, OUT), 443, 10);
+    for n in 1..=40 {
+        s.dhcp(a, &format!("10.20.1.{n}"), "a");
+        s.wait(1);
+    }
+    assert_eq!(had(&s, ip, t, t), [5, 6]);
+}
+
+/// A visitor who comes every week for years, and gets another address each time.
+#[test]
+fn whoever_comes_again_and_again_takes_nobody_away() {
+    let mut s = Sim::new(Settings::default());
+    let (a, b) = (mac(false, 5), mac(false, 6));
+    for week in 0..40 {
+        s.dhcp(b, "10.20.0.5", "b");
+        s.dhcp(a, &format!("10.20.1.{}", week + 1), "a");
+        s.wait(7 * DAY);
+    }
+    s.dhcp(b, "10.20.0.5", "b");
+    let t = s.wall();
+    let r = s.b().register();
+    let all = r.had("10.20.0.5".parse().unwrap(), t - 3_600_000_000, t);
+    let all: Vec<_> = all.iter().map(|d| d.0.mac.0[5]).collect();
+    assert_eq!(all, [6]);
+}
