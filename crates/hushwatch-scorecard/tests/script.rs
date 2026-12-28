@@ -321,7 +321,7 @@ const ADDRESSES: [(&str, bool); 41] = [
     ("[2001:db8::1]", false),
 ];
 
-const TARGETS: [(&str, bool); 47] = [
+const TARGETS: [(&str, bool); 51] = [
     ("", true),
     (",", true),
     ("192.0.2.10,192.0.2.11 nas.example, 198.51.100.0/24", true),
@@ -332,6 +332,10 @@ const TARGETS: [(&str, bool); 47] = [
     ("2001:db8::/32", true),
     ("2001:db8::/128", true),
     ("::ffff:192.0.2.0/120", true),
+    ("::ffff:192.0.2.10/128", true),
+    ("::ffff:0:0/96", true),
+    ("::ffff:192.0.2.0/95", true),
+    ("::ffff:192.0.2.0/129", false),
     ("nas", true),
     ("NAS-2.home_lab.example", true),
     ("10a", true),

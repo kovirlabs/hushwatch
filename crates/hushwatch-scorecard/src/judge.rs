@@ -260,9 +260,21 @@ enum Same {
     Name,
     /// The report does not say it, or the step does not.
     Unsaid,
+    /// The same, and it came to the red node: from the target, or from anybody.
+    Came,
+}
+
+impl Same {
+    /// The one that speaks most for the step.
+    fn best(all: &[Same]) -> Option<Same> {
+        let order = [Same::Yes, Same::Unsaid, Same::Name, Same::Came, Same::No];
+        order.into_iter().find(|s| all.contains(s))
+    }
 }
 
 const WRONG_CLOCK: &str = "it came during the step or soon after, and is dated outside of it: the clock of the sensor seems wrong, or it is about something before";
+const CAME: &str = "it shows something that came to the red node, and nothing in it is a target of the step: it may be the answer to the step, or a connection that has nothing to do with it";
+const NO_TIME: &str = "a part of it that may belong to the step is without a time";
 const MORE: &str = "it takes in more than it shows, so the step may be in it";
 
 /// A step with its times by hushwatch's clock.
@@ -391,19 +403,54 @@ impl<'a> At<'a> {
     }
 
     fn same_target(&self, r: &Report) -> Same {
-        if kinds::names_target(&r.rule) {
-            self.compare(r.reached())
-        } else {
-            Same::Unsaid
+        if !kinds::names_target(&r.rule) {
+            return Same::Unsaid;
         }
+        if !kinds::either_way(&r.rule) {
+            return self.compare(self.reached(r).into_iter());
+        }
+        let mut all: Vec<Same> = r.seen.iter().filter_map(|s| self.piece(r, s)).collect();
+        if !self.step.target.is_empty() && !r.values.is_empty() {
+            all.push(self.compare(r.values.iter().copied().filter(|a| !self.is_red(a))));
+        }
+        Same::best(&all).unwrap_or(Same::Unsaid)
+    }
+
+    fn is_red(&self, a: &IpAddr) -> bool {
+        self.step.source.contains(a) || self.besides.contains(a)
+    }
+
+    /// The other ends of what the red node did, or of what came to it.
+    fn reached(&self, r: &Report) -> Vec<IpAddr> {
+        let mut all: Vec<IpAddr> = if kinds::either_way(&r.rule) {
+            let of_red = r.seen.iter().filter(|s| self.piece(r, s).is_some());
+            let ends = of_red.flat_map(|s| s.from.iter().chain(&s.to));
+            r.values.iter().chain(ends).copied().collect()
+        } else {
+            r.reached().collect()
+        };
+        all.retain(|a| !self.is_red(a));
+        all.sort();
+        all.dedup();
+        all
+    }
+
+    fn another(&self, r: &Report) -> Fit {
+        // It can show the target, too, at another time.
+        let mut all = self.reached(r);
+        all.retain(|a| !self.step.nets().any(|n| n.contains(a)));
+        Fit::No(format!(
+            "of the right kind, but about another target: {}",
+            addresses(&all)
+        ))
     }
 
     /// What a report says about its target, if that is not simply the target.
     fn target_note(&self, r: &Report) -> String {
-        if self.step.target.is_empty() || self.compare(r.reached()) == Same::Yes {
+        if self.step.target.is_empty() || self.compare(self.reached(r).into_iter()) == Same::Yes {
             return String::new();
         }
-        let all = addresses(r);
+        let all = addresses(&self.reached(r));
         if all.is_empty() {
             return "it does not say for certain which target".into();
         }
@@ -433,15 +480,29 @@ impl<'a> At<'a> {
     /// signature or a list can be on the question or on the answer.
     fn piece(&self, r: &Report, s: &Seen) -> Option<Same> {
         let red = |a: &IpAddr| self.step.source.contains(a);
-        let ends = || s.from.iter().chain(&s.to).copied().filter(|a| !red(a));
         let of_red = s.from.iter().any(red);
-        if r.rule.starts_with("signature") || r.rule == "list_hit" {
-            let answers = s.to.iter().any(red) && self.compare(ends()) == Same::Yes;
-            return (of_red || answers).then(|| self.compare(ends()));
-        }
         let mac = || r.mac.as_ref().is_some_and(|m| self.macs.contains(m));
-        let unsaid = s.from.is_empty() && (r.who.is_some_and(|w| red(&w)) || mac());
-        (of_red || unsaid).then(|| self.compare(s.to.iter().copied()))
+        let about = r.who.is_some_and(|w| red(&w)) || mac();
+        let unsaid = s.from.is_empty() && about;
+        if !kinds::either_way(&r.rule) {
+            let to = s.to.iter().copied().filter(|a| !self.is_red(a));
+            return (of_red || unsaid).then(|| self.compare(to));
+        }
+        let ends = s.from.iter().chain(&s.to).copied();
+        let same = self.compare(ends.filter(|a| !self.is_red(a)));
+        let came = s.to.iter().any(red);
+        if of_red || unsaid && !came {
+            Some(same)
+        } else if came || about && s.to.is_empty() {
+            Some(if same == Same::Unsaid {
+                Same::Came
+            } else {
+                same
+            })
+        } else {
+            // About the red node, and both ends are others.
+            about.then_some(if same == Same::Yes { same } else { Same::Came })
+        }
     }
 
     fn who(&self, r: &Report) -> Who {
@@ -450,7 +511,7 @@ impl<'a> At<'a> {
         if red || named(&r.mac) || r.seen.iter().any(|s| named(&s.device)) {
             return Who::Red;
         }
-        let signature = r.rule.starts_with("signature");
+        let signature = kinds::either_way(&r.rule);
         if signature && r.seen.iter().any(|s| self.piece(r, s).is_some()) {
             return Who::Red;
         }
@@ -491,8 +552,9 @@ impl<'a> At<'a> {
     fn dated(&self, r: &Report) -> Option<Fit> {
         let of = |s: Same| match s {
             Same::Yes | Same::Unsaid => Fit::Yes,
-            Same::Name => Fit::Unnamed(addresses(r)),
-            Same::No => another(r),
+            Same::Name => Fit::Unnamed(addresses(&self.reached(r))),
+            Same::Came => Fit::Unclear(CAME),
+            Same::No => self.another(r),
         };
         let has = |s: &&Seen| s.ts.is_some_and(|t| self.window.has(t));
         let dated = r.seen.iter().any(|s| s.ts.is_some());
@@ -510,12 +572,15 @@ impl<'a> At<'a> {
                 None => Fit::Unclear("it shows the red node only at another time, or not when"),
             });
         }
-        let best = [Same::Yes, Same::Unsaid, Same::Name, Same::No];
-        let best = best.into_iter().find(|s| now.contains(s));
-        match best {
+        let open = |s: &Seen| s.ts.is_none() && self.piece(r, s).is_some_and(|s| s != Same::No);
+        let timeless = || r.seen.iter().any(open);
+        match Same::best(&now) {
             Some(Same::No) | None if !r.whole => {
                 let near = !now.is_empty() || self.window.has(r.ts);
                 near.then_some(Fit::Unclear(MORE))
+            }
+            Some(Same::No) | None if (!now.is_empty() || self.window.has(r.ts)) && timeless() => {
+                Some(Fit::Unclear(NO_TIME))
             }
             Some(s) => Some(of(s)),
             None if self.window.has(r.ts) => {
@@ -568,7 +633,7 @@ impl<'a> At<'a> {
             // Whatever its date, what is wholly about another target is not of this step.
             let other = r.whole || !kinds::grows(&r.rule);
             let late = if other && self.same_target(r) == Same::No {
-                another(r)
+                self.another(r)
             } else {
                 Fit::Unclear(WRONG_CLOCK)
             };
@@ -612,21 +677,11 @@ impl<'a> At<'a> {
     }
 }
 
-/// The first addresses that were reached, as text.
-fn addresses(r: &Report) -> String {
-    let mut all: Vec<IpAddr> = r.reached().collect();
-    all.sort();
-    all.dedup();
+/// The first of them, as text.
+fn addresses(all: &[IpAddr]) -> String {
     let more = if all.len() > 5 { " and others" } else { "" };
     let all: Vec<String> = all.iter().take(5).map(|a| a.to_string()).collect();
     all.join(", ") + more
-}
-
-fn another(r: &Report) -> Fit {
-    Fit::No(format!(
-        "of the right kind, but about another target: {}",
-        addresses(r)
-    ))
 }
 
 fn plain(r: &Report, k: &Known, set: &Settings, note: &str) -> Shown {
@@ -831,7 +886,10 @@ pub fn judge(k: &Known, set: &Settings) -> Card {
     let red: HashSet<IpAddr> = all.iter().flat_map(|a| &a.step.source).copied().collect();
     let macs: HashSet<&String> = all.iter().flat_map(|a| &a.macs).collect();
     let about_red = |r: &Report| {
-        red.iter().any(|a| r.by(*a)) || r.mac.as_ref().is_some_and(|m| macs.contains(m))
+        let came = |s: &Seen| s.to.iter().any(|a| red.contains(a));
+        kinds::either_way(&r.rule) && r.seen.iter().any(came)
+            || red.iter().any(|a| r.by(*a))
+            || r.mac.as_ref().is_some_and(|m| macs.contains(m))
     };
     let since = all.iter().map(|a| a.window.from - DAY).min().unwrap_or(0);
     let without_step = (k.reports.iter().enumerate())
@@ -1025,7 +1083,7 @@ fn silent(
                         "after a report the same source is not reported again for {quiet} s; the one before is about the same computers. Whether this step alone would have been reported is not known"
                     ),
                 ),
-                Same::Unsaid => (
+                Same::Unsaid | Same::Came => (
                     CoveredByEarlier,
                     format!(
                         "after a report the same source is not reported again for {quiet} s. The one before does not say whether it was the same target. Whether this step alone would have been reported is not known"

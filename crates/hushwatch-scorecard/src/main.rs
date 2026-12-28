@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 use hushwatch_scorecard::index::{Access, Index};
+use hushwatch_scorecard::journal::net;
 use hushwatch_scorecard::judge::Settings;
 use hushwatch_scorecard::record::{self, Record};
 use hushwatch_scorecard::time::{SECOND, now};
@@ -172,12 +173,7 @@ fn table(a: &Args, journal: &str) -> Result<bool, String> {
     set.quiet = micros("--quiet-secs", 0, 86_400)?.unwrap_or(set.quiet);
     set.wait = micros("--wait", 1, 7 * 86_400)?;
     if let Some(l) = a.given.get("--ignore-sources") {
-        let one = |s: &str| {
-            let s = s.trim();
-            let a = s.parse::<std::net::IpAddr>().map(ipnet::IpNet::from);
-            a.ok().or(s.parse().ok())
-        };
-        let all: Option<Vec<_>> = l.split(',').map(one).collect();
+        let all: Option<Vec<_>> = l.split(',').map(net).collect();
         set.ignored = Some(all.ok_or("--ignore-sources has addresses and networks, with commas")?);
     }
     if let Some(p) = a.secs("--lost-percent", 0, 100)? {

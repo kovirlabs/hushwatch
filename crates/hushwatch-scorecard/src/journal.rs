@@ -96,6 +96,23 @@ pub fn folded(a: IpAddr) -> IpAddr {
     a.to_canonical()
 }
 
+/// The same for a network, as far as it is inside of `::ffff:0:0/96`.
+fn folded_net(n: IpNet) -> IpNet {
+    let bits = n
+        .prefix_len()
+        .checked_sub(96)
+        .filter(|_| n.addr().is_ipv6());
+    let v4 = |b| IpNet::new(Some(folded(n.addr())).filter(IpAddr::is_ipv4)?, b).ok();
+    bits.and_then(v4).unwrap_or(n).trunc()
+}
+
+/// An address or a network.
+pub fn net(s: &str) -> Option<IpNet> {
+    let s = s.trim();
+    let a = s.parse::<IpAddr>().map(IpNet::from);
+    a.ok().or(s.parse().ok()).map(folded_net)
+}
+
 /// A time with its zone. Without a fraction it is any time in that second.
 fn time(s: &str) -> Option<Span> {
     let t: jiff::Timestamp = s.parse().ok()?;
@@ -116,7 +133,7 @@ fn target(s: &str) -> Option<Target> {
         // As in an address, no zero stands before a number.
         let bits = s.rsplit_once('/').map_or("", |x| x.1);
         let plain = bits == "0" || !bits.starts_with('0');
-        return plain.then(|| Target::Net(n.trunc()));
+        return plain.then(|| Target::Net(folded_net(n)));
     }
     let fits = |c: char| c.is_ascii_alphanumeric() || "-._".contains(c);
     // What is all digits and dots was meant to be an address.
@@ -327,6 +344,24 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ipv4_in_ipv6_is_ipv4() {
+        for (a, b) in [
+            ("::ffff:192.0.2.7/120", "192.0.2.0/24"),
+            ("::ffff:192.0.2.10/128", "192.0.2.10/32"),
+            (" ::ffff:192.0.2.10", "192.0.2.10/32"),
+            ("::ffff:0:0/96", "0.0.0.0/0"),
+            ("192.0.2.7/24", "192.0.2.0/24"),
+            // Not, or not only, IPv4.
+            ("::ffff:0:0/95", "::fffe:0:0/95"),
+            ("2001:db8::7/120", "2001:db8::/120"),
+            ("::192.0.2.0/120", "::c000:200/120"),
+        ] {
+            assert_eq!(net(a), Some(b.parse().unwrap()), "{a}");
+        }
+        assert_eq!(net("nas"), None);
+    }
 
     const NOW: i64 = 1_798_365_600_000_000; // 2026-12-27T10:00:00Z
 

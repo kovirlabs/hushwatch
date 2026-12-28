@@ -402,3 +402,9 @@ pub fn names_target(rule: &str) -> bool {
     ]
     .contains(&rule)
 }
+
+/// Reports about something in a connection, which can be in the question or in the
+/// answer: the red node is at either end.
+pub fn either_way(rule: &str) -> bool {
+    rule.starts_with("signature") || rule == "list_hit"
+}

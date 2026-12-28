@@ -1008,3 +1008,178 @@ fn a_status_says_whether_there_are_lists() {
     let v = json!({"@timestamp": at(0), "rules": {"events": 1}});
     assert!(Status::pick(&v).unwrap().lists.off);
 }
+
+/// A signature or a list spoke about the red node. Entries are seconds, from and to.
+fn spoke(rule: &str, about: &str, n: u64, all: &[(Option<i64>, &str, &str)]) -> Report {
+    let one = |(s, a, b): &(Option<i64>, &str, &str)| {
+        let mut v = if rule == "list_hit" {
+            json!({"from": format!("{a} port 80"), "to": format!("{b} port 40000")})
+        } else {
+            json!({"src_ip": a, "dest_ip": b})
+        };
+        if let Some(s) = s {
+            v["timestamp"] = at(*s).into();
+        }
+        v
+    };
+    let seen: Vec<Value> = all.iter().map(one).collect();
+    let more = json!({"observed": n, "weight": [1, 1, 0, n, 1, 0], "evidence": seen});
+    report("a", rule, 5, &format!("addr:{about}"), more)
+}
+
+const OUT: &str = "198.51.100.20";
+
+#[test]
+fn a_hit_on_the_answer_when_the_target_is_a_name_or_missing() {
+    let w = watched(|x, s| lines(s, "suricata", x + 200), &[(20, "a")]);
+    for rule in ["signature", "list_hit"] {
+        let on = |to: &str, r: Report| {
+            let j = step("other", to, &format!("expect = {rule}"));
+            held(&j, &[r], &w)
+        };
+        let answer = [(Some(5), OUT, RED)];
+        // It goes on being the same if an entry has no time.
+        for all in [answer, [(None, OUT, RED)]] {
+            let one = || spoke(rule, RED, 1, &all);
+            let l = on("nas.example", one());
+            is(&l, Verdict::TargetNotCompared, "");
+            assert!(l.reports[0].note.contains(OUT), "{l:#?}");
+            assert!(!l.reports[0].note.contains(RED), "{l:#?}");
+            // It can be somebody outside who has nothing to do with the step.
+            let l = on("", one());
+            open(&l, "a", "came to the red node");
+            assert_eq!(l.unclear.len(), 1, "{l:#?}");
+            // As an address, it is the target or another one.
+            let l = on(OUT, one());
+            is(&l, Verdict::Caught, "");
+            assert_eq!(l.reports[0].note, "", "{l:#?}");
+            let l = on("198.51.100.9", one());
+            assert_ne!(l.verdict, Verdict::Caught);
+            let n = &l.something_else[0].note;
+            assert!(n.contains(OUT) && !n.contains(RED), "{n}");
+        }
+        // The question, as ever.
+        let ask = || spoke(rule, RED, 1, &[(Some(5), RED, OUT)]);
+        is(&on("nas.example", ask()), Verdict::TargetNotCompared, "");
+        is(&on("", ask()), Verdict::Caught, "");
+        is(&on(OUT, ask()), Verdict::Caught, "");
+    }
+}
+
+#[test]
+fn some_entries_are_answers() {
+    let w = watched(|x, s| lines(s, "suricata", x + 200), &[(20, "a")]);
+    let on = |to: &str, r: Report| held(&step("other", to, "expect = signature"), &[r], &w);
+    let (now, long) = (Some(5), Some(-3000));
+    // The question was an hour before, or is of somebody else: the answer is what counts.
+    for old in [
+        (long, RED, OUT),
+        (now, "192.0.2.90", OUT),
+        (long, "192.0.2.90", RED),
+    ] {
+        let r = || spoke("signature", RED, 2, &[old, (now, OUT, RED)]);
+        let l = on("nas.example", r());
+        is(&l, Verdict::TargetNotCompared, "");
+        assert!(!l.reports[0].note.contains(RED), "{l:#?}");
+        open(&on("", r()), "a", "came to the red node");
+    }
+    // One question at the time is enough.
+    let r = spoke("signature", RED, 2, &[(now, OUT, RED), (now, RED, OUT)]);
+    is(&on("", r), Verdict::Caught, "");
+    // One without a time beside one that is dated elsewhere or about another target.
+    for first in [(long, RED, OUT), (now, RED, "198.51.100.9")] {
+        for last in [(None, OUT, RED), (None, RED, OUT)] {
+            let r = spoke("signature", RED, 2, &[first, last]);
+            open(&on(OUT, r), "a", "without a time");
+        }
+    }
+    // It is about the red node, and does not show with whom.
+    let odd = json!({"weight": [1, 1, 0, 1, 1, 0], "evidence": [{"timestamp": at(5)}]});
+    let r = report("a", "signature", 5, "addr:192.0.2.66", odd);
+    assert_ne!(on("", r.clone()).verdict, Verdict::Missed);
+    assert_ne!(on(OUT, r).verdict, Verdict::Missed);
+    // Only addresses of others, though it is said to be about the red node.
+    let r = spoke("signature", RED, 1, &[(now, "203.0.113.5", OUT)]);
+    open(&on("", r.clone()), "a", "");
+    assert_ne!(on("198.51.100.9", r).verdict, Verdict::Missed);
+    // One end is missing.
+    let one = |end: Value| {
+        let more = json!({"weight": [1, 1, 0, 1, 1, 0], "evidence": [end]});
+        report("a", "signature", 5, "addr:192.0.2.66", more)
+    };
+    let to_red = one(json!({"timestamp": at(5), "dest_ip": RED}));
+    open(&on("", to_red), "a", "came to the red node");
+    let from_out = || one(json!({"timestamp": at(5), "src_ip": OUT}));
+    open(&on("", from_out()), "a", "came to the red node");
+    let l = on("198.51.100.9", from_out());
+    assert!(l.something_else[0].note.contains(OUT), "{l:#?}");
+    // No entry at all, and a list of whom it reached.
+    let more = json!({"counted": "hosts", "observed": 1, "values": ["192.0.2.20"], "weight": [1, 1, 0, 1, 1, 0]});
+    let r = report("a", "signature_and_host_sweep", 5, "addr:192.0.2.66", more);
+    let zeek = watched(|_, _| (), &[(20, "a")]);
+    let on_scan = |to: &str| held(&step("host-scan", to, ""), std::slice::from_ref(&r), &zeek);
+    is(&on_scan("192.0.2.0/24"), Verdict::Caught, "");
+    assert_ne!(on_scan("192.0.2.10").verdict, Verdict::Caught);
+    // About the other end, which is inside, too.
+    for rule in ["signature", "list_hit"] {
+        let r = spoke(rule, "192.0.2.10", 1, &[(now, "192.0.2.10", RED)]);
+        let j = |to: &str| step("other", to, &format!("expect = {rule}"));
+        let l = held(&j("nas.example"), std::slice::from_ref(&r), &w);
+        is(&l, Verdict::TargetNotCompared, "");
+        open(&held(&j(""), &[r], &w), "a", "came to the red node");
+    }
+    // Without a step, it is listed all the same.
+    let late = spoke("signature", "192.0.2.10", 1, &[(Some(-3000), OUT, RED)]);
+    let late = Report {
+        ts: (T - 3000) * SECOND,
+        ..late
+    };
+    let w = watched(|_, _| (), &[]);
+    let c = card(&scan(), &[late], &w, None, &Settings::default(), &[]);
+    assert_eq!(c.without_step.len(), 1, "{c:#?}");
+}
+
+#[test]
+fn another_target_is_never_the_red_node_or_the_target() {
+    let w = watched(|x, s| lines(s, "suricata", x + 200), &[(20, "a")]);
+    // The target at another time, and another one now.
+    let all = [(Some(-3000), RED, OUT), (Some(5), "198.51.100.9", RED)];
+    let r = [spoke("signature", RED, 2, &all)];
+    let l = held(&step("other", OUT, "expect = signature"), &r, &w);
+    let n = &l.something_else[0].note;
+    assert!(n.contains("198.51.100.9"), "{n}");
+    assert!(!n.contains(OUT) && !n.contains(RED), "{n}");
+}
+
+#[test]
+fn an_ipv4_network_written_as_ipv6() {
+    let w = watched(|_, _| (), &[(20, "a")]);
+    for to in [
+        "::ffff:192.0.2.0/120",
+        "::ffff:192.0.2.10/128",
+        "::ffff:c000:200/120",
+        "::ffff:0:0/96",
+    ] {
+        let j = step("port-scan", to, "");
+        let l = held(&j, &[sweep("a", 5, RED, "192.0.2.10")], &w);
+        is(&l, Verdict::Caught, "");
+        assert!(!l.target[0].contains(':'), "{l:#?}");
+    }
+    let j = step("port-scan", "::ffff:192.0.2.0/121", "");
+    let l = held(&j, &[sweep("a", 5, RED, "192.0.2.200")], &w);
+    assert_ne!(l.verdict, Verdict::Caught);
+    // The source is always an address.
+    let j = scan().replace(RED, "::ffff:192.0.2.66");
+    let l = held(&j, &[sweep("a", 5, RED, "192.0.2.10")], &w);
+    is(&l, Verdict::Caught, "");
+    // A small scan is missed as before.
+    is(
+        &held(
+            &step("port-scan", "::ffff:192.0.2.0/120", ""),
+            &[],
+            &watched(|_, _| (), &[]),
+        ),
+        Verdict::Missed,
+        "",
+    );
+}
