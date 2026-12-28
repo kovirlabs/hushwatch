@@ -51,6 +51,15 @@ pub struct List {
     pub format: Format,
 }
 
+/// The lists that anybody may fetch without a key, by the names that the engine and the
+/// program that fetches both use. SSLBL has one of fingerprints too, which its makers say
+/// was never tested against harmless traffic; who wants it names it.
+pub const OPEN_LISTS: [(&str, Format); 3] = [
+    ("feodo", Format::FeodoCsv),
+    ("sslbl-certificates", Format::SslblCertificateCsv),
+    ("sslbl-addresses", Format::SslblAddressCsv),
+];
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
@@ -89,9 +98,16 @@ pub struct Settings {
     /// For an address on the local list without an end date of its own.
     pub local_address_days: u32,
 
+    /// Limits of one list. An entry can make up to three marks: a link, its name and
+    /// its address with the port. A list of this size takes about as much memory again.
     pub max_bytes: usize,
     pub max_line: usize,
     pub max_marks: usize,
+    /// Limits of all lists from outside together. What does not fit beside the others is not
+    /// used, and named in the status. While lists are replaced, the old and the new ones are
+    /// both in memory: who raises these has to give the engine more of it.
+    pub max_all_bytes: usize,
+    pub max_all_marks: usize,
     pub max_local: usize,
     /// A new list is refused if more than this share of its entries cannot be read,
     pub max_unreadable: f64,
@@ -200,9 +216,11 @@ impl Default for Settings {
             url_days: 90,
             hash_days: 0,
             local_address_days: 90,
-            max_bytes: 128 << 20,
+            max_bytes: 16 << 20,
             max_line: 8 << 10,
-            max_marks: 2_000_000,
+            max_marks: 300_000,
+            max_all_bytes: 32 << 20,
+            max_all_marks: 600_000,
             max_local: 10_000,
             max_unreadable: 0.1,
             least_share: 0.5,
@@ -251,6 +269,12 @@ impl Settings {
         }
         if self.max_marks == 0 || self.max_marks > 20_000_000 {
             return Err("max_marks must be 1 to 20 million".into());
+        }
+        if self.max_all_bytes < self.max_bytes || self.max_all_bytes > 1 << 30 {
+            return Err("max_all_bytes must be at least max_bytes and at most 1 GiB".into());
+        }
+        if self.max_all_marks < self.max_marks || self.max_all_marks > 20_000_000 {
+            return Err("max_all_marks must be at least max_marks and at most 20 million".into());
         }
         let share = 0.0..=1.0;
         let good = share.contains(&self.max_unreadable)

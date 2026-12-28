@@ -7,6 +7,7 @@ use crate::never::Never;
 use crate::parse::Report;
 use crate::set::{Facts, NEVER, Set, Space, address};
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 use tw_event::clean;
 
 /// The name of the list, which no list from outside may have.
@@ -192,6 +193,9 @@ pub(crate) fn load(
         format: None,
         version,
         as_of,
+        clock_wrong: false,
+        read_at: Instant::now(),
+        bytes: 0,
         set: out,
         names: vec![],
         local: all,

@@ -3,7 +3,8 @@
 # certificates first. See README.md.
 #
 # Open to the network: UDP 514 (syslog) and UDP 2055 (IPFIX). Everything
-# else is on 127.0.0.1. With a sensor, `feed` connects to it over SSH.
+# else is on 127.0.0.1. With a sensor, `feed` connects to it over SSH;
+# with HW_LISTS=yes, `lists` fetches from abuse.ch over HTTPS.
 name: hushwatch
 
 x-common: &common
@@ -113,6 +114,7 @@ services:
       - flows:/flows
       - demo:/demo
       - sensor:/sensor
+      - lists:/lists:ro
       - manager-logs:/wazuh-logs:ro
     secrets: [engine_password, ca]
     depends_on: { index: { condition: service_healthy } }
@@ -161,6 +163,27 @@ services:
       - ./local/certs/ca.pem:/run/secrets/ca.pem:ro
       - ./local/secrets/reader_password:/run/secrets/reader_password:ro
 
+  # Fetches lists of known bad marks; start.sh adds it when HW_LISTS is yes. The
+  # only one that calls somebody outside. On a network of its own, and without
+  # any secret: it has no business with the others.
+  lists:
+    <<: [*common, *hardened]
+    profiles: [lists]
+    networks: [lists]
+    build: { <<: *build, target: lists }
+    image: hushwatch/lists:local
+    mem_limit: 256m
+    environment:
+      HUSHWATCH_LISTS_NAMES: ${HW_LISTS_NAMES:-}
+      HUSHWATCH_LISTS_MINUTES: ${HW_LISTS_MINUTES:-60}
+      HUSHWATCH_LISTS_PROXY: ${HW_LISTS_PROXY:-}
+    volumes: [lists:/lists]
+    healthcheck:
+      test: [CMD, hushwatch-lists, health]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+
   # The stock Wazuh dashboard (Node), for comparison: ./start.sh --dashboard
   dashboard:
     <<: *common
@@ -194,6 +217,7 @@ secrets:
 networks:
   hushwatch: {}
   feed: {}
+  lists: {}
 
 volumes:
   index-data: {}
@@ -206,4 +230,5 @@ volumes:
   flows: {}
   demo: {}
   sensor: {}
+  lists: {}
   engine-data: {}

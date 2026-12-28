@@ -1,6 +1,6 @@
 # The hushwatch prototype
 
-Up to six containers under the compose project `hushwatch`:
+Up to seven containers under the compose project `hushwatch`:
 
 | Service | What it does | Reached at |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ Up to six containers under the compose project `hushwatch`:
 | `flowlanes` | IPFIX collector | UDP 2055 on `HW_LISTEN_IP` |
 | `engine` | hushwatch-engine: canary, spraying and stuffing, and fast reconnaissance | nothing |
 | `feed` | hushwatch-feed: fetches the sensor's logs over SSH, only with `HW_SENSOR_HOST` | nothing |
+| `lists` | hushwatch-lists: fetches lists of known bad marks from abuse.ch, only with `HW_LISTS=yes` | nothing |
 | `dashboard` | The stock Wazuh dashboard, only with `--dashboard` | `https://127.0.0.1:5681` |
 
 The engine only writes down what it finds. Nothing here blocks or changes
@@ -468,7 +469,7 @@ It says what it would have called for, and nothing is blocked because of it.**
 | Vote | What casts it |
 | --- | --- |
 | decoy | somebody used a service of a decoy over TCP, or tried to log in |
-| signature | a signature in a completed connection, in one of the categories in `vote_categories` |
+| signature | a signature in a completed connection, in one of the categories in `vote_categories`; or a call out of the home to something on a list of known bad marks, if it was completed (`[lists]`) |
 | log | a machine with a Wazuh agent reported failed logins to 8 accounts within 10 minutes from one source |
 
 What can be forged casts none: lone packets, port scans, UDP, and logs that reach the
@@ -479,7 +480,7 @@ manager over syslog. It is a sign at most.
 | strong | `host_sweep`, `port_sweep`, `decoy_touched`, `spraying`, `canary`, `device_returned`, `device_conflict` |
 | weak | `signature_seen`, `stuffing`, `late_events`, `new_device`, `new_contact`, `new_service`, `new_destination`, `regular_contact`, `slow_upload`, `habit_changed`, `absence` |
 
-Most are the reports of the same name. `signature_seen` is any signature without a vote,
+Most are the reports of the same name. `signature_seen` is any signature without a vote, and any hit on a list without one,
 `decoy_touched` a decoy that was only sent packets, `absence` anything that is missing
 (`agent_silent`, `lookups_silent`, `sensor_deaf`, `events_missing`, `job_missed`, `fading`),
 `habit_changed` also `habit_changed_unproved`.
@@ -520,6 +521,107 @@ Keep in mind:
 - `/data/reflex.json` has the addresses of hosts with a sign or vote, what stands, and salted
   hashes of accounts they failed to log in to. All of that goes after a day, when the
   file is written next. To delete it, stop the engine and remove the file.
+
+## Lists of known bad marks
+
+The engine can hold what the machines of the home do against lists of addresses, certificates
+and names that are known to be bad. **It is log only: a hit is a report, and evidence for reflex.
+Nothing is blocked, and `tw-respond` hears nothing of it.** There are two parts, and both are off:
+
+- `lists` fetches Feodo Tracker and SSLBL, both of abuse.ch, once an hour.
+- `[lists]` in `engine.toml` makes the engine use what lies there, and your own list.
+
+**Read first:** the [terms of use](https://abuse.ch/terms-of-use/). As read on 2026-12-26 they put these two under CC0,
+also for commercial use, but they also say that access is only for "Authenticated Users", though
+the files need no key. Whether you need an account is for you to settle; `docs/status/threat-lists.md` has what else is
+unclear. Whoever fetches shows abuse.ch the public address of the home, and the name and version of this
+program, and nothing else. **No real file has been tried yet**: if a list does not look as
+expected, it is refused and the status says so.
+
+1. Set `HW_LISTS=yes` in `deploy/.env`.
+2. Uncomment `[lists]` in `engine.toml`. Name the networks of guests under `[devices]`, and a public
+   IPv6 network of the home in `internal` under `[rules]`: without it these machines count as outside.
+3. Run `deploy/start.sh`, and start the engine again: it reads its settings only then.
+
+```
+docker compose --project-directory deploy logs lists
+docker compose --project-directory deploy exec engine cat /data/status.json
+```
+
+`lists` in the second has a `state` for each list:
+
+| `state` | |
+| --- | --- |
+| `good` | in use, and its source has confirmed it lately |
+| `empty` | in use, and there is nothing on it. **For Feodo Tracker this can be right**: abuse.ch says that it has been empty since the botnets on it were taken down |
+| `never_fetched` | there never was one: `lists` is not running, or does not get through |
+| `too_old` | its source has not confirmed it for 48 hours. It is still used |
+| `clock_wrong` | its date lies ahead of the clock of this machine, so nobody knows how old it is: the clock is wrong, or was during the fetch. It is still used, as if it were from now, and this ends with the next fetch by the right clock |
+| `newer_ones_refused` | the last one fetched was not taken, for example because it is much smaller; the one before is still used |
+| `damaged`, `gone` | its file cannot be used, or was taken away. What the engine has in memory is still used until it is started again |
+| `too_large` | the newest one is larger than one list may be, or does not fit beside the others. The one before is still used, if there is one |
+
+`fetching` beside it says when it was last asked for, when that worked, and what was wrong. All but `good`
+and `empty` are also reported once a day, as `list_trouble`; that a list was never fetched, only after an hour.
+A list that is old is reported as that too, whatever else is the matter with it.
+
+| `rule` | Meaning |
+| --- | --- |
+| `list_hit` | a machine had to do with something on a list: which machine, which list, which mark, how many connections. Once for a machine, list and day. `medium` if it called out and the two really talked and the mark is of a kind that is worth a vote; otherwise `low`, with the reason. In a `medium` one the text, the first `values` and the first events are of the certain connections; those that prove little are a number of their own, and come after them. `observed` counts both, `weight` only the certain ones |
+| `list_hits` | how many hits there was no room for, after 50 of a day. Those with `low` have room of their own |
+| `list_trouble` | a list cannot be used, is gone, too large or old, a newer one was refused, its date cannot be right, or its source does not give it out |
+
+A report is told again when there are twice as many, when a `low` one becomes `medium`, and once the day (in UTC) is over.
+
+What a hit is worth follows from what was hit, who called whom, and whether they talked; the
+tables are in `crates/tw-marks/README.md`. **Lists stay apart**: each has its own report, and that several have
+the same mark makes nothing stronger. For reflex a list and a signature are one kind of evidence,
+so a hit alone is a Watch at most, and with a signature still one.
+
+**Your own list** is for marks of attacks that you have confirmed. It works without `lists`, and `docker compose exec` changes it
+while the engine runs, which sees it within a minute:
+
+```
+e="docker compose --project-directory deploy exec engine hushwatch-engine"
+c=/etc/hushwatch/engine.toml
+$e marks $c
+$e marks $c add - "your name" "why" days=30
+$e marks $c remove -
+```
+
+With `-` it asks for the mark, and you paste it. **Do that with everything that comes from a report:** strangers choose the
+names of their servers, and on the command line your shell would read them. A mark is an address
+(`198.51.100.7`, `198.51.100.7:8443`), a name, a link, `cert:`, `ja3:`, `ja4:` or `file:` with the hash. `under` at the end takes in all names under it.
+Your reason stands in each report.
+
+Keep in mind:
+
+- **It is a report about a machine, not a verdict.** A listed server may have a new owner, and a page can
+  load something from it without anybody wanting it.
+- Whoever can get a harmless address onto a public list makes a `medium` report out of a visit to it.
+- **SSLBL's certificates are found only through Suricata**, and only up to TLS 1.2: Zeek writes
+  another kind of hash, and TLS 1.3 encrypts the certificate.
+- Calls from outside to a service of yours are `low`: anybody can call.
+- Guests, and `ignore_sources`, are left out; `left_out` counts them.
+- `sslbl-ja3` can be fetched too, but its makers say it was not tested against good traffic. Name it in
+  `HW_LISTS_NAMES` and in `feeds`; it is never more than `low`.
+- SSLBL and Feodo Tracker may be asked every 5 minutes at most, and `lists` keeps to that also after a crash.
+  After a refusal (401, 403, 410) it waits a day, and after 429 at least 6 hours.
+  `docker compose --project-directory deploy exec lists hushwatch-lists fetch` asks now.
+- Is a list much smaller than the last one and you know why? `… hushwatch-lists fetch NAME anyway` takes it.
+- `/data/lists.json` has which machine had to do with which mark, for 9 days; your list is
+  `/data/lists/local.json`. If `[lists]` is switched off, the first is removed at the next start, and
+  your list stays. **Going back to an engine from before this**: take `[lists]` out of `engine.toml` first; an
+  older one does not start with it.
+- **Memory:** a list has at most 16 MiB and 300,000 marks, and all together 32 MiB and 600,000 (`max_bytes`, `max_marks`,
+  `max_all_bytes` and `max_all_marks` under `[lists.marks]`). Used up, and with your own list at 10,000 entries, they took 175 MB at most
+  while all were replaced at once, without the rest of the engine (`runs/r440-vm/2026-12-27-lists-memory.json`). The engine may
+  use 512 MB (`mem_limit` in `compose.yml`), so raise that with them. For a list of more than 16 MiB `lists` needs
+  `HUSHWATCH_LISTS_MAX_MB` in its `environment` too. A list with more than 300,000 marks it does not take at all.
+  After a start the lists are read in the order of `feeds`, so if they do not all fit, a later one is left out and reported.
+- **If the clock was wrong during a fetch**, `lists` waits its usual pause again from when it sees that, and says so in its log.
+- To stop fetching, empty `HW_LISTS` and run
+  `docker compose --project-directory deploy --profile lists rm -sf lists`. The lists stay, and get `too_old`.
 
 ## Kinds of devices
 

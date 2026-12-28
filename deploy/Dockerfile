@@ -1,5 +1,5 @@
-# hushwatch-index, hushwatch-engine, hushwatch-feed and flowlanes, one image
-# each, and hushwatch-feed as a file for the sensor.
+# hushwatch-index, hushwatch-engine, hushwatch-feed, hushwatch-lists and flowlanes,
+# one image each, and hushwatch-feed as a file for the sensor.
 FROM rust:1.100.0@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build
 WORKDIR /src
 ARG JOBS=8
@@ -32,7 +32,7 @@ COPY --from=build-sensor-feed /hushwatch-feed /
 
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS base
 RUN useradd --system --uid 10001 --user-group hushwatch \
- && install -d -o hushwatch -g hushwatch -m 750 /data /flows /demo /sensor /respond
+ && install -d -o hushwatch -g hushwatch -m 750 /data /flows /demo /sensor /respond /lists
 
 FROM base AS index
 COPY --from=build /src/target/release/hushwatch-index /usr/local/bin/
@@ -60,6 +60,23 @@ COPY --from=build /src/target/release/hushwatch-feed /usr/local/bin/
 USER hushwatch
 VOLUME /sensor
 CMD ["hushwatch-feed", "pull"]
+
+# Fetches lists of known bad marks. Built apart, so that the others do not change with it.
+FROM rust:1.100.0@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build-lists
+WORKDIR /src
+ARG JOBS=8
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo build --release --locked -j "$JOBS" -p hushwatch-lists
+
+FROM base AS lists
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build-lists /src/target/release/hushwatch-lists /usr/local/bin/
+USER hushwatch
+VOLUME /lists
+CMD ["hushwatch-lists", "run"]
 
 # tw-respond is built apart, so that the others do not change with it.
 FROM rust:1.100.0@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build-respond

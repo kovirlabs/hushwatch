@@ -45,7 +45,7 @@ pub fn with(set: Settings, content: &str) -> (Lists, Matcher) {
         .offer(&name, content.as_bytes(), NOW, false)
         .unwrap();
     assert_eq!(o.verdict, Verdict::Taken, "{o:?}");
-    let m = l.store.load();
+    let m = l.store.load(NOW);
     (l, m)
 }
 

@@ -20,6 +20,7 @@ pub mod days;
 pub mod habits;
 pub mod index;
 pub mod keep;
+pub mod lists;
 pub mod page;
 pub mod platform;
 pub mod profiles;
