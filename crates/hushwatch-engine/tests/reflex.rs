@@ -1740,3 +1740,19 @@ fn settings_have_limits() {
     }
     assert!(bad(&|s| s.holds.extend([("canary".into(), 5)])));
 }
+
+/// What is said about devices that keep apart is weak: it is no sign and no vote.
+#[test]
+fn quiet_devices_lead_to_nothing() {
+    use hushwatch_engine::reflex::evidence::of_rule;
+    for rule in [
+        "connects_without_lookup",
+        "announcements_silent",
+        "time_sync_silent",
+        "time_server_new",
+    ] {
+        assert_eq!(of_rule(rule), None, "{rule}");
+    }
+    // The silences of before still are one.
+    assert!(of_rule("lookups_silent").is_some());
+}

@@ -119,7 +119,7 @@ fn lookup(t: i64, src: &str, answers: &[&str]) -> Line {
 fn mdns(t: i64, src: &str) -> [Line; 2] {
     let to = ("224.0.0.251", 5353);
     let more = json!({"proto": "udp", "query": "_x._tcp.local", "rcode": 0,
-        "answers": ["thing.local"]});
+        "answers": ["thing.local", src]});
     [udp(t, src, to, "D"), line(t, "dns", src, to, more)]
 }
 
@@ -525,6 +525,13 @@ fn lone_forged_packets_hide_nothing() {
         [&("connects_without_lookup", "addr:10.0.0.10")],
         "{rules:?}"
     );
+    let told = r
+        .told
+        .iter()
+        .find(|x| x.1.rule == "connects_without_lookup");
+    let (t, d) = told.unwrap();
+    assert!(*t > START + 20 * DAY + 10 * HOUR, "{t}: {}", d.summary);
+    assert!(d.summary.contains(HARD), "{}", d.summary);
 }
 
 /// The limits: whoever gets an answer with the address into the network explains it, and
@@ -848,8 +855,10 @@ fn room_is_limited_and_a_known_device_keeps_its_own() {
     set.quiet.names = 1000;
     set.hosts = 40;
     let mut forged = vec![];
-    for i in 0..20_000u32 {
-        let t = START + 20 * DAY + 3 * HOUR + i64::from(i) * SECOND;
+    // On a Sunday, and on a Monday before the laptop comes, which takes a place back.
+    for i in 0..40_000u32 {
+        let (d, i) = (i / 20_000, i % 20_000);
+        let t = START + i64::from(20 + d) * DAY + 2 * HOUR + i64::from(i) * SECOND;
         let nobody = std::net::Ipv4Addr::from(0x0a01_0000 + i % 200).to_string();
         let to = outside(100_000 + u64::from(i) % 25_000);
         forged.push(conn(t, &nobody, (&to, 443)));
@@ -862,10 +871,77 @@ fn room_is_limited_and_a_known_device_keeps_its_own() {
         let reached = d["extra"]["reached"].as_object().unwrap();
         let n: usize = reached.values().map(|m| m.as_object().unwrap().len()).sum();
         assert!(n <= 400 && reached.len() <= 40, "{n} of {}", reached.len());
+        // Whoever lost the place as a device has none for contacts either.
+        let all = d["all"].as_array().unwrap().iter();
+        let all: Vec<&str> = all.filter_map(|r| r[0].as_str()).collect();
+        for who in reached.keys() {
+            assert!(all.contains(&format!("host {who}").as_str()), "{who}");
+        }
         assert!(d["extra"]["names"].as_array().unwrap().len() <= 1000);
     }
     let lamp = |r: &&(&str, &str)| r.1 == "addr:10.0.0.10";
     let rules = r.rules();
     let rules: Vec<_> = rules.iter().filter(lamp).collect();
     assert_eq!(rules, [&("connects_without_lookup", "addr:10.0.0.10")]);
+}
+
+/// It looks up so seldom that its silence is told hours after it began. What it connects
+/// to meanwhile is not told before that, as something else.
+#[test]
+fn blocked_lookups_that_are_noticed_late_are_not_told_twice() {
+    let cut = START + 20 * DAY + 10 * HOUR;
+    let mut all = with(life(22, 26), implant(LAMP, HARD, 100));
+    all.retain(|l| !(l.by(LAMP) && l.log == "dns" && l.port() == 53 && l.t >= cut));
+    let r = play(&all, 17);
+    let rules = r.rules();
+    assert_eq!(rules, [("lookups_silent", "addr:10.0.0.10")]);
+    let after = (r.told[0].0 - cut) / MINUTE;
+    println!("after {after} minutes");
+    assert!(after > 120, "too early to show anything: {after}");
+}
+
+/// The engine looks again only on the day after.
+#[test]
+fn what_nobody_looked_at_is_still_told_a_day_later() {
+    let all = with(life(23, 23), implant(LAMP, HARD, 10));
+    let d = tempfile::tempdir().unwrap();
+    let mut r = Run::new(d.path(), &set(), site());
+    // Not at midnight, when the day before is not over for it.
+    let first = START + 21 * DAY + 2 * HOUR;
+    for (n, l) in all.iter().enumerate().take_while(|(_, l)| l.t < first) {
+        r.see(n as u64 + 1, l);
+    }
+    r.look(first);
+    assert_eq!(r.rules(), [("connects_without_lookup", "addr:10.0.0.10")]);
+}
+
+/// After more than a day another machine may have the address.
+#[test]
+fn whoever_comes_back_after_long_need_not_announce_itself() {
+    let (from, to) = (START + 18 * DAY, START + 19 * DAY + 14 * HOUR);
+    let mut all = life(24, 23);
+    all.retain(|l| !(l.by(LAMP) && (from..to).contains(&l.t)));
+    all.retain(|l| !(l.by(LAMP) && [5353, 123].contains(&l.port()) && l.t >= from));
+    let r = play(&all, 17);
+    assert_eq!(r.rules(), [], "{:#?}", r.told);
+}
+
+/// A file with slots that no day has is put aside, as any other that is damaged.
+#[test]
+fn a_damaged_file_is_not_believed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = Run::new(d.path(), &set(), site());
+    r.all(&life(25, 2), 5);
+    r.book.work(r.now, true);
+    drop(r);
+    let r = Run::new(d.path(), &set(), site());
+    assert_eq!(r.book.status()["unreadable_files"], 0);
+    drop(r);
+    let (path, text) = texts(d.path()).into_iter().min().unwrap();
+    let mut v: Value = serde_json::from_str(&text).unwrap();
+    let last = v["extra"]["answers"].as_array_mut().unwrap().last_mut();
+    *last.unwrap() = u64::MAX.into();
+    std::fs::write(path, v.to_string()).unwrap();
+    let r = Run::new(d.path(), &set(), site());
+    assert_eq!(r.book.status()["unreadable_files"], 1);
 }
