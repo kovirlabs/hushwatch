@@ -72,6 +72,7 @@ crates/
   tw-device/    the record of which devices are on the network      (R2, R3)
   tw-rules/     built-in detections; rulelanes for Wazuh syntax
   tw-signal/    series by hour and minute, baselines by hour of the week     (S1); what is missing (S2);
+                devices that take no part in ordinary noise (S5);
                 habits that are locked (S8)
   tw-rhythm/    finds rhythms in irregular event times; pure, no I/O     (D6)
   tw-reflex/    level per host from named signs that expire; the engine only logs it
@@ -374,6 +375,15 @@ cargo test -p tw-signal --test absence                # the gate, ordinary life,
 cargo test -p hushwatch-engine --test absence         # the real program, killed with kill -9
 cargo run --release -p tw-signal --example absence -- MACHINE   # time and memory
 hushwatch-engine absence CONFIG                       # who can be judged, and what is missing now
+```
+
+S5 (devices that connect without a lookup, stop announcing, lose their time server; `[quiet_devices]`, off by default):
+
+```
+cargo test --release -p tw-signal --test quiet        # each rule, ordinary life, a forger, kills, files of before; SEEDS=n for more homes
+cargo test -p hushwatch-engine --test absence without_a_lookup   # the real program, killed with kill -9
+cargo run --release -p tw-signal --example quiet -- MACHINE      # time, memory and files, with and without
+cargo run --release -p hushwatch-engine --example without_lookup -- FOLDER INSIDE   # shares per device in a folder of Zeek logs; only reads
 ```
 
 S3 (what leaves slowly):
