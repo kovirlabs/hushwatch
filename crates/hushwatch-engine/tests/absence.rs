@@ -368,3 +368,118 @@ fn lines_that_are_of_no_use_are_told() {
         "{all:?}"
     );
 }
+
+/// The same for a program with an address built in, in a device that looks up all else.
+/// It is off unless it is switched on.
+#[test]
+fn an_engine_that_is_killed_tells_a_connection_without_a_lookup_once() {
+    let d = tempfile::tempdir().unwrap();
+    let now = now_micros();
+    let (mut conns, mut stats, mut lookups) = (String::new(), String::new(), String::new());
+    let mut t = now - 24 * DAY;
+    while t < now {
+        let _ = writeln!(conns, "{}", conn(t));
+        if t > now - 6 * 60 * MINUTE {
+            let mut c = conn(t + MINUTE);
+            c["id.resp_h"] = "203.0.113.66".into();
+            let _ = writeln!(conns, "{c}");
+        }
+        let v = json!({"ts": t as f64 / 1e6, "peer": "zeek", "pkts_proc": 900, "pkts_dropped": 0});
+        let _ = writeln!(stats, "{v}");
+        let v = json!({"ts": t as f64 / 1e6, "uid": "D", "id.orig_h": "10.0.0.1",
+            "id.orig_p": 5353, "id.resp_h": "10.0.0.2", "id.resp_p": 53, "proto": "udp",
+            "query": "a.example", "rcode": 0, "answers": ["b.example", "192.0.2.1"]});
+        let _ = writeln!(lookups, "{v}");
+        t += 4 * MINUTE;
+    }
+    std::fs::write(d.path().join("conn"), conns).unwrap();
+    std::fs::write(d.path().join("stats"), stats).unwrap();
+    std::fs::write(d.path().join("alerts"), "").unwrap();
+    std::fs::write(d.path().join("dns"), lookups).unwrap();
+    let dns = format!(
+        "[[input]]\npath = '{}'\nformat = 'zeek-dns'\nsource = 'zeek'\n",
+        d.path().join("dns").display()
+    );
+
+    // Off, as it is delivered.
+    let (url, stored) = index();
+    let off = config(d.path(), &url, &dns);
+    let mut e = start(&off);
+    std::thread::sleep(Duration::from_secs(15));
+    e.kill().unwrap();
+    e.wait().unwrap();
+    assert_eq!(of(&stored, "connects_without_lookup").len(), 0);
+    let state = d.path().join("state");
+    std::fs::remove_dir_all(&state).unwrap();
+
+    let (url, stored) = index();
+    let on = format!("{dns}[quiet_devices]\nenabled = true\n");
+    let config = config(d.path(), &url, &on);
+    for ms in [150, 600, 1500, 3000, 5200, 5600, 6000, 6500, 7500] {
+        let mut e = start(&config);
+        std::thread::sleep(Duration::from_millis(ms));
+        e.kill().unwrap();
+        e.wait().unwrap();
+    }
+    let mut e = start(&config);
+    wait(&stored, "connects_without_lookup");
+    e.kill().unwrap();
+    e.wait().unwrap();
+    for ms in [5300, 5700, 6400, 9000] {
+        let mut e = start(&config);
+        std::thread::sleep(Duration::from_millis(ms));
+        e.kill().unwrap();
+        e.wait().unwrap();
+    }
+    let told = of(&stored, "connects_without_lookup");
+    assert_eq!(told.len(), 1, "{told:#?}");
+    let versions = &told[0].1;
+    println!(
+        "written {} times: {}",
+        versions.len(),
+        versions[0]["summary"]
+    );
+    assert!(versions.iter().all(|v| *v == versions[0]), "{versions:#?}");
+    assert_eq!(versions[0]["entity"], "addr:10.0.0.1");
+    assert_eq!(versions[0]["mode"], "log-only");
+    let text = versions[0]["summary"].as_str().unwrap();
+    assert!(text.contains("203.0.113.66"), "{text}");
+    let all = stored.lock().unwrap();
+    let rules = all.values().map(|v| &v[0]["rule"]).filter(|r| !r.is_null());
+    assert_eq!(rules.collect::<Vec<_>>(), ["connects_without_lookup"]);
+    drop(all);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_hushwatch-engine"))
+        .arg("absence")
+        .arg(&config)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("connects_without_lookup 10.0.0.1: judged"),
+        "{text}"
+    );
+    assert!(text.contains("missing: 10.0.0.1 connected"), "{text}");
+}
+
+/// What it rests on has to be on, and a wrong setting is refused.
+#[test]
+fn quiet_devices_without_what_they_need_are_refused() {
+    let d = tempfile::tempdir().unwrap();
+    for more in [
+        "[absence]\nenabled = false\n[quiet_devices]\nenabled = true\n",
+        "[quiet_devices]\nenabled = true\ndays = 5\n",
+        "[quiet_devices]\nnonsense = 1\n",
+    ] {
+        let c = config(d.path(), "http://127.0.0.1:1", more);
+        let e = hushwatch_engine::config::Config::read(&c).unwrap_err();
+        assert!(e.contains("quiet_devices") || e.contains("nonsense"), "{e}");
+    }
+    let c = config(
+        d.path(),
+        "http://127.0.0.1:1",
+        "[quiet_devices]\nenabled = true\n",
+    );
+    let c = hushwatch_engine::config::Config::read(&c).unwrap();
+    assert!(c.series.quiet.enabled);
+}
