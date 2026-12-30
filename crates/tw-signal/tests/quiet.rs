@@ -766,3 +766,106 @@ fn settings_that_do_not_fit_are_refused() {
             .is_ok()
     );
 }
+
+/// The lamp gets a new address for its server while the sensor is away.
+#[test]
+fn a_lookup_that_the_sensor_missed_is_not_held_against_anybody() {
+    let from = START + 20 * DAY + HOUR;
+    let mut all = with(life(15, 22), implant_from(from, LAMP, HARD, 18));
+    all = with(all, [lookup(from, &home(LAMP), &[HARD])]);
+    all.retain(|l| !(from..from + 40 * MINUTE).contains(&l.t));
+    let r = play(&all, 17);
+    assert_eq!(r.rules(), [], "{:#?}", r.told);
+}
+
+/// It asks for other names, so it is not true that it never looks up. What it does is
+/// usual for it.
+#[test]
+fn whoever_looks_up_something_else_does_look_up() {
+    let more = (0..22 * 4).map(|i| lookup(START + i * 6 * HOUR, &home(PLUG), &["198.51.100.8"]));
+    let r = play(&with(with(life(16, 22), plug(22)), more), 0);
+    assert_eq!(r.rules(), [], "{:#?}", r.told);
+}
+
+/// A browser that begins to look up over HTTPS and TLS, at servers it knows by address.
+#[test]
+fn servers_for_lookups_need_no_lookup() {
+    let mut more = implant(LAMP, "1.1.1.1", 40);
+    more.extend(implant(LAMP, "203.0.113.53", 40).into_iter().map(|mut l| {
+        l.v["id.resp_p"] = 853.into();
+        l
+    }));
+    let r = play(&with(life(17, 23), more), 17);
+    assert_eq!(r.rules(), [], "{:#?}", r.told);
+}
+
+/// Twenty stretches on a day are far too many for the lamp, and nothing new for a machine
+/// that has fifteen on every day.
+#[test]
+fn what_is_usual_for_a_device_is_not_told() {
+    let day = |src: u8, d: i64, n: i64, to: &str| {
+        let from = START + d * DAY + 2 * HOUR;
+        let all = (0..n).map(move |i| from + i * 10 * MINUTE);
+        all.map(|t| conn(t, &home(src), (to, 443)))
+            .collect::<Vec<_>>()
+    };
+    let mut more: Vec<Line> = (0..23).flat_map(|d| day(POOL, d, 15, HARD)).collect();
+    more.extend(day(POOL, 20, 20, "203.0.113.67"));
+    let mut all = with(life(18, 23), more);
+    assert_eq!(play(&all, 17).rules(), []);
+    all = with(all, day(LAMP, 20, 20, HARD));
+    let r = play(&all, 17);
+    assert_eq!(r.rules(), [("connects_without_lookup", "addr:10.0.0.10")]);
+}
+
+/// On and on for four weeks: told on the first day only.
+#[test]
+fn what_goes_on_is_not_told_again() {
+    let r = play(&with(life(19, 50), implant(LAMP, HARD, 29 * 24)), 17);
+    assert_eq!(r.rules(), [("connects_without_lookup", "addr:10.0.0.10")]);
+}
+
+/// Names and contacts go after 30 days, what else there is stays.
+#[test]
+fn names_and_contacts_are_not_kept_for_longer() {
+    let r = play(&life(20, 40), 39);
+    let dump = r.book.store().dump();
+    let days = dump.as_object().unwrap();
+    assert_eq!(days.len(), 40);
+    for (n, d) in days.values().enumerate() {
+        let left = !d["extra"]["names"].as_array().unwrap().is_empty();
+        let contacts = !d["extra"]["reached"].as_object().unwrap().is_empty();
+        assert_eq!((left, contacts), (n >= 9, n >= 9), "day {n}");
+    }
+}
+
+/// Invented devices reach far more addresses than there is room for, with both sides
+/// forged, and there are more of them than places.
+#[test]
+fn room_is_limited_and_a_known_device_keeps_its_own() {
+    let mut set = set();
+    set.quiet.contacts = 400;
+    set.quiet.names = 1000;
+    set.hosts = 40;
+    let mut forged = vec![];
+    for i in 0..20_000u32 {
+        let t = START + 20 * DAY + 3 * HOUR + i64::from(i) * SECOND;
+        let nobody = std::net::Ipv4Addr::from(0x0a01_0000 + i % 200).to_string();
+        let to = outside(100_000 + u64::from(i) % 25_000);
+        forged.push(conn(t, &nobody, (&to, 443)));
+        forged.push(lookup(t, &nobody, &[&outside(200_000 + u64::from(i))]));
+    }
+    let all = with(with(life(21, 23), implant(LAMP, HARD, 40)), forged);
+    let r = play_with(&all, 17, &set, site());
+    let dump = r.book.store().dump();
+    for d in dump.as_object().unwrap().values() {
+        let reached = d["extra"]["reached"].as_object().unwrap();
+        let n: usize = reached.values().map(|m| m.as_object().unwrap().len()).sum();
+        assert!(n <= 400 && reached.len() <= 40, "{n} of {}", reached.len());
+        assert!(d["extra"]["names"].as_array().unwrap().len() <= 1000);
+    }
+    let lamp = |r: &&(&str, &str)| r.1 == "addr:10.0.0.10";
+    let rules = r.rules();
+    let rules: Vec<_> = rules.iter().filter(lamp).collect();
+    assert_eq!(rules, [&("connects_without_lookup", "addr:10.0.0.10")]);
+}

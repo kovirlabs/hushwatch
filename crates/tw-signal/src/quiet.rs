@@ -703,11 +703,14 @@ fn new_servers(
     let (Some(x), Some(names)) = (learned.servers.get(&a), names(v.s, d)) else {
         return;
     };
+    // Without anybody's lookups it is not known whether one was looked up.
+    let seen = names.last().is_some_and(|e| count(&e.answers) > 0);
     // The later one is news again.
     out.seen
         .insert((What::TimeServer, Key::Host(a)), (d + 1) * DAY);
     let burn = i64::from(v.s.set.burn_in_days);
-    let settled = d - x.first >= burn.max(i64::from(set.settled_days))
+    let settled = seen
+        && d - x.first >= burn.max(i64::from(set.settled_days))
         && x.days >= ENOUGH_DAYS
         && !x.all.values().any(|(first, n)| {
             *first > x.first
