@@ -296,7 +296,14 @@ fn written(rule: &str) -> Value {
             vec![],
             vec![],
         ),
-        "lookups_silent" => (addr, "minutes without a sign", 90, vec![], vec![]),
+        "lookups_silent" | "announcements_silent" | "time_sync_silent" => {
+            let values = vec!["host 192.0.2.66"];
+            (addr, "minutes without a sign", 90, values, vec![])
+        }
+        "connects_without_lookup" | "time_server_new" => {
+            let values = vec!["host 192.0.2.66", "pair 192.0.2.66 > 192.0.2.10"];
+            (addr, "five-minute stretches", 30, values, vec![])
+        }
         "sensor_deaf" | "events_missing" | "input_unusable" => (
             "sensor:zeek".into(),
             "minutes without a sign",
@@ -384,7 +391,7 @@ fn renamed(d: &Value, all: &[(&str, &str)]) -> Value {
 /// the step). C is caught, U is reported with the target unclear, M is missed, and - is
 /// none of them. A name in brackets is that of a report about a group.
 #[rustfmt::skip]
-const DECIDED: [(&str, &str, &str); 57] = [
+const DECIDED: [(&str, &str, &str); 61] = [
     // The decoy that was touched is only in the evidence, and may be an inner address.
     // That one is missed needs a target.
     ("canary",                     "CUUM-", "CCC--"),
@@ -415,6 +422,8 @@ const DECIDED: [(&str, &str, &str); 57] = [
     ("slow_upload",                "CCC--", "CCC--"),
     ("slow_upload_udp",            "CCC--", "CCC--"),
     ("profile_notice",             "CCC--", "CCC--"),
+    ("connects_without_lookup",    "CCC--", "CCC--"),
+    ("time_server_new",            "CCC--", "CCC--"),
     // By their nature they name no target.
     ("new_device",                 "CCC--", "CCC--"),
     ("new_destination",            "CCC--", "CCC--"),
@@ -426,6 +435,8 @@ const DECIDED: [(&str, &str, &str); 57] = [
     ("reflex_act",                 "CCC--", "CCC--"),
     ("profile_unchecked",          "CCC--", "CCC--"),
     ("lookups_silent",             "CCC--", "CCC--"),
+    ("announcements_silent",       "CCC--", "CCC--"),
+    ("time_sync_silent",           "CCC--", "CCC--"),
     // About several devices, and which ones is only in the evidence.
     ("new_device (devices:made-up)", "C----", "C----"),
     ("device_conflict (devices:address-in-use)", "C----", "C----"),
@@ -979,4 +990,17 @@ fn a_group_of_new_devices_is_about_each_of_them() {
     let l = on(first, &alone, 1);
     assert_eq!(l.verdict, Verdict::NotKnown, "{l:#?}");
     assert!(l.reports.is_empty(), "{l:#?}");
+}
+
+/// These two show whom the device reached. Of another address than that of the step they
+/// prove nothing, and as they do not show all, neither that the step was not seen.
+#[test]
+fn an_address_that_nobody_looked_up_has_to_be_that_of_the_step() {
+    for rule in ["connects_without_lookup", "time_server_new"] {
+        let d = renamed(&written(rule), &[(TARGET, "192.0.2.77")]);
+        let j = step(T, "other", TARGET, &format!("expect = {rule}"));
+        let l = held(T, &j, &[d], &[]);
+        assert_eq!(l.verdict, Verdict::NotKnown, "{rule} {l:#?}");
+        assert_eq!((l.reports.len(), l.unclear.len()), (0, 1), "{l:#?}");
+    }
 }
