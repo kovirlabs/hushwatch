@@ -107,6 +107,11 @@ const RULES: [(Part, &[&str]); 11] = [
             "job_missed",
             "fading",
             "input_unusable",
+            // tw-signal/src/quiet.rs, by itself off or on.
+            "connects_without_lookup",
+            "announcements_silent",
+            "time_sync_silent",
+            "time_server_new",
         ],
     ),
     (
@@ -412,6 +417,19 @@ pub fn names_target(rule: &str) -> bool {
         "slow_upload_udp",
         "profile_notice",
         "list_hit",
+        "connects_without_lookup",
+        "time_server_new",
+    ]
+    .contains(&rule)
+}
+
+/// Reports that write whom a device reached as `pair FROM > TO`, as `tw-signal` does.
+pub fn in_pairs(rule: &str) -> bool {
+    [
+        "slow_upload",
+        "slow_upload_udp",
+        "connects_without_lookup",
+        "time_server_new",
     ]
     .contains(&rule)
 }

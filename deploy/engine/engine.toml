@@ -159,6 +159,21 @@ consume = true
 # always_hours = 6       # whoever is silent for longer at times is not judged
 # job_late_minutes = 60  # how late a backup may begin
 
+# Devices that do not take part in the ordinary noise of the network: that connect to
+# addresses nobody looked up, no longer announce themselves (mDNS, SSDP), or lose or
+# change their time server. Log only, and never a sign for [reflex]. Off unless switched
+# on, because it keeps which addresses outside each device reached, for 30 days. Needs
+# [series] and [absence]; what these have learned stands. All settings are in
+# crates/tw-signal/src/quiet.rs. Guests and `ignore` are left out.
+# [quiet_devices]
+# enabled = true
+# lookups = true         # each of the three can be switched off by itself
+# announcements = true
+# time = true
+# within_days = 3        # a lookup explains connections on its day and so many days after
+# least_slots = 12       # stretches of five minutes on a day with unexplained connections
+# factor = 3             # and so many times as many as is usual for the device
+
 # Who sends more to the outside than before, day after day. Log only. Works once
 # [series] is enabled. All settings are in crates/tw-signal/src/slow.rs.
 # [slow]

@@ -153,6 +153,11 @@ pub struct Config {
     /// the series.
     #[serde(default)]
     pub absence: tw_signal::Absence,
+    /// Devices that do not take part in the ordinary noise of the network; see
+    /// [`tw_signal::QuietDevices`]. Off by default, and only with the series and with
+    /// what is missed.
+    #[serde(default)]
+    pub quiet_devices: tw_signal::QuietDevices,
     /// What is sent to the outside day after day. Also only with the series.
     #[serde(default)]
     pub slow: tw_signal::Slow,
@@ -180,7 +185,7 @@ fn grace() -> u64 {
 impl Config {
     pub fn read(p: &Path) -> Result<Config, String> {
         let s = std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let c: Config = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
+        let mut c: Config = toml::from_str(&s).map_err(|e| format!("{}: {e}", p.display()))?;
         c.rules.check().map_err(|e| format!("[rules] {e}"))?;
         c.templates
             .check()
@@ -192,6 +197,10 @@ impl Config {
         c.profiles.check().map_err(|e| format!("[profiles] {e}"))?;
         c.lists.check().map_err(|e| format!("[lists] {e}"))?;
         c.absence.check().map_err(|e| format!("[absence] {e}"))?;
+        (c.quiet_devices.check(&c.series, c.absence.enabled))
+            .map_err(|e| format!("[quiet_devices] {e}"))?;
+        // The series note what they need.
+        c.series.quiet = c.quiet_devices.clone();
         c.slow.check().map_err(|e| format!("[slow] {e}"))?;
         c.habits.check().map_err(|e| format!("[habits] {e}"))?;
         crate::habits::fits(&c.habits, &c.series).map_err(|e| format!("[habits] {e}"))?;

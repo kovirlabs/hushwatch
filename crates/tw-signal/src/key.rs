@@ -104,6 +104,17 @@ pub(crate) mod mark {
     pub const END: usize = 1;
 }
 
+/// More sets of slots, by their number within a kind. They are kept by themselves,
+/// and only if [`crate::QuietDevices`] is switched on.
+pub(crate) mod sign {
+    /// A device sent mDNS or SSDP to all others. A lone packet can fake it.
+    pub const ANNOUNCED: usize = 0;
+    /// A time server answered it. Anybody can ask in its name.
+    pub const TIME: usize = 1;
+    /// A pair: the second one is a time server that answered the first.
+    pub const SERVER: usize = 0;
+}
+
 impl Kind {
     pub const ALL: [Kind; 9] = [
         Kind::Host,
@@ -164,6 +175,15 @@ impl Kind {
             Kind::Pair | Kind::AccountAt => 2,
             Kind::Agent | Kind::Stream | Kind::Sensor => 1,
             Kind::Account | Kind::Fingerprint | Kind::FingerprintAt => 0,
+        }
+    }
+
+    /// How many sets of slots there are of [`sign`].
+    pub(crate) fn signs(self) -> usize {
+        match self {
+            Kind::Host => 2,
+            Kind::Pair => 1,
+            _ => 0,
         }
     }
 

@@ -2,6 +2,7 @@
 
 use crate::follow::{Follow, note_vlan};
 use crate::key::{DAY_SLOTS, Feature, Key, Kind, SLOT_MINUTES, SLOT_WORDS};
+use crate::quiet::{Extra, Hint};
 use crate::{DAY, HOUR, MINUTE, Settings, facts::Fact};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
@@ -49,6 +50,9 @@ pub(crate) struct Record {
     /// of [`SLOT_WORDS`] words, or nothing at all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) slots: Vec<u64>,
+    /// The same for [`Kind::signs`], if [`Day::extra`] is kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) signs: Vec<u64>,
     /// Of an agent: the address its machine had last, and when, in milliseconds
     /// since midnight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -71,6 +75,22 @@ impl Record {
         w.is_some_and(|w| w >> (slot % 64) & 1 == 1)
     }
 
+    /// The same for a [`crate::key::sign`].
+    pub(crate) fn signed(&self, sign: usize, slot: usize) -> bool {
+        let w = self.signs.get(sign * SLOT_WORDS + slot / 64);
+        w.is_some_and(|w| w >> (slot % 64) & 1 == 1)
+    }
+
+    fn sign(&mut self, f: &Fact, at: i64) {
+        let slot = slot_at(at);
+        for m in f.signs {
+            self.signs.resize(f.key.kind().signs() * SLOT_WORDS, 0);
+            if let Some(w) = self.signs.get_mut(m * SLOT_WORDS + slot / 64) {
+                *w |= 1 << (slot % 64);
+            }
+        }
+    }
+
     /// Adds what happened `at` microseconds after midnight.
     fn add(&mut self, f: &Fact, at: i64, minutes: Option<&[Feature]>, times: usize) {
         self.strong |= f.strong;
@@ -78,7 +98,7 @@ impl Record {
         let kind = f.key.kind();
         for m in f.marks {
             self.slots.resize(kind.marks() * SLOT_WORDS, 0);
-            let slot = (at / (SLOT_MINUTES * MINUTE)) as usize;
+            let slot = slot_at(at);
             if let Some(w) = self.slots.get_mut(m * SLOT_WORDS + slot / 64) {
                 *w |= 1 << (slot % 64);
             }
@@ -132,6 +152,11 @@ impl Record {
     }
 }
 
+/// The slot of a time after midnight.
+fn slot_at(at: i64) -> usize {
+    (at / (SLOT_MINUTES * MINUTE)) as usize
+}
+
 impl Lost {
     /// The best score there can be: anybody may be missing.
     pub(crate) const ANYBODY: Score = (u16::MAX, true);
@@ -170,6 +195,11 @@ pub(crate) struct Day {
     /// Who was left out when this was written.
     #[serde(default)]
     pub(crate) follow: Follow,
+    /// For the rules in [`crate::quiet`] alone. If there is none, it was not noted on this
+    /// day, or not on all of it, and is not known. Versions that do not have it read
+    /// the rest of the file, and leave this out when they write it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) extra: Option<Extra>,
     #[serde(with = "as_list")]
     pub(crate) records: Records,
     /// Places taken of each kind.
@@ -239,11 +269,14 @@ impl Day {
                 NO_UPLOADS
             };
         }
-        let slots = |k: &Key, r: &Record| {
+        let sets = |all: &[u64], n: usize| {
             let rest = DAY_SLOTS as usize % 64;
-            r.slots.is_empty()
-                || r.slots.len() == k.kind().marks() * SLOT_WORDS
-                    && (r.slots.chunks(SLOT_WORDS)).all(|s| s[SLOT_WORDS - 1] >> rest == 0)
+            all.is_empty()
+                || all.len() == n * SLOT_WORDS
+                    && (all.chunks(SLOT_WORDS)).all(|s| s[SLOT_WORDS - 1] >> rest == 0)
+        };
+        let slots = |k: &Key, r: &Record| {
+            sets(&r.slots, k.kind().marks()) && sets(&r.signs, k.kind().signs())
         };
         let hours = |k: &Key, r: &Record| {
             let width = 1 + k.kind().features().len();
@@ -255,6 +288,7 @@ impl Day {
         let begin = self.day.checked_mul(DAY);
         begin.is_some_and(|b| self.last == i64::MIN || (b..b + DAY).contains(&self.last))
             && self.format <= FORMAT
+            && self.extra.as_ref().is_none_or(Extra::sound)
             && self.heard.values().all(|w| w.len() == WORDS)
             && self.records.iter().all(|(k, r)| {
                 hours(k, r)
@@ -337,7 +371,22 @@ impl Day {
             return;
         };
         let minutes = (by_minute && !kind.is_pair()).then_some(&set.minutes[..]);
-        Arc::make_mut(r).add(f, at, minutes, set.times);
+        let r = Arc::make_mut(r);
+        r.add(f, at, minutes, set.times);
+        if self.extra.is_some() {
+            r.sign(f, at);
+        }
+    }
+
+    /// Takes in what is about no series. Only of devices that have a place.
+    pub(crate) fn hint(&mut self, h: &Hint, at: i64, set: &Settings) {
+        let there = match h {
+            Hint::Reached(a, _) => self.records.contains_key(&Key::Host(*a)),
+            _ => true,
+        };
+        if let Some(e) = self.extra.as_mut().filter(|_| there) {
+            e.take(h, slot_at(at), &set.quiet);
+        }
     }
 
     /// Gives a new one a place, if need be that of one that is known less well.
@@ -379,6 +428,9 @@ impl Day {
             };
             l.made_way += 1;
             self.records.remove(&k);
+            if let (Key::Host(a), Some(e)) = (&k, &mut self.extra) {
+                e.gone(*a);
+            }
         } else {
             self.taken.insert(kind, taken + 1);
         }
@@ -405,6 +457,9 @@ impl Day {
                 Arc::make_mut(r).minutes = Vec::new();
                 changed = true;
             }
+        }
+        if age > i64::from(set.quiet.days) {
+            changed |= self.extra.as_mut().is_some_and(Extra::fold);
         }
         if age >= i64::from(set.pair_days) {
             let n = self.records.len();

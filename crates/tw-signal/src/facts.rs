@@ -3,6 +3,7 @@
 
 use crate::follow::Follow;
 use crate::key::{Feature, Key, bit, mark, name};
+use crate::quiet::signs;
 use crate::{Settings, Site};
 use ipnet::IpNet;
 use serde_json::Value;
@@ -21,16 +22,18 @@ pub(crate) struct Fact {
     pub at_end: bool,
     /// The sets of slots it is noted in.
     pub marks: &'static [usize],
+    /// The same for [`crate::key::sign`].
+    pub signs: &'static [usize],
     /// The address of an agent's machine.
     pub addr: Option<IpAddr>,
 }
 
-fn within(nets: &[IpNet], a: IpAddr) -> bool {
+pub(crate) fn within(nets: &[IpNet], a: IpAddr) -> bool {
     nets.iter().any(|n| n.contains(&a))
 }
 
 /// Whether it is the address of one machine.
-fn single(a: IpAddr) -> bool {
+pub(crate) fn single(a: IpAddr) -> bool {
     !(a.is_unspecified()
         || a.is_multicast()
         || a.is_loopback()
@@ -38,14 +41,14 @@ fn single(a: IpAddr) -> bool {
 }
 
 /// A whole connection, as a tool saw it.
-struct Conn {
-    answered: bool,
+pub(crate) struct Conn {
+    pub(crate) answered: bool,
     /// The one who asked has also received the answer.
     proved: bool,
     /// And then both sent data. Whoever forges the packets of one side only does
     /// not get this far: the other one takes no data without the number that it
     /// sent before.
-    exchanged: bool,
+    pub(crate) exchanged: bool,
     out: u64,
     back: u64,
 }
@@ -62,7 +65,7 @@ impl Conn {
     }
 }
 
-fn conn(e: &Event, tcp: bool) -> Option<Conn> {
+pub(crate) fn conn(e: &Event, tcp: bool) -> Option<Conn> {
     let r = &e.raw;
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     match (e.source, e.kind.as_str()) {
@@ -185,6 +188,7 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
         adds: adds.to_vec(),
         at_end: false,
         marks: &[],
+        signs: &[],
         addr: None,
     };
     if e.source == Source::Wazuh {
@@ -237,6 +241,7 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
     let (src, dst) = (f.src_ip.to_canonical(), f.dst_ip.to_canonical());
     let kept = |a: IpAddr| follow.other(a, vlan);
     let host = |a: IpAddr| single(a) && within(&site.internal, a) && follow.home(a, vlan);
+    let (own, pair) = signs(e, set);
     if e.source == set.network_from.source() {
         if let Some(c) = conn(e, f.proto == proto::TCP) {
             let up = if single(dst) && !within(&site.internal, dst) {
@@ -255,7 +260,10 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
                     up[0],
                     up[1],
                 ];
-                out.push(fact(Key::Host(src), c.proved, &adds));
+                out.push(Fact {
+                    signs: own,
+                    ..fact(Key::Host(src), c.proved, &adds)
+                });
                 if c.exchanged {
                     out.push(Fact {
                         at_end: true,
@@ -270,7 +278,7 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
                         up[0],
                         up[1],
                     ];
-                    let pair = Key::Pair(src, dst);
+                    let (pair, with) = (Key::Pair(src, dst), pair);
                     if c.exchanged {
                         out.push(Fact {
                             at_end: true,
@@ -280,6 +288,7 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
                     }
                     out.push(Fact {
                         marks: if c.exchanged { &[mark::START] } else { &[] },
+                        signs: with,
                         ..fact(pair, c.proved, &adds)
                     });
                 }
@@ -313,6 +322,15 @@ pub(crate) fn facts(e: &Event, set: &Settings, site: &Site, follow: &Follow) -> 
                 });
             }
         }
+    }
+    if !own.is_empty() && host(src) {
+        // By the end as well, as one that goes on for long is written as one. At the
+        // end, or it would be counted once more if there is no room.
+        out.push(Fact {
+            at_end: true,
+            signs: own,
+            ..fact(Key::Host(src), false, &[])
+        });
     }
     let tls = matches!(e.kind.as_str(), "tls" | "ssl");
     if tls && e.source == set.fingerprints_from.source() && kept(src) && kept(dst) {

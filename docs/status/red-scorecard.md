@@ -67,7 +67,7 @@ the engine. They are known here already. An engine without them shows no `lists`
 | Engine stopped during the step: not known, and what it read later is caught, with the true delay | pass | the same |
 | Index gone, wrong certificate authority: not known | pass | the same |
 | Reports of the real rules for host scan, port scan, both kinds of login attempts, a decoy and a first contact fit their kind and no other | pass | `cargo test -p hushwatch-scorecard --test kinds` |
-| All 55 reports that are known here, each with a decision, and two of them also in the form for a group of devices; one without fails the test. 16 of these 57 are made by the real rules, the others written in the form of the engine | pass | `cargo test -p hushwatch-scorecard --test rules` |
+| All 59 reports that are known here, each with a decision, and two of them also in the form for a group of devices; one without fails the test. 16 of these 61 are made by the real rules, the others written in the form of the engine | pass | `cargo test -p hushwatch-scorecard --test rules` |
 | Of real reports: an alert of 6000 characters is not known in both directions; a sweep by another computer with an alert to the red node is missed, and the red node's own large one caught | pass | the same |
 | Each piece of the proof taken away or put in doubt, 33 tests with made-up records: nothing is missed; with all pieces it is | pass | `cargo test -p hushwatch-scorecard --test proof` |
 | A real report of a new device is matched by hardware address, and not if two devices had the address; one piece of a grown report has to fit in time and target | pass | `cargo test -p hushwatch-scorecard --test kinds` |

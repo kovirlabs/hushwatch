@@ -1,0 +1,100 @@
+{
+  "what": "quiet devices: cost, on generated events",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rustc": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p tw-signal --example quiet -- MACHINE",
+  "load": "9.48 10.93 9.34 2/3493 3539660",
+  "cases": [
+    {
+      "switched_on": false,
+      "devices": 30,
+      "addresses_each_reaches_a_day": 20,
+      "other_addresses_looked_up_a_day": 3000,
+      "days": 32,
+      "events": 234816,
+      "us_an_event_mean": 2.039859242981739,
+      "ms_first_look_of_a_day": 27.350352,
+      "ms_each_minute_median": 1.888004,
+      "ms_each_minute_most": 1.977261,
+      "resident_kib_with_series": 43840,
+      "resident_kib_after": 44108,
+      "resident_kib_most": 44108,
+      "bytes_of_all_days": 4966639,
+      "noted": null,
+      "rules": null
+    },
+    {
+      "switched_on": true,
+      "devices": 30,
+      "addresses_each_reaches_a_day": 20,
+      "other_addresses_looked_up_a_day": 3000,
+      "days": 32,
+      "events": 234816,
+      "us_an_event_mean": 3.036463916428182,
+      "ms_first_look_of_a_day": 38.759547,
+      "ms_each_minute_median": 5.297768,
+      "ms_each_minute_most": 5.417857,
+      "resident_kib_with_series": 49684,
+      "resident_kib_after": 50016,
+      "resident_kib_most": 50016,
+      "bytes_of_all_days": 7310509,
+      "noted": {
+        "names": 3222,
+        "contacts": 600,
+        "contacts_without_room": 0
+      },
+      "rules": {
+        "judged": 30,
+        "learning": 0,
+        "never_look_up": 0,
+        "slots_judged_in_7_days": 2016
+      }
+    },
+    {
+      "switched_on": false,
+      "devices": 500,
+      "addresses_each_reaches_a_day": 16,
+      "other_addresses_looked_up_a_day": 25000,
+      "days": 32,
+      "events": 2841216,
+      "us_an_event_mean": 4.286334067526017,
+      "ms_first_look_of_a_day": 502.08271,
+      "ms_each_minute_median": 27.869422,
+      "ms_each_minute_most": 29.690718,
+      "resident_kib_with_series": 327484,
+      "resident_kib_after": 329804,
+      "resident_kib_most": 428604,
+      "bytes_of_all_days": 38725932,
+      "noted": null,
+      "rules": null
+    },
+    {
+      "switched_on": true,
+      "devices": 500,
+      "addresses_each_reaches_a_day": 16,
+      "other_addresses_looked_up_a_day": 25000,
+      "days": 32,
+      "events": 2841216,
+      "us_an_event_mean": 4.536623320437446,
+      "ms_first_look_of_a_day": 606.602027,
+      "ms_each_minute_median": 80.82151499999999,
+      "ms_each_minute_most": 89.739871,
+      "resident_kib_with_series": 385536,
+      "resident_kib_after": 387852,
+      "resident_kib_most": 488036,
+      "bytes_of_all_days": 62192360,
+      "noted": {
+        "names": 20000,
+        "contacts": 8000,
+        "contacts_without_room": 0
+      },
+      "rules": {
+        "judged": 500,
+        "learning": 0,
+        "never_look_up": 0,
+        "slots_judged_in_7_days": 2016
+      }
+    }
+  ]
+}

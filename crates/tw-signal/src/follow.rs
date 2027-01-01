@@ -2,6 +2,7 @@
 
 use crate::day::{Day, Lost, Record};
 use crate::key::{Key, Kind};
+use crate::quiet::Extra;
 use crate::{Settings, Site};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,13 @@ impl Follow {
         }
         d.records.shrink_to_fit();
         d.recount();
+        // Whose lookups the names come from is not kept, so if any may be those of a
+        // guest, all go.
+        let hosts = |a: IpAddr| d.records.contains_key(&Key::Host(a));
+        let mixed = |e: &Extra| e.any_but(|a, b| hosts(a) && self.other(b, None));
+        if d.records.len() < n || d.extra.as_ref().is_some_and(mixed) {
+            moved |= d.extra.take().is_some();
+        }
         moved || d.records.len() < n
     }
 }

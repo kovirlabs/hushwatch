@@ -4,6 +4,7 @@ use crate::day::{Day, Record};
 use crate::facts::{Fact, facts};
 use crate::follow::Follow;
 use crate::key::{Feature, Key, Kind, different, mark};
+use crate::quiet::{Extra, Hint, hints};
 use crate::{DAY, HOUR, MINUTE, SECOND, Settings, Site, Witness};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -266,9 +267,10 @@ impl Store {
                 adds: vec![(Feature::Events, 1)],
                 at_end: true,
                 marks: &[mark::THERE],
+                signs: &[],
                 addr: None,
             });
-            all
+            (all, hints(e, &s.set, &s.site, &s.follow))
         })
     }
 
@@ -292,9 +294,10 @@ impl Store {
                 adds: vec![(Feature::Packets, n)],
                 at_end: false,
                 marks: &[mark::THERE],
+                signs: &[],
                 addr: None,
             };
-            packets.map(fact).into_iter().collect()
+            (packets.map(fact).into_iter().collect(), vec![])
         })
     }
 
@@ -307,7 +310,7 @@ impl Store {
         alive: bool,
         wall: i64,
         now: Instant,
-        what: impl FnOnce(&Store) -> Vec<Fact>,
+        what: impl FnOnce(&Store) -> (Vec<Fact>, Vec<Hint>),
     ) -> bool {
         self.wall = self.wall.max(wall);
         if !self.believed(t, wall, now) {
@@ -334,6 +337,7 @@ impl Store {
         // Each of the two days stands by itself, so each knows whether it has
         // counted its part of the line.
         let end = end.unwrap_or(t);
+        let noted = self.set.quiet.enabled;
         let fresh = |s: &mut Store, d: i64| {
             if d <= oldest {
                 return false;
@@ -343,6 +347,10 @@ impl Store {
                 return false;
             }
             s.unsaved.get_or_insert(now);
+            if !noted {
+                // What is only noted of a part of the day is of no use.
+                s.day.extra = None;
+            }
             true
         };
         let begins = fresh(self, day_of(t));
@@ -359,7 +367,8 @@ impl Store {
         if !begins && !ends {
             return true;
         }
-        for f in what(self) {
+        let (facts, hints) = what(self);
+        for f in facts {
             let (t, counts) = if f.at_end { (end, ends) } else { (t, begins) };
             let d = day_of(t);
             let by_minute = today - d <= i64::from(self.set.minute_days);
@@ -375,6 +384,11 @@ impl Store {
                     .add(&f, t.rem_euclid(DAY), &self.set, by_minute, before);
             }
         }
+        if let Some(s) = self.days.get_mut(&day_of(t)).filter(|_| begins) {
+            for h in &hints {
+                s.day.hint(h, t.rem_euclid(DAY), &self.set);
+            }
+        }
         true
     }
 
@@ -386,7 +400,12 @@ impl Store {
 
     fn slot(&mut self, day: i64) -> &mut Slot {
         let follow = &self.follow;
-        let new = || Slot::new(Day::new(day, follow.clone()));
+        let noted = self.set.quiet.enabled;
+        let new = || {
+            let mut d = Day::new(day, follow.clone());
+            d.extra = noted.then(Extra::default);
+            Slot::new(d)
+        };
         self.days.entry(day).or_insert_with(new)
     }
 
@@ -660,11 +679,13 @@ impl Store {
                     r.times,
                     r.vlans,
                     r.slots,
+                    r.signs,
                     r.addr
                 ])
             };
             let all: Vec<Value> = all.into_iter().map(one).collect();
-            let v = json!({"heard": s.day.heard, "lost": !s.day.lost.is_empty(), "all": all});
+            let v = json!({"heard": s.day.heard, "lost": !s.day.lost.is_empty(), "all": all,
+                "extra": s.day.extra});
             out.insert(d.to_string(), v);
         }
         out.into()
@@ -688,7 +709,15 @@ impl Store {
             });
             kinds.insert(k.name().into(), v);
         }
+        let noted = self.set.quiet.enabled.then(|| {
+            let all = self.days.values().filter_map(|s| s.day.extra.as_ref());
+            let lost: u64 = all.map(|e| e.sizes().2).sum();
+            let now = today.and_then(|s| s.day.extra.as_ref());
+            let (names, contacts, _) = now.map_or((0, 0, 0), Extra::sizes);
+            json!({"names": names, "contacts": contacts, "contacts_without_room": lost})
+        });
         json!({
+            "noted_for_quiet_devices": noted,
             "days": self.days.len(),
             "kinds": kinds,
             "lines_seen_before": self.seen_before,

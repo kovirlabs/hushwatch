@@ -23,7 +23,8 @@ use crate::habit::{
     At, Habit, Run, SLOT, STILL_NEWS, Slot, Slots, UNKNOWN, day_of_slot, runs, slot_of,
 };
 use crate::job::{Job, first_of};
-use crate::key::{DAY_SLOTS, Feature, Key, Kind, mark};
+use crate::key::{DAY_SLOTS, Feature, Key, Kind, SLOT_WORDS, mark, sign};
+use crate::quiet;
 use crate::store::{Cover, Store};
 use crate::{Baseline, DAY, HOUR, MINUTE, SLOTS, slot as hour_of_week};
 use jiff::tz::TimeZone;
@@ -166,10 +167,17 @@ pub(crate) enum What {
     /// The same over UDP, where a lone packet can fake the answer. By itself, so that
     /// this does not stand in the way of what takes more to fake.
     UploadLoosely,
+    /// It connects to addresses that nobody looked up: see [`crate::quiet`].
+    Unnamed,
+    /// It no longer sends mDNS or SSDP.
+    Announcing,
+    /// No time server answers it any more, or a new one does.
+    Time,
+    TimeServer,
 }
 
 impl What {
-    pub const ALL: [What; 9] = [
+    pub const ALL: [What; 13] = [
         What::Agent,
         What::Lookups,
         What::Sensor,
@@ -179,6 +187,10 @@ impl What {
         What::Input,
         What::Upload,
         What::UploadLoosely,
+        What::Unnamed,
+        What::Announcing,
+        What::Time,
+        What::TimeServer,
     ];
 
     pub fn rule(self) -> &'static str {
@@ -192,6 +204,10 @@ impl What {
             What::Input => "input_unusable",
             What::Upload => "slow_upload",
             What::UploadLoosely => "slow_upload_udp",
+            What::Unnamed => "connects_without_lookup",
+            What::Announcing => "announcements_silent",
+            What::Time => "time_sync_silent",
+            What::TimeServer => "time_server_new",
         }
     }
 }
@@ -205,6 +221,9 @@ pub(crate) enum Watched {
     Beside(String),
     /// The lookups of a device, while it makes connections.
     Lookups(IpAddr),
+    /// The same for its announcements, and for answers of time servers.
+    Announcing(IpAddr),
+    Time(IpAddr),
 }
 
 impl Learned {
@@ -230,7 +249,7 @@ impl Watched {
         match self {
             Watched::Always(k) => k.clone(),
             Watched::Beside(a) => Key::Agent(a.clone()),
-            Watched::Lookups(a) => Key::Host(*a),
+            Watched::Lookups(a) | Watched::Announcing(a) | Watched::Time(a) => Key::Host(*a),
         }
     }
 
@@ -240,6 +259,8 @@ impl Watched {
             Watched::Always(Key::Stream(..)) => What::Stream,
             Watched::Always(_) | Watched::Beside(_) => What::Agent,
             Watched::Lookups(_) => What::Lookups,
+            Watched::Announcing(_) => What::Announcing,
+            Watched::Time(_) => What::Time,
         }
     }
 }
@@ -274,6 +295,8 @@ pub(crate) struct Silence {
     pub with: Vec<Key>,
     /// What is left of something that faded, in percent.
     pub left: u32,
+    /// Addresses it is about, and in how many slots.
+    pub to: Vec<(IpAddr, u32)>,
 }
 
 /// What was worked out from the days before `day`.
@@ -285,26 +308,27 @@ pub(crate) struct Learned {
     fading: Vec<(Key, f64, f64)>,
     /// Packets to be expected in a slot, by the hour of the week.
     packets: HashMap<String, Box<[f64; SLOTS]>>,
+    pub quiet: quiet::Learned,
 }
 
 /// The store, with what everybody needs to read it.
-struct View<'a> {
-    s: &'a Store,
+pub(crate) struct View<'a> {
+    pub(crate) s: &'a Store,
     set: &'a Settings,
     zone: &'a TimeZone,
-    net: Cover,
+    pub(crate) net: Cover,
     logs: Cover,
     of: HashMap<String, Cover>,
     /// Sources that see the network.
     eyes: Vec<String>,
     packets: &'a HashMap<String, Box<[f64; SLOTS]>>,
     /// The first slot that is not settled yet.
-    end: Slot,
+    pub(crate) end: Slot,
 }
 
 impl View<'_> {
     /// In which slots of a day all of it would have been seen.
-    fn known(&self, c: &Cover, d: i64) -> Flags {
+    pub(crate) fn known(&self, c: &Cover, d: i64) -> Flags {
         let mut out = [false; DAY_SLOTS as usize];
         for (i, k) in out.iter_mut().enumerate() {
             let m = (first_of(d) + i as i64) * SLOT / MINUTE;
@@ -366,7 +390,7 @@ impl View<'_> {
     }
 
     /// In which slots of a day the network was not seen as usual.
-    fn blind(&self, d: i64) -> Flags {
+    pub(crate) fn blind(&self, d: i64) -> Flags {
         let mut out = [false; DAY_SLOTS as usize];
         for e in &self.eyes {
             for (o, at) in out.iter_mut().zip(self.sensor(e, d)) {
@@ -455,6 +479,8 @@ impl View<'_> {
                 }
                 out
             }
+            Watched::Announcing(a) => self.signs(*a, sign::ANNOUNCED, d, net),
+            Watched::Time(a) => self.signs(*a, sign::TIME, d, net),
             Watched::Lookups(a) => {
                 let k = Key::Host(*a);
                 let mut out = self.on_network(&k, mark::LOOKUP, d, net);
@@ -467,6 +493,52 @@ impl View<'_> {
                 out
             }
         }
+    }
+
+    fn announced(&self, d: i64) -> [Flags; 2] {
+        let mut out = [[false; DAY_SLOTS as usize]; 2];
+        let day = self.s.days.get(&d).map(|s| &s.day);
+        for r in day.iter().flat_map(|d| d.records.values()) {
+            // Of a pair it is something else, but only of time servers.
+            if r.signs.len() < Kind::Host.signs() * SLOT_WORDS {
+                continue;
+            }
+            let [one, two] = &mut out;
+            for (i, (one, two)) in one.iter_mut().zip(two).enumerate() {
+                let here = r.signed(sign::ANNOUNCED, i);
+                *two |= here && *one;
+                *one |= here;
+            }
+        }
+        out
+    }
+
+    /// Slots with a sign of a device. It is only expected while the device takes part in
+    /// exchanges.
+    fn signs(&self, a: IpAddr, what: usize, d: i64, net: &Net) -> Slots {
+        let k = Key::Host(a);
+        let Some(day) = self.s.days.get(&d).filter(|s| s.day.extra.is_some()) else {
+            return UNKNOWN;
+        };
+        let r = day.day.records.get(&k);
+        let signed = |i: usize| r.is_some_and(|r| r.signed(what, i));
+        // Only once somebody else is heard after it, and within an hour. If all stop at
+        // the same time, such packets may no longer reach the sensor.
+        let others = |i: usize| {
+            let mut next = i..(i + HOUR_SLOTS as usize + 1).min(DAY_SLOTS as usize);
+            next.any(|j| net.announced[1][j] || net.announced[0][j] && !signed(j))
+        };
+        let mut out = self.on_network(&k, mark::TOOK_PART, d, net);
+        for (i, at) in out.iter_mut().enumerate() {
+            *at = match *at {
+                _ if first_of(d) + i as i64 >= self.end => At::Unknown,
+                _ if signed(i) => At::Seen,
+                At::Unknown => At::Unknown,
+                At::Seen if what != sign::ANNOUNCED || others(i) => At::Quiet,
+                _ => At::Aside,
+            };
+        }
+        out
     }
 
     /// The address of an agent's machine on a day: the last one it had.
@@ -484,6 +556,7 @@ impl View<'_> {
             blind: self.blind(d),
             lookups: self.others(d, &["dns"]),
             connections: self.others(d, &["conn", "flow"]),
+            announced: self.announced(d),
         }
     }
 
@@ -560,6 +633,8 @@ struct Net {
     /// There were lookups, or connections, of somebody.
     lookups: Flags,
     connections: Flags,
+    /// Slots in which one device at least, and two, announced themselves.
+    announced: [Flags; 2],
 }
 
 /// What the store says up to now.
@@ -640,9 +715,11 @@ pub(crate) fn look(
                 nothing: false,
                 with: vec![],
                 left: (left * 100.0).round() as u32,
+                to: vec![],
             });
         }
     }
+    quiet::look(&v, &learned.quiet, &learned.habits, &mut out);
     learned.packets = packets;
     out
 }
@@ -670,7 +747,7 @@ fn learn(v: &View, today: i64) -> Learned {
     let nets: BTreeMap<i64, Net> = (first..today).map(|d| (d, v.net(d))).collect();
     let always = v.set.always_hours * 60;
     let mut add = |w: Watched| {
-        let all = !matches!(w, Watched::Beside(_) | Watched::Lookups(_));
+        let all = matches!(w, Watched::Always(_));
         let day = |d| nets.get(&d).map_or(UNKNOWN, |n| v.slots(&w, d, n));
         let burn = v.s.set.burn_in_days;
         let Some(h) = Habit::of(first..today, today, day, all, v.zone, burn) else {
@@ -715,6 +792,13 @@ fn learn(v: &View, today: i64) -> Learned {
             }
             Key::Host(a) => {
                 add(Watched::Lookups(*a));
+                let q = &v.s.set.quiet;
+                if q.enabled && q.announcements {
+                    add(Watched::Announcing(*a));
+                }
+                if q.enabled && q.time {
+                    add(Watched::Time(*a));
+                }
             }
             // Addresses outside change as their owners like.
             Key::Pair(_, b) if v.s.inside(*b) => jobs.push(k),
@@ -745,6 +829,7 @@ fn learn(v: &View, today: i64) -> Learned {
             out.fading.push((k, f.sum, f.left));
         }
     }
+    out.quiet = quiet::learn(v, today);
     out
 }
 
@@ -789,7 +874,10 @@ fn silences(v: &View, nets: &BTreeMap<i64, Net>, learned: &Learned, out: &mut Fi
         let (from, mut slots) = v.last_days(nets, w);
         let (what, key) = (w.what(), w.key());
         let mut runs = runs(from, &slots);
-        if let Watched::Beside(_) = w {
+        if matches!(
+            w,
+            Watched::Beside(_) | Watched::Announcing(_) | Watched::Time(_)
+        ) {
             // Whoever has the address after a long time may be another machine.
             gone(&mut slots, &runs, from);
             runs = crate::habit::runs(from, &slots);
@@ -829,6 +917,7 @@ fn silences(v: &View, nets: &BTreeMap<i64, Net>, learned: &Learned, out: &mut Fi
                 nothing: what != What::Sensor || nothing(v, &key, r.start, r.end),
                 with: vec![],
                 left: 0,
+                to: vec![],
             });
         }
     }
@@ -970,6 +1059,7 @@ fn deaf(v: &View, nets: &BTreeMap<i64, Net>, learned: &Learned, out: &mut Findin
                 nothing: true,
                 with: vec![],
                 left: 0,
+                to: vec![],
             });
         }
     }
@@ -1022,6 +1112,7 @@ fn jobs(v: &View, nets: &BTreeMap<i64, Net>, learned: &Learned, out: &mut Findin
                 nothing: true,
                 with: vec![],
                 left: 0,
+                to: vec![],
             });
         }
     }

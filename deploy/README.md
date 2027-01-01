@@ -209,6 +209,43 @@ noticed: `docs/status/S2.md`.
 To count two weeks of these reports, use the command for new messages above with
 `count-absence.json`.
 
+## Devices that keep apart
+
+Every real device makes some noise: it looks up names before it connects, announces
+itself, sets its clock. With `[quiet_devices]` in `engine.toml` the engine reports a
+device that does not. **This is off**; it needs `[series]`. It only listens, and nothing
+else happens: the reports are stored with the detections, and are no sign for `[reflex]`.
+
+| `rule` | Meaning |
+| --- | --- |
+| `connects_without_lookup` | a device connects to addresses outside that were in nobody's lookup and that nobody asked for by name: far more than is usual for it, or, once, that it never looks up anything |
+| `announcements_silent` | a device used to send mDNS or SSDP and no longer does, although it is there and others go on |
+| `time_sync_silent` | a device gets no more answers from a time server (NTP), although it is there |
+| `time_server_new` | a device that kept to its time servers uses another one, which nobody looked up |
+
+Each is weak evidence. A camera or a plug with addresses built in looks like an intruder's
+program that has them, and a device with encrypted lookups can look as if it had none. Ask
+who owns the address in the text. The last three and the one about a device that never
+looks up have low confidence.
+
+It learns for two weeks, and three days more for lookups, from the first whole day after it
+was switched on. What the other rules have learned stands. If the engine is taken back to a
+version without this, that reads the series, but puts `absence.json` aside if one of these
+reports is noted in it; then a silence that is still there may be told again.
+
+`hushwatch-engine absence` (above) lists who is judged, who was never seen to look up, and
+how many of the last 2,016 stretches of five minutes could be judged for lookups. If that is
+near 0, the sensor does not see the lookups of your network, and the first rule says nothing.
+
+To see on recorded Zeek logs how much of each device's connections is explained, without an
+engine. It only reads; what it prints has the addresses of real devices:
+
+```
+cargo run --release -p hushwatch-engine --example without_lookup -- FOLDER 192.0.2.0/24
+```
+
+What it does not notice, and what an attacker can do about it: `docs/status/S5.md`.
+
 ## What leaves slowly
 
 Also with `[series]` switched on, the engine reports a device that sends more to the

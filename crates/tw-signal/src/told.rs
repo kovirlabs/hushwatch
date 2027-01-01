@@ -35,6 +35,8 @@ const WAITING: usize = 500;
 pub(crate) const ITEMS: usize = 20;
 /// So many at once are one report.
 pub(crate) const TOGETHER: usize = 3;
+/// Addresses named with one device.
+const SHOWN: usize = 5;
 const VERSION: u8 = 1;
 /// Days without a sign of it after which the same upload is news again.
 const NEWS_AGAIN: i64 = 30;
@@ -107,6 +109,8 @@ pub struct Watcher {
     set: Settings,
     slow: slow::Settings,
     zone: TimeZone,
+    /// The rules about devices that do not take part are switched on.
+    quiet: bool,
     inner: Mutex<Inner>,
 }
 
@@ -257,6 +261,41 @@ fn one(s: &Silence) -> Report {
                 s.key, s.left
             ),
         ),
+        (What::Unnamed, _) if s.nothing => (
+            0,
+            format!(
+                "{name} connects to addresses outside, and has done so since {since} at the latest, but next to none of them was in the answer to a lookup or asked for by name: {}. The sensor never saw a DNS server answer it. The addresses may be built into it, or its lookups are encrypted or go another way that the sensor does not see.",
+                slots_to(&s.to)
+            ),
+        ),
+        (What::Unnamed, _) => (
+            1,
+            format!(
+                "{name} connected to addresses outside that no lookup of the days before explains, on {since} in {} stretches of five minutes; for it, {} are too many: {}. Programs with addresses built in do this. So do file sharing, a VPN over TCP, an address that was remembered for long, and lookups that the sensor does not see.",
+                s.quiet,
+                s.least,
+                slots_to(&s.to)
+            ),
+        ),
+        (What::Announcing, _) => (
+            0,
+            format!(
+                "{name} used to announce itself on the network (mDNS, SSDP), but has not since {since}, although it made connections in {quiet} of that time and others go on; for it, {least} are too long. An update or a setting may have ended it, or another device has its address now.{over}"
+            ),
+        ),
+        (What::Time, _) => (
+            0,
+            format!(
+                "{name} has had no answer from a time server (NTP) since {since}, although it made connections in {quiet} of that time; for it, {least} are too long. Its requests may be blocked, or it sets its clock another way now.{over}"
+            ),
+        ),
+        (What::TimeServer, _) => (
+            0,
+            format!(
+                "{name} sets its clock by a time server that it was not seen to use before, and that no lookup explains, on {since}: {}. The router may hand out another one, or somebody changed the setting.",
+                slots_to(&s.to)
+            ),
+        ),
         (What::Input | What::Upload | What::UploadLoosely, _) => (2, name.clone()),
     };
     Report {
@@ -269,9 +308,29 @@ fn one(s: &Silence) -> Report {
         threshold: s.least.max(0) as usize,
         about: match s.what {
             What::Stream => std::iter::once(&s.key).chain(&s.with).cloned().collect(),
-            _ => vec![s.key.clone()],
+            _ => {
+                let mut all = vec![s.key.clone()];
+                if let Key::Host(a) = s.key {
+                    let to = s.to.iter().take(ITEMS - 1);
+                    all.extend(to.map(|(b, _)| Key::Pair(a, *b)));
+                }
+                all
+            }
         },
     }
+}
+
+/// Addresses, each with its slots.
+fn slots_to(to: &[(IpAddr, u32)]) -> String {
+    let some = to.iter().take(SHOWN);
+    let some: Vec<String> = some.map(|(a, n)| format!("{a} ({n})")).collect();
+    let more = to.len().saturating_sub(SHOWN);
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    some.join(", ") + &more
 }
 
 fn mb(n: f64) -> String {
@@ -406,13 +465,20 @@ fn many(s: &Silence, all: Vec<Key>, minutes: (i64, i64)) -> Report {
         What::Lookups => "devices get no answer from a DNS server",
         What::Job => "jobs did not run",
         What::Fading => "sources have become less and less",
+        What::Unnamed => "devices connect to addresses outside that no lookup explains",
+        What::Announcing => "devices no longer announce themselves (mDNS, SSDP)",
+        What::Time => "devices get no answer from a time server",
+        What::TimeServer => "devices use a time server that is new to them",
         _ => "things have fallen silent",
     };
     Report {
         what: s.what,
         entity: format!("many:{}", s.what.rule()),
         ts: s.since,
-        confidence: 1,
+        confidence: match s.what {
+            What::Unnamed | What::Announcing | What::Time | What::TimeServer => 0,
+            _ => 1,
+        },
         summary: format!(
             "{n} {what} at about the same time, from {since} on: {}. What they have in common is more likely the cause than each of them.",
             list(&all)
@@ -442,6 +508,8 @@ impl Report {
             counted: match self.what {
                 What::Upload | What::UploadLoosely if self.entity.starts_with("many:") => "devices",
                 What::Upload | What::UploadLoosely => "days since it began",
+                What::Unnamed => "five-minute stretches with such connections",
+                What::TimeServer => "five-minute stretches with an answer",
                 _ => "minutes without a sign",
             },
             observed: self.observed,
@@ -712,12 +780,14 @@ impl Watcher {
         s.follow = store.follow.clone();
         s.version = VERSION;
         let zone = store.set.zone()?;
+        let quiet = store.set.quiet.enabled;
         drop(store);
         Ok(Watcher {
             path,
             set,
             slow,
             zone,
+            quiet,
             inner: Mutex::new(Inner {
                 state: s,
                 changed,
@@ -913,6 +983,15 @@ impl Watcher {
             "looked_at": i.checked.map(date),
             "waits_for": i.waits,
             "watched": kinds,
+            "without_lookup": self.quiet.then(|| {
+                let all = || i.learned.quiet.known.values();
+                json!({
+                    "judged": all().filter(|k| k.judged && !k.never).count(),
+                    "learning": all().filter(|k| !k.judged).count(),
+                    "never_look_up": all().filter(|k| k.never).count(),
+                    "slots_judged_in_7_days": i.learned.quiet.open,
+                })
+            }),
             "jobs": i.learned.jobs(),
             "fading_watched": i.fading,
             "uploads": i.uploads.as_ref().map(|(_, u)| json!({
@@ -975,6 +1054,23 @@ pub fn absent(
         let usual = span(i64::from(h.usual) * crate::habit::SLOT / MINUTE);
         let (rule, name) = (w.what().rule(), w.name());
         let _ = writeln!(out, "{rule} {name}: {j}; longest usual silence {usual}");
+    }
+    let quiet = &series.quiet;
+    if quiet.enabled && quiet.lookups {
+        let _ = writeln!(
+            out,
+            "{}: {} of the 2016 slots of the last 7 days can be judged",
+            What::Unnamed.rule(),
+            learned.quiet.open
+        );
+    }
+    for (a, k) in &learned.quiet.known {
+        let j = match (k.never, k.judged) {
+            (true, _) => "never seen to look up".into(),
+            (_, true) => format!("judged; usual on a day {} unexplained slots", k.usual),
+            _ => "still learning".into(),
+        };
+        let _ = writeln!(out, "{} {a}: {j}", What::Unnamed.rule());
     }
     for (k, every) in learned.job_list() {
         let _ = writeln!(out, "{} {}: runs {every}", What::Job.rule(), plain(k));

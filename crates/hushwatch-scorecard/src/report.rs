@@ -156,7 +156,7 @@ impl Report {
         if rule.starts_with("signature") {
             // Names of signatures.
             values.clear();
-        } else if rule.starts_with("slow_upload") {
+        } else if kinds::in_pairs(&rule) {
             // `pair FROM > TO`, or only who sent it.
             let to = |v: &Value| {
                 v.as_str()?

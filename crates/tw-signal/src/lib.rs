@@ -2,6 +2,7 @@
 //! of devices did something, by hour and by minute, when exactly a pair spoke,
 //! and what is usual for an hour of the week. And what of the usual is missing
 //! (S2), or who sends more than before, day after day (S3): see [`Watcher`].
+//! And who no longer takes part in the ordinary noise (S5): see [`QuietDevices`].
 //! And whether a device is still what it was when its habits were locked (S8): see
 //! [`Memory`].
 //!
@@ -51,6 +52,7 @@ mod job;
 mod key;
 mod list;
 mod memory;
+mod quiet;
 mod range;
 mod slow;
 mod store;
@@ -65,6 +67,8 @@ pub use memory::Settings as Habits;
 pub use memory::{Changes, Hours, Memory, habits};
 #[doc(hidden)]
 pub use memory::{Counts, moving};
+pub use quiet::Settings as QuietDevices;
+pub use quiet::{Share, shares};
 pub use slow::Settings as Slow;
 #[doc(hidden)]
 pub use slow::scores;
@@ -124,6 +128,10 @@ pub struct Settings {
     pub time_zone: String,
     /// A baseline counts as settled after so many days that are known.
     pub burn_in_days: u32,
+    /// What is noted for the rules about devices that do not take part. They have a
+    /// section of their own in the engine's configuration, `[quiet_devices]`.
+    #[serde(skip)]
+    pub quiet: QuietDevices,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -162,6 +170,7 @@ impl Default for Settings {
             ignore: vec![],
             time_zone: "UTC".into(),
             burn_in_days: 14,
+            quiet: QuietDevices::default(),
         }
     }
 }
