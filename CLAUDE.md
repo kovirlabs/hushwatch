@@ -299,6 +299,15 @@ cargo test -p hushwatch-engine --test reflex --test reflex_run   # what may vote
 cargo test -p tw-rules --test single                  # what the rules say about one event to reflex
 ```
 
+The page "What needs attention" (who is at Watch or Act now, and why):
+
+```
+cargo test -p hushwatch-engine --lib attention        # every sign has a text of its own; limits; states of the detectors
+cargo test -p hushwatch-engine --test attention       # engine and index together; a sign that ends; an older index
+cargo test -p hushwatch-index-server --test attention # who may see it; other sites; nothing in a file
+OLD=FOLDER UI_BROWSER=firefox lab/index/attention.sh  # in a real browser; OLD: programs from before the page; also chromium, webkit
+```
+
 Threat lists (fetched where hushwatch runs, never put into this repo; `[lists]` in the engine, log only, off by default):
 
 ```

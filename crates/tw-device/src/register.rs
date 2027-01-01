@@ -169,6 +169,8 @@ pub struct Register {
     pub(crate) devices: HashMap<Mac, Kept<Device>>,
     /// Who has or had an address.
     pub(crate) by_addr: HashMap<IpAddr, Vec<Mac>>,
+    /// Those that had more IPv4 addresses than are kept.
+    more_addrs: BTreeSet<Mac>,
     pub(crate) general: Kept<General>,
     /// No device makes way before this (watched), for each kind.
     full_until: [i64; 2],
@@ -369,6 +371,7 @@ impl Register {
             swept: None,
             devices: HashMap::new(),
             by_addr: HashMap::new(),
+            more_addrs: BTreeSet::new(),
             general: Kept::new(General::default()),
             full_until: [0; 2],
             remove: BTreeSet::new(),
@@ -416,6 +419,9 @@ impl Register {
             }
             for a in &d.addresses {
                 index(&mut self.by_addr, a.addr, d.mac);
+            }
+            if d.others_until.is_some() {
+                self.more_addrs.insert(d.mac);
             }
             let mut k = Kept::new(d);
             if begins {
@@ -591,6 +597,7 @@ impl Register {
         for a in d.it.addresses {
             unindex(&mut self.by_addr, a.addr, m);
         }
+        self.more_addrs.remove(&m);
         self.remove.insert(m);
         self.full_until[usize::from(m.is_local())] = 0;
         self.general.it.dropped += 1;
@@ -941,11 +948,45 @@ impl Register {
         all.filter(move |d| d.uses(a, t).is_some())
     }
 
+    /// Every device that may have had an address at any time from `from` to `to`, and
+    /// whether it passes on the traffic of others. None if it is a guest's, or if nobody
+    /// here knows. As with [`Register::user_of`], what the settings call a router has
+    /// none.
+    ///
+    /// The past is known as far as the periods go that are kept of each device, so not of
+    /// one that was deleted. If somebody is known for an IPv4 address, whoever had more of
+    /// these at that time than are kept may have had it as well, see [`Device::used`] for
+    /// which it is. IPv6 addresses change so often that this is not said of them, and neither
+    /// is it of one that passes on traffic. A device
+    /// counts until its lease ends, or for a day after it was last seen: that it gave the
+    /// address back sooner is not kept, because anybody can say so in its name.
+    pub fn had(&self, a: IpAddr, from: i64, to: i64) -> Vec<(&Device, bool)> {
+        let a = folded(a);
+        if self.who(Some(a), None) != Who::Home {
+            return vec![];
+        }
+        let all = self.by_addr.get(&a).map_or(&[][..], |v| v).iter();
+        let of = |m: &Mac| self.get(*m).filter(|_| !self.set.routers.contains(m));
+        let known = all.filter_map(of).filter(|d| d.used(a, from, to));
+        let mut out: Vec<_> = known.map(|d| (d, self.passes_on(d.mac))).collect();
+        if a.is_ipv4() && !out.is_empty() {
+            let more = self.more_addrs.iter().filter_map(of);
+            let more = more.filter(|d| d.used_others(from, to) && !d.used(a, from, to));
+            // A gateway shows those of everybody behind it, and nobody would be sure here.
+            let more = more.filter(|d| !self.passes_on(d.mac));
+            out.extend(more.map(|d| (d, self.passes_on(d.mac))));
+        }
+        out
+    }
+
     fn hold(&mut self, p: &mut Pass, new_line: bool, m: Mac, a: Address) {
         let addr = a.addr;
         if let Some(d) = self.visit(p, new_line, m, true) {
             let gone = d.hold(a);
             let has = d.addresses.iter().any(|x| x.addr == addr);
+            if d.others_until.is_some() {
+                self.more_addrs.insert(m);
+            }
             for g in gone {
                 unindex(&mut self.by_addr, g, m);
             }

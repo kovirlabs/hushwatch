@@ -2,7 +2,7 @@
 //! templates and aliases. A call that is not known gets an error that says so.
 
 use crate::http::{Call, Payload, Reply};
-use crate::{App, devices, docs, search, security};
+use crate::{App, attention, devices, docs, search, security};
 use hushwatch_index_store::index::{Idx, flat_settings, nested_settings};
 use hushwatch_index_store::mapping::glob;
 use hushwatch_index_store::shares::Limits;
@@ -23,9 +23,12 @@ const COMPAT_VERSION: &str = "7.10.2";
 /// what is not listed in [`read`] is refused for them, whatever its path.
 pub fn route(app: &App, c: &Call) -> Result<Reply> {
     let p: Vec<&str> = c.path.iter().map(String::as_str).collect();
-    // Has rules of its own about who may do what.
+    // These have rules of their own about who may do what.
     if let ["_hushwatch", "devices", rest @ ..] = &p[..] {
         return devices::route(app, c, rest);
+    }
+    if let ["_hushwatch", "attention", rest @ ..] = &p[..] {
+        return attention::route(app, c, rest);
     }
     if let Some(r) = read(app, c, &p)? {
         return Ok(r);

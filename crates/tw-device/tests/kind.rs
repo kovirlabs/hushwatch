@@ -268,3 +268,195 @@ fn a_time_that_cannot_be_is_now() {
     assert_eq!(time_of(&e, WALL - hour), WALL - hour);
     assert_eq!(time_of(&e, WALL + 24 * 30 * hour), WALL + 24 * 30 * hour);
 }
+
+/// Whose an address was at a time that is over, as far as the periods tell.
+#[test]
+fn who_had_an_address_is_known_for_the_time_that_it_was_theirs() {
+    let set = Settings {
+        guest_networks: vec!["10.50.0.0/24".parse().unwrap()],
+        routers: vec![GATEWAY],
+        ..Settings::default()
+    };
+    let mut s = Sim::new(set);
+    let (a, b) = (mac(false, 5), mac(false, 6));
+    let had = |s: &Sim, ip: &str, from: i64, to: i64| -> Vec<u8> {
+        let r = s.b().register();
+        let all = r.had(ip.parse().unwrap(), from, to);
+        let mut all: Vec<u8> = all.iter().map(|d| d.0.mac.0[5]).collect();
+        all.sort_unstable();
+        all
+    };
+    let hour = 3600 * SECOND;
+    let before = s.wall() - hour;
+    s.dhcp(a, "10.20.0.5", "a");
+    s.wait(3600);
+    let first = s.wall();
+    // Its lease ends, and two days later another one gets the address.
+    s.wait(3 * DAY);
+    let gap = s.wall();
+    s.dhcp(b, "10.20.0.5", "b");
+    s.wait(3600);
+    let now = s.wall();
+    assert_eq!(had(&s, "10.20.0.5", first, first), [5]);
+    assert_eq!(had(&s, "::ffff:10.20.0.5", now, now), [6]);
+    // Something that went on all the time was of both.
+    assert_eq!(had(&s, "10.20.0.5", first, now), [5, 6]);
+    // Nobody is known for the time before and between.
+    assert!(had(&s, "10.20.0.5", before, before).is_empty());
+    assert!(had(&s, "10.20.0.5", gap - hour, gap - hour).is_empty());
+    // While a lease runs that may have been given back, it may be either.
+    s.wait(60);
+    s.dhcp(a, "10.20.0.5", "a");
+    s.wait(60);
+    assert_eq!(had(&s, "10.20.0.5", s.wall(), s.wall()), [5, 6]);
+    // It says the same as the other question where that has an answer.
+    assert_eq!(who(&s, "10.20.0.5"), "disputed");
+    // Guests, and what a router of the settings passes on, are nobody's.
+    s.conn((GATEWAY, "10.20.0.9"), (a, "10.20.0.5"), 80, 10);
+    for ip in ["10.20.0.9", "10.50.0.3", OUT] {
+        assert!(had(&s, ip, before, s.wall()).is_empty(), "{ip}");
+    }
+    // One that is deleted has no past either.
+    assert!(give(&mut s, "1", Order::Delete { mac: b }).0);
+    assert_eq!(had(&s, "10.20.0.5", now, now), Vec::<u8>::new());
+}
+
+/// A public IPv6 address that the settings do not name. The record cannot tell one of the home
+/// from one far away, which comes with the hardware address of the router.
+#[test]
+fn a_public_ipv6_address_may_only_be_that_of_a_stranger_behind_the_router() {
+    let (own, far) = ("2001:db8:1::5", "2001:db8:ffff::7");
+    let a = mac(false, 5);
+    let had = |s: &Sim, ip: &str| -> Vec<(u8, bool)> {
+        let r = s.b().register();
+        let all = r.had(ip.parse().unwrap(), s.wall(), s.wall());
+        all.iter().map(|d| (d.0.mac.0[5], d.1)).collect()
+    };
+    let mut s = Sim::new(Settings::default());
+    s.conn((a, own), (GATEWAY, far), 443, 10);
+    assert_eq!(had(&s, own), [(5, false)]);
+    assert_eq!(had(&s, far), [(1, false)]);
+    for n in 1..100 {
+        s.conn(
+            (a, own),
+            (GATEWAY, &format!("2001:db8:ffff:{n:x}::7")),
+            443,
+            10,
+        );
+    }
+    // Only after many it is clear that this is a router.
+    assert_eq!(had(&s, far), [(1, true)]);
+    let guests = Settings {
+        guest_networks: vec!["10.50.0.0/24".parse().unwrap()],
+        ..Settings::default()
+    };
+    let mut s = Sim::new(guests);
+    s.conn((a, own), (GATEWAY, far), 443, 10);
+    assert!(had(&s, own).is_empty());
+}
+
+/// There is room for 16 addresses. Whoever used more may have had any other, so nobody else is
+/// the only one who can have had it.
+#[test]
+fn one_that_had_more_addresses_than_are_kept_may_have_had_any() {
+    let had = |s: &Sim, ip: &str, from, to| {
+        let r = s.b().register();
+        let all = r.had(ip.parse().unwrap(), from, to);
+        let mut all: Vec<_> = all.iter().map(|d| d.0.mac.0[5]).collect();
+        all.sort();
+        all
+    };
+    let (a, b) = (mac(false, 5), mac(false, 6));
+    let ip = "10.20.0.5";
+    // Its list is full when it takes the address of another one.
+    let mut s = Sim::new(Settings::default());
+    s.dhcp(b, ip, "b");
+    s.wait(60);
+    for n in 1..=16 {
+        s.dhcp(a, &format!("10.20.1.{n}"), "a");
+        s.wait(1);
+    }
+    let before = s.wall();
+    assert_eq!(had(&s, ip, before, before), [6]);
+    s.wait(10);
+    s.conn((a, ip), (GATEWAY, OUT), 443, 10);
+    s.wait(5);
+    let t = s.wall();
+    assert_eq!(had(&s, ip, t, t), [5, 6]);
+    // Where nobody is known, it is not named for that alone. IPv6 addresses change all the
+    // time in any home, so nothing is said of these.
+    assert!(had(&s, "10.20.0.77", t, t).is_empty());
+    s.dhcp(b, "2001:db8:1::5", "b");
+    assert_eq!(had(&s, "2001:db8:1::5", t, t), [6]);
+    // It is over a day after the last one that found no room.
+    s.wait(DAY + 3600);
+    s.dhcp(b, ip, "b");
+    assert_eq!(had(&s, ip, s.wall(), s.wall()), [6]);
+    assert_eq!(had(&s, ip, t, t), [5, 6]);
+
+    // It had the address first, and that made way for later ones.
+    let mut s = Sim::new(Settings::default());
+    s.dhcp(b, ip, "b");
+    s.wait(60);
+    let t = s.wall();
+    s.conn((a, ip), (GATEWAY, OUT), 443, 10);
+    for n in 1..=40 {
+        s.dhcp(a, &format!("10.20.1.{n}"), "a");
+        s.wait(1);
+    }
+    assert_eq!(had(&s, ip, t, t), [5, 6]);
+
+    // Limit: many that nobody gave it look like those behind a gateway.
+    let mut s = Sim::new(Settings::default());
+    s.dhcp(b, ip, "b");
+    s.wait(60);
+    for n in 1..=16 {
+        s.conn((a, &format!("10.20.1.{n}")), (GATEWAY, OUT), 443, 10);
+        s.wait(1);
+    }
+    s.wait(10);
+    s.conn((a, ip), (GATEWAY, OUT), 443, 10);
+    assert_eq!(had(&s, ip, s.wall(), s.wall()), [6]);
+}
+
+/// A visitor who comes every week for years, and gets another address each time.
+#[test]
+fn whoever_comes_again_and_again_takes_nobody_away() {
+    let mut s = Sim::new(Settings::default());
+    let (a, b) = (mac(false, 5), mac(false, 6));
+    for week in 0..40 {
+        s.dhcp(b, "10.20.0.5", "b");
+        s.dhcp(a, &format!("10.20.1.{}", week + 1), "a");
+        s.wait(7 * DAY);
+    }
+    s.dhcp(b, "10.20.0.5", "b");
+    let t = s.wall();
+    let r = s.b().register();
+    let all = r.had("10.20.0.5".parse().unwrap(), t - 3_600_000_000, t);
+    let all: Vec<_> = all.iter().map(|d| d.0.mac.0[5]).collect();
+    assert_eq!(all, [6]);
+}
+
+/// A gateway between the networks of a home shows the addresses of them all as its own, and
+/// needs no name in the settings. No title in such a home would be left.
+#[test]
+fn a_gateway_that_nobody_named_takes_nobody_away() {
+    for n in [10, 16, 17, 18, 20, 40] {
+        let mut s = Sim::new(Settings::default());
+        let (gateway, b) = (mac(false, 1), mac(false, 6));
+        s.dhcp(b, "10.20.0.5", "b");
+        s.wait(60);
+        for i in 0..n {
+            let from = (gateway, &*format!("10.30.1.{}", i + 1));
+            s.conn(from, (b, "10.20.0.5"), 443, 10);
+            s.wait(1);
+        }
+        let t = s.wall();
+        s.conn((b, "10.20.0.5"), (gateway, "203.0.113.80"), 443, 10);
+        s.wait(5);
+        let r = s.b().register();
+        let all = r.had("10.20.0.5".parse().unwrap(), t, t);
+        let all: Vec<_> = all.iter().map(|d| d.0.mac.0[5]).collect();
+        assert_eq!(all, [6], "{n}");
+    }
+}

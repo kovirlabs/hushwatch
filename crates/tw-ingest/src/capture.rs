@@ -3,10 +3,10 @@
 
 use crate::Format;
 use crate::util::path;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "of")]
 pub enum Capture {
     /// Zeek `stats.log`: packets since the last such line.

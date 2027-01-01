@@ -75,6 +75,21 @@ impl Address {
                 None => used,
             }
     }
+
+    /// Whether [`Address::live`] holds at any time from `from` to `to`.
+    fn overlaps(&self, from: i64, to: i64) -> bool {
+        // The latest time at which it can hold that is not after `to`.
+        let t = self.end().min(to);
+        t >= from && self.live(t)
+    }
+
+    /// The last time at which [`Address::live`] can hold.
+    fn end(&self) -> i64 {
+        match self.until {
+            Some(u) if self.to <= u => u.saturating_sub(1),
+            _ => self.to.saturating_add(DAY),
+        }
+    }
 }
 
 /// Whose an address is.
@@ -227,6 +242,10 @@ pub struct Device {
     pub talks: Vec<Talk>,
     /// Services, destinations and addresses that found no room.
     pub not_kept: u64,
+    /// Until when it may have used an IPv4 address for which there is no room in
+    /// `addresses`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) others_until: Option<i64>,
     /// The owner says that it does one thing only, as a camera does.
     #[serde(default)]
     pub single: bool,
@@ -304,6 +323,7 @@ impl Device {
             services: vec![],
             talks: vec![],
             not_kept: 0,
+            others_until: None,
             single: false,
             kind: None,
             news: News::default(),
@@ -340,6 +360,24 @@ impl Device {
     pub(crate) fn uses(&self, a: IpAddr, t: i64) -> Option<How> {
         let live = self.addresses.iter().filter(|x| x.addr == a && x.live(t));
         live.map(|x| x.how).max_by_key(|h| *h == How::Given)
+    }
+
+    /// Whether it may have been using an address at any time from `from` to `to`.
+    pub fn used(&self, a: IpAddr, from: i64, to: i64) -> bool {
+        let mut all = self.addresses.iter();
+        all.any(|x| x.addr == a && x.overlaps(from, to))
+    }
+
+    /// Whether it may have used IPv4 addresses that are not known, between `from` and `to`.
+    pub(crate) fn used_others(&self, from: i64, to: i64) -> bool {
+        self.first <= to && self.others_until.is_some_and(|t| t >= from)
+    }
+
+    /// Notes an address that is not in the list, or no longer.
+    fn lose(&mut self, a: &Address) {
+        if a.addr.is_ipv4() {
+            self.others_until = self.others_until.max(Some(a.end()));
+        }
     }
 
     /// Whether it had a lease for the address lately.
@@ -405,9 +443,12 @@ impl Device {
             let seen = seen().filter(|_| may);
             let Some((i, _)) = over.or_else(|| seen.max_by_key(|(_, x)| x.from)) else {
                 self.not_kept += 1;
+                self.lose(&new);
                 return gone;
             };
-            let a = self.addresses.remove(i).addr;
+            let a = self.addresses.remove(i);
+            self.lose(&a);
+            let a = a.addr;
             if a != new.addr && !self.addresses.iter().any(|x| x.addr == a) {
                 gone.push(a);
             }

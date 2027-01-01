@@ -21,7 +21,7 @@
 //! **One event is one weak sign at most** for a host, whatever different rules make of
 //! it: two weak ones are Watch, and they have to come from two events.
 
-use super::Settings;
+use super::{REPORTED, Settings};
 use serde_json::Value;
 use std::net::IpAddr;
 use tw_event::{Event, Source, clean, proto};
@@ -108,7 +108,7 @@ pub fn of(
             out.push(Found {
                 who,
                 is: Evidence::Sign(sign),
-                what: format!("reported as {}", d.rule),
+                what: format!("{REPORTED}{}", d.rule),
             });
         }
     }
@@ -152,7 +152,7 @@ fn decoy(e: &Event) -> Option<Found> {
         // Only these three tell a name that needs an answer of the decoy first.
         Some(c) if planted && LOGINS.contains(&c) => (
             Evidence::PlantedLogin,
-            format!("logged in at decoy {tree} with a planted name"),
+            format!("tried to log in at decoy {tree} with a planted name"),
         ),
         Some(c) => (
             Evidence::Vote(Channel::Decoy),

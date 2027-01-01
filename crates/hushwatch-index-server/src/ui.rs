@@ -1,4 +1,4 @@
-//! The search page and the page about devices. Their files are part of the
+//! The search page and the pages about devices and about what needs attention. Their files are part of the
 //! program, and they load nothing from anywhere else.
 
 use axum::body::Body;
@@ -31,6 +31,24 @@ pub fn serve(path: &[String], accept: &str) -> Option<Response> {
         ["_ui", "devices.js"] => (
             "text/javascript; charset=UTF-8",
             include_str!("../ui/devices.js"),
+        ),
+        ["_ui", "attention"] => (
+            "text/html; charset=UTF-8",
+            include_str!("../ui/attention.html"),
+        ),
+        ["_ui", "attention.js"] => (
+            "text/javascript; charset=UTF-8",
+            include_str!("../ui/attention.js"),
+        ),
+        // What both of these pages need, above all to show the text of a stranger.
+        ["_ui", "common.js"] => (
+            "text/javascript; charset=UTF-8",
+            include_str!("../ui/common.js"),
+        ),
+        // The mark at the link to the page about attention, on the other pages.
+        ["_ui", "mark.js"] => (
+            "text/javascript; charset=UTF-8",
+            include_str!("../ui/mark.js"),
         ),
         ["_ui", "style.css"] => ("text/css; charset=UTF-8", include_str!("../ui/style.css")),
         ["_ui", "icon.svg"] | ["favicon.ico"] => ("image/svg+xml", include_str!("../ui/icon.svg")),

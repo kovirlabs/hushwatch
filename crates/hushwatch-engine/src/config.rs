@@ -65,6 +65,16 @@ impl Input {
         let secs = self.silent_secs.or_else(usual)?;
         (secs > 0).then_some(Duration::from_secs(secs))
     }
+
+    /// Whether it gets a line for each connection.
+    pub fn records_connections(&self) -> bool {
+        matches!(&*self.format, "zeek-conn" | "flowlanes")
+    }
+
+    /// Whether the capture tool that writes it says there how many packets it saw.
+    pub fn counts_packets(&self) -> bool {
+        matches!(&*self.format, "zeek-stats" | "suricata-eve")
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]

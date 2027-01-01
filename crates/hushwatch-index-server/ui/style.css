@@ -82,6 +82,14 @@ nav a[aria-current] { color: inherit; font-weight: 600; text-decoration: none; }
 .badge { display: inline-block; border: 1px solid var(--line); border-radius: 4px; padding: 0 .35rem; margin-right: .2rem; font-size: .8rem; }
 .badge.good { border-color: var(--accent); color: var(--accent); }
 .badge.bad { border-color: var(--bad); }
+.attention article { border: 1px solid var(--line); border-left-width: 4px; border-radius: 4px; margin: .6rem 0; padding: .5rem .8rem; }
+.attention article.act { border-left-color: var(--bad); }
+.attention article.watch { border-left-color: var(--accent); }
+.attention article.past { border-style: dashed; }
+.attention h3 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+.attention article ul { list-style: none; padding: 0; }
+.attention article li { border-top: 1px solid var(--line); padding: .5rem 0; }
+.attention li.ended .what { text-decoration: line-through; }
 /* Text of a stranger. Whatever is piled up in it stays in its line. */
 .said { overflow: hidden; overflow-wrap: anywhere; }
 .odd { color: var(--bad); font: .8em ui-monospace, monospace; }
