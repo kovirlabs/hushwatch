@@ -75,6 +75,7 @@ services:
       - ./local/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
       - ../third_party/wazuh-unifi-decoder/ubiquiti_decoders.xml:/wazuh-config-mount/etc/decoders/ubiquiti_decoders.xml:ro
       - ../third_party/wazuh-unifi-rules/ubiquiti_rules.xml:/wazuh-config-mount/etc/rules/ubiquiti_rules.xml:ro
+      - ./local/cisco_ftd.xml:/wazuh-config-mount/ruleset/decoders/0062-cisco-ftd_decoders.xml:ro
       - ./manager/decoders/hushwatch_decoders.xml:/wazuh-config-mount/etc/decoders/hushwatch_decoders.xml:ro
       - ./manager/rules/hushwatch_rules.xml:/wazuh-config-mount/etc/rules/hushwatch_rules.xml:ro
       - ./local/certs/ca.pem:/etc/ssl/root-ca.pem:ro
