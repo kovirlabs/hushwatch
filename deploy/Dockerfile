@@ -92,3 +92,18 @@ COPY --from=build-respond /src/target/release/tw-respond /usr/local/bin/
 USER hushwatch
 VOLUME /data
 CMD ["tw-respond", "run"]
+
+# Also apart. It reads the index and is started by hand; see scorecard.sh.
+FROM rust:1.100.0@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build-scorecard
+WORKDIR /src
+ARG JOBS=8
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo build --release --locked -j "$JOBS" -p hushwatch-scorecard
+
+FROM base AS scorecard
+COPY --from=build-scorecard /src/target/release/hushwatch-scorecard /usr/local/bin/
+USER hushwatch
+WORKDIR /scorecard
+ENTRYPOINT ["hushwatch-scorecard"]
+CMD ["help"]

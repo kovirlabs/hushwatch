@@ -148,6 +148,22 @@ services:
       timeout: 5s
       start_period: 30s
 
+  # What hushwatch reported of a test of your own network. Not a service: it is
+  # started by ./scorecard.sh, only reads the index, and ends.
+  scorecard:
+    <<: *hardened
+    profiles: [scorecard]
+    restart: "no"
+    init: true
+    networks: [hushwatch]
+    build: { context: .., dockerfile: deploy/Dockerfile, target: scorecard }
+    image: hushwatch/scorecard:local
+    mem_limit: 512m
+    volumes:
+      - ./local/scorecard:/scorecard
+      - ./local/certs/ca.pem:/run/secrets/ca.pem:ro
+      - ./local/secrets/reader_password:/run/secrets/reader_password:ro
+
   # Fetches lists of known bad marks; start.sh adds it when HW_LISTS is yes. The
   # only one that calls somebody outside. On a network of its own, and without
   # any secret: it has no business with the others.

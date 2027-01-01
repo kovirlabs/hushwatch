@@ -738,6 +738,12 @@ engine and prints the detections. It should report one canary, one spraying,
 one stuffing, one host sweep and one port sweep, and nothing for
 `demo-alice` or `10.99.0.6`.
 
+## Red tests
+
+If you test your own network, `deploy/scorecard.sh` tells for each step whether hushwatch reported
+it, how soon, and what it missed. A small script on the computer you test from keeps the
+journal. Start with [red/README.md](red/README.md).
+
 ## Retention and disk use
 
 Days older than `HW_KEEP_DAYS` (14) are deleted, and before that the oldest

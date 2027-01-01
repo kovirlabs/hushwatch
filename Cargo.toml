@@ -13,6 +13,7 @@ members = [
     "crates/hushwatch-lists",
     "crates/hushwatch-index-server",
     "crates/hushwatch-index-bench",
+    "crates/hushwatch-scorecard",
     "crates/tw-template",
     "crates/tw-device",
     "crates/tw-signal",
