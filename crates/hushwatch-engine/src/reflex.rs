@@ -99,6 +99,8 @@ pub struct Settings {
     pub outside: usize,
     /// Reports of Watch in a day. More are put into one.
     pub reports_per_day: usize,
+    /// Hosts that the page "What needs attention" gets. More are counted there.
+    pub page_hosts: usize,
 }
 
 impl Default for Settings {
@@ -131,6 +133,7 @@ impl Default for Settings {
             inside: 2000,
             outside: 2000,
             reports_per_day: 20,
+            page_hosts: 200,
         }
     }
 }
@@ -142,6 +145,7 @@ impl Settings {
             ("inside", self.inside, 10, 10_000),
             ("outside", self.outside, 10, 10_000),
             ("reports_per_day", self.reports_per_day, 1, 1000),
+            ("page_hosts", self.page_hosts, 1, 1000),
         ] {
             if !(lo..=hi).contains(&n) {
                 return Err(format!("{name} must be {lo} to {hi}"));
@@ -205,18 +209,52 @@ pub struct Site {
 /// A sign or vote that stands, as it is kept and reported. No original event: it may
 /// hold a password.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Reason {
+pub struct Reason {
     /// By its name in `tw-reflex`.
-    sign: String,
-    vote: bool,
-    since: i64,
-    last: i64,
-    until: i64,
+    pub sign: String,
+    pub vote: bool,
+    pub since: i64,
+    pub last: i64,
+    pub until: i64,
     /// The latest event of it, in words, and by its number at its source.
-    what: String,
+    pub what: String,
     id: Option<String>,
     /// All that told of it.
-    sources: BTreeSet<String>,
+    pub sources: BTreeSet<String>,
+    /// If a report about an address came late: the earliest time that such a one is about.
+    /// It counts from when it was told, and somebody else may have the address by then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<i64>,
+}
+
+/// How [`Reason::what`] begins if a rule found it. The name of the rule follows.
+pub const REPORTED: &str = "reported as ";
+
+/// A host above Quiet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Raised {
+    pub who: IpAddr,
+    pub inside: bool,
+    pub level: Level,
+    /// Since when, if that is known.
+    pub since: Option<i64>,
+    pub reasons: Vec<Reason>,
+}
+
+/// Who is above Quiet at a moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Attention {
+    /// Act before Watch, and then the newest change first: of the level, or a new sign.
+    pub hosts: Vec<Raised>,
+    /// Hosts at Act and at Watch that are not among them.
+    pub left_out: [usize; 2],
+    /// Whether all places for hosts inside and outside are taken.
+    pub full: [bool; 2],
+    /// In the last 24 hours, for so long they would have counted: whether votes were lost for
+    /// lack of room, and how many hosts without a place tried to log in with a planted name.
+    /// Of those it knows [`PLACELESS`], so it can be more.
+    pub votes_lost: bool,
+    pub placeless: usize,
 }
 
 /// What is kept of a host over a restart.
@@ -228,6 +266,8 @@ struct Memory {
     watch_day: Option<i64>,
     /// Somebody answered it.
     answered: bool,
+    /// The level it had, and since when. Not known if the file is from before this.
+    level: Option<(String, i64)>,
 }
 
 impl Memory {
@@ -244,10 +284,13 @@ struct Note {
     what: String,
     id: Option<String>,
     sources: BTreeSet<String>,
+    about: Option<i64>,
 }
 
 struct Host {
     reflex: HostReflex,
+    /// When its level last changed.
+    changed: Option<i64>,
     /// For whatever stands.
     notes: BTreeMap<Evidence, Note>,
     watch_day: Option<i64>,
@@ -259,6 +302,7 @@ impl Host {
     fn new(table: &Table, now: i64) -> Host {
         Host {
             reflex: HostReflex::new(table.clone(), Now(now)),
+            changed: None,
             notes: BTreeMap::new(),
             watch_day: None,
             answered: false,
@@ -280,12 +324,26 @@ impl Host {
                 what: r.what,
                 id: r.id,
                 sources: r.sources,
+                about: r.about,
             };
             Some((times, (what, note)))
         };
         let (times, notes): (Vec<_>, _) = m.standing.into_iter().filter_map(known).unzip();
+        let at = |t| HostReflex::resume(table.clone(), Now(t), &times);
+        let reflex = at(now);
+        let level = reflex.level(Now(now));
+        let changed = m.level.map(|(was, since)| {
+            if was == name_of(level) {
+                return since;
+            }
+            // It fell when one of these ended.
+            let ends = times.iter().map(|s| s.until).filter(|t| *t <= now);
+            let ends = ends.filter(|t| at(*t).level(Now(*t)) == level);
+            ends.min().unwrap_or(now)
+        });
         let mut h = Host {
-            reflex: HostReflex::resume(table.clone(), Now(now), &times),
+            reflex,
+            changed,
             notes,
             watch_day: m.watch_day,
             answered: m.answered,
@@ -300,6 +358,17 @@ impl Host {
             standing: self.reasons(now),
             watch_day: self.watch_day,
             answered: self.answered,
+            level: self.changed.map(|t| {
+                let level = self.reflex.level(Now(now));
+                (name_of(level).to_string(), t)
+            }),
+        }
+    }
+
+    /// Lets time pass, so that what is over ends.
+    fn look(&mut self, now: i64) {
+        if let Some(t) = self.reflex.look(Now(now)) {
+            self.changed = Some(t.at.0);
         }
     }
 
@@ -317,6 +386,7 @@ impl Host {
                 what: n.what,
                 id: n.id,
                 sources: n.sources,
+                about: n.about,
             }
         })
         .collect()
@@ -343,6 +413,7 @@ impl Host {
         (at, wall): (i64, i64),
     ) -> Option<Transition> {
         let change = self.reflex.event(Now(wall), at, is);
+        self.changed = change.map(|t| t.at.0).or(self.changed);
         let n = self.notes.entry(is).or_default();
         (n.what, n.id) = (what, id);
         n.sources.insert(source.into());
@@ -364,6 +435,15 @@ impl Host {
             }
             None => (Rank::Invented, 0),
         }
+    }
+}
+
+/// As the file and the page call it.
+pub fn name_of(l: Level) -> &'static str {
+    match l {
+        Level::Quiet => "quiet",
+        Level::Watch => "watch",
+        Level::Act => "act",
     }
 }
 
@@ -459,6 +539,12 @@ struct Stored {
     logins: Logins,
     /// Hosts without a place whose planted login was reported, and on which day.
     placeless: (i64, BTreeSet<IpAddr>),
+    /// When a vote was lost last, and when each host without a place tried to log in with a
+    /// planted name last. For the page: midnight ends neither. A file from before this lacks
+    /// `lost_at`, and one that says that nothing was lost does not.
+    #[serde(deserialize_with = "there")]
+    lost_at: Option<Option<i64>>,
+    without_place: BTreeMap<IpAddr, i64>,
     untold: Vec<Report>,
     /// Reports of others that were taken in, and when.
     heard: BTreeMap<String, i64>,
@@ -466,7 +552,32 @@ struct Stored {
     counts: Counts,
 }
 
+fn there<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<i64>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
 impl Stored {
+    /// A file from before this says of what was lost only on which day it was. It counts as
+    /// of the end of that day.
+    fn when_lost(&mut self, wall: i64) {
+        let end = |day: i64| (day + 1).saturating_mul(DAY).min(wall);
+        if self.lost_at.is_none() {
+            let lost = self.days.iter().rev().find(|(_, d)| d.votes_lost > 0);
+            self.lost_at = Some(lost.map(|(day, _)| end(*day)));
+            let (day, all) = &self.placeless;
+            self.without_place = all.iter().map(|a| (*a, end(*day))).collect();
+        }
+        self.no_later(wall);
+    }
+
+    /// No time lies ahead of the clock, or it would count for longer than a day after the
+    /// clock was put back.
+    fn no_later(&mut self, wall: i64) {
+        let lost = self.lost_at.iter_mut().flatten();
+        let times = self.without_place.values_mut().chain(lost);
+        times.for_each(|t| *t = (*t).min(wall));
+    }
+
     fn tell(&mut self, r: Report) {
         match self.untold.len() < UNTOLD {
             true => self.untold.push(r),
@@ -611,9 +722,11 @@ impl Book {
             }
             (kept.hosts, kept.logins) = Default::default();
             (kept.placeless, kept.untold) = Default::default();
+            kept.without_place.clear();
             unsaved = Some(now);
         }
         kept.guests = site.guests.clone();
+        kept.when_lost(wall);
         if kept.salt == 0 {
             kept.salt = RandomState::new().hash_one(wall) | 1;
         }
@@ -776,6 +889,7 @@ impl Book {
                 if lost {
                     let day = i.kept.days.entry(wall.div_euclid(DAY)).or_default();
                     day.votes_lost += 1;
+                    i.kept.lost_at = Some(Some(wall));
                 }
                 let Some((_, _, x)) = least else {
                     i.kept.counts.without_room += 1;
@@ -833,7 +947,7 @@ impl Book {
             return;
         };
         // What has ended until now, so that it can begin anew.
-        let _ = h.reflex.look(Now(wall));
+        h.look(wall);
         h.forget(wall);
         let had = h.has_vote(wall);
         let change = h.note(is, f.what, from, (at, wall));
@@ -889,6 +1003,13 @@ impl Book {
     /// A login with a planted name by a host for which there is no place. It is told
     /// once for a host and day.
     fn placeless(&self, i: &mut Inner, f: Found, from: (&str, Option<String>), at: i64, wall: i64) {
+        let all = &mut i.kept.without_place;
+        all.insert(f.who, wall);
+        if all.len() > PLACELESS
+            && let Some(a) = all.iter().min_by_key(|x| x.1).map(|x| *x.0)
+        {
+            all.remove(&a);
+        }
         let today = wall.div_euclid(DAY);
         let p = &mut i.kept.placeless;
         if p.0 != today {
@@ -936,6 +1057,8 @@ impl Book {
         }
         heard.insert(id, wall);
         i.unsaved.get_or_insert(now);
+        // Of a device it is known whose it is. An address may be somebody else's by now.
+        let about = who.is_none().then_some(d.ts_micros.min(wall));
         let Some(who) = who.or_else(|| evidence::address(&d.entity)) else {
             *i.kept.counts.not_used.entry("no_host".into()).or_default() += 1;
             return true;
@@ -948,9 +1071,14 @@ impl Book {
         let f = Found {
             who,
             is: Evidence::Sign(sign),
-            what: format!("reported as {}", d.rule),
+            what: format!("{REPORTED}{}", d.rule),
         };
+        let is = f.is;
         self.take(&mut i, f, ("hushwatch", None), None, wall, wall);
+        let h = i.hosts.get_mut(&who.to_canonical());
+        if let Some(n) = h.and_then(|h| h.notes.get_mut(&is)) {
+            n.about = n.about.into_iter().chain(about).min();
+        }
         true
     }
 
@@ -964,8 +1092,52 @@ impl Book {
         }
         i.ticked = wall;
         for h in i.hosts.values_mut() {
-            let _ = h.reflex.look(Now(wall));
+            h.look(wall);
         }
+    }
+
+    /// Who is above Quiet at `wall`, for the page about it.
+    pub fn attention(&self, wall: i64) -> Attention {
+        let mut i = self.lock();
+        let i = &mut *i;
+        let wall = i.clock(wall);
+        let mut out = Attention::default();
+        let mut taken = [0; 2];
+        let mut all = vec![];
+        for (a, h) in &mut i.hosts {
+            let inside = within(&self.site.internal, *a);
+            taken[usize::from(!inside)] += 1;
+            h.look(wall);
+            let level = h.reflex.level(Now(wall));
+            if level > Level::Quiet {
+                let new = h.reflex.standing(Now(wall)).iter().map(|s| s.since).max();
+                all.push((level, new.max(h.changed), *a, inside));
+            }
+        }
+        // By address where nothing else tells them apart, so that the order stays.
+        all.sort_unstable_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(&b.2)));
+        let more = all.split_off(all.len().min(self.set.page_hosts));
+        for (level, ..) in more {
+            out.left_out[usize::from(level != Level::Act)] += 1;
+        }
+        let raised = |(level, _, who, inside)| {
+            let h = i.hosts.get(&who)?;
+            Some(Raised {
+                who,
+                inside,
+                level,
+                // The clock may have been put back since then.
+                since: h.changed.map(|t| t.min(wall)),
+                reasons: h.reasons(wall),
+            })
+        };
+        out.hosts = all.into_iter().filter_map(raised).collect();
+        out.full = [taken[0] >= self.set.inside, taken[1] >= self.set.outside];
+        let counts = |t: &i64| wall.saturating_sub(*t) < DAY;
+        i.kept.no_later(wall);
+        out.votes_lost = i.kept.lost_at.flatten().is_some_and(|t| counts(&t));
+        out.placeless = i.kept.without_place.values().filter(|t| counts(t)).count();
+        out
     }
 
     /// The level of a host now.
@@ -1075,11 +1247,17 @@ impl Book {
     fn pack(&self, i: &mut Inner) -> serde_json::Result<Vec<u8>> {
         let wall = i.wall;
         for h in i.hosts.values_mut() {
+            h.look(wall);
             h.forget(wall);
         }
         i.kept.logins.forget(wall);
         if i.kept.placeless.0 != wall.div_euclid(DAY) {
             i.kept.placeless = Default::default();
+        }
+        let old = |t: i64| wall.saturating_sub(t) >= DAY;
+        i.kept.without_place.retain(|_, t| !old(*t));
+        if let Some(t) = &mut i.kept.lost_at {
+            t.take_if(|t| old(*t));
         }
         let all = i.hosts.iter().map(|(a, h)| (*a, h.memory(wall)));
         i.kept.hosts = all.filter(|(_, m)| m.matters(wall)).collect();

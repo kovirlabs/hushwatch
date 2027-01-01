@@ -826,6 +826,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "hushwatch-scorecard"
+version = "0.1.0"
+dependencies = [
+ "axum-server",
+ "base64",
+ "hushwatch-engine",
+ "hushwatch-index-server",
+ "hushwatch-index-store",
+ "ipnet",
+ "jiff",
+ "rcgen",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tw-device",
+ "tw-event",
+ "tw-ingest",
+ "tw-rules",
+ "ureq",
+]
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"

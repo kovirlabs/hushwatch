@@ -75,6 +75,7 @@ services:
       - ./local/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro
       - ../third_party/wazuh-unifi-decoder/ubiquiti_decoders.xml:/wazuh-config-mount/etc/decoders/ubiquiti_decoders.xml:ro
       - ../third_party/wazuh-unifi-rules/ubiquiti_rules.xml:/wazuh-config-mount/etc/rules/ubiquiti_rules.xml:ro
+      - ./local/cisco_ftd.xml:/wazuh-config-mount/ruleset/decoders/0062-cisco-ftd_decoders.xml:ro
       - ./manager/decoders/hushwatch_decoders.xml:/wazuh-config-mount/etc/decoders/hushwatch_decoders.xml:ro
       - ./manager/rules/hushwatch_rules.xml:/wazuh-config-mount/etc/rules/hushwatch_rules.xml:ro
       - ./local/certs/ca.pem:/etc/ssl/root-ca.pem:ro
@@ -146,6 +147,22 @@ services:
       interval: 30s
       timeout: 5s
       start_period: 30s
+
+  # What hushwatch reported of a test of your own network. Not a service: it is
+  # started by ./scorecard.sh, only reads the index, and ends.
+  scorecard:
+    <<: *hardened
+    profiles: [scorecard]
+    restart: "no"
+    init: true
+    networks: [hushwatch]
+    build: { context: .., dockerfile: deploy/Dockerfile, target: scorecard }
+    image: hushwatch/scorecard:local
+    mem_limit: 512m
+    volumes:
+      - ./local/scorecard:/scorecard
+      - ./local/certs/ca.pem:/run/secrets/ca.pem:ro
+      - ./local/secrets/reader_password:/run/secrets/reader_password:ro
 
   # Fetches lists of known bad marks; start.sh adds it when HW_LISTS is yes. The
   # only one that calls somebody outside. On a network of its own, and without

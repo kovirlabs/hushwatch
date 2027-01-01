@@ -82,6 +82,7 @@ crates/
   hushwatch-feed/      fetches a sensor's logs over SSH, every line once (R1)
   hushwatch-lists/     fetches the lists that need no key (Feodo Tracker, SSLBL); off by default
   hushwatch-engine/    the engine binary wiring the stages on stagelanes
+  hushwatch-scorecard/ after a test of the own network: which steps were reported, how soon; only reads the index
   hushwatch-index-store/, hushwatch-index-server/   Tantivy store + OpenSearch-compatible API (D9)
 deploy/         compose files and multi-arch images, one profile per size
 lab/            throwaway lab stacks and replay tooling (never the live stack)
@@ -299,6 +300,15 @@ cargo test -p hushwatch-engine --test reflex --test reflex_run   # what may vote
 cargo test -p tw-rules --test single                  # what the rules say about one event to reflex
 ```
 
+The page "What needs attention" (who is at Watch or Act now, and why):
+
+```
+cargo test -p hushwatch-engine --lib attention        # every sign has a text of its own; limits; states of the detectors
+cargo test -p hushwatch-engine --test attention       # engine and index together; a sign that ends; an older index
+cargo test -p hushwatch-index-server --test attention # who may see it; other sites; nothing in a file
+OLD=FOLDER UI_BROWSER=firefox lab/index/attention.sh  # in a real browser; OLD: programs from before the page; also chromium, webkit
+```
+
 Threat lists (fetched where hushwatch runs, never put into this repo; `[lists]` in the engine, log only, off by default):
 
 ```
@@ -343,6 +353,16 @@ D7a (signature hits as evidence):
 ```
 cargo test -p tw-rules --test signatures              # every match in every order; floods; forged senders
 cargo run --release -p tw-rules --example signatures -- MACHINE   # cost of a hit
+```
+
+Red tests (journal, watch and table; guide in `deploy/red/README.md`):
+
+```
+cargo test -p hushwatch-scorecard                       # about 2 minutes: the engine tells its status every 30 s
+cargo test -p hushwatch-scorecard --test kinds          # reports as the real rules make them, no index
+cargo test -p hushwatch-scorecard --test proof         # what "missed" needs, one piece at a time
+cargo test -p hushwatch-scorecard --test script         # the script for the red node
+cargo run -p hushwatch-scorecard -- help
 ```
 
 Restarts of the engine:

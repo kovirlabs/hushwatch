@@ -34,7 +34,8 @@ cannot open. The search page takes the user `reader` and the password in
 ssh -L 5680:127.0.0.1:5680 USER@THIS-MACHINE     # then http://127.0.0.1:5680/_ui/
 ```
 
-Its page "Devices" shows the record described under "Devices on the network".
+Its page "Devices" shows the record described under "Devices on the network", and its
+page "Attention" who is at Watch or Act now, as described under "What needs attention".
 
 "Grouped by message" next to the choice of index folds alerts whose messages
 differ only in names, addresses and numbers into one row for each log file or
@@ -381,9 +382,10 @@ addresses, services and destinations. To name, confirm or delete one there, or t
 say that it has a single purpose or what kind of device it is, type
 the password of the user `owner` (`deploy/local/secrets/owner_password`) when it
 asks. The browser stays signed in as `reader`. Who changed what and when is at the
-end of the page.
+end of the page. If the server does not answer for 15 seconds, the page says so and
+goes on showing what it has, with its age.
 
-| Role in `users` | Searches | Sees devices | Changes devices | Writes to indices |
+| Role in `users` | Searches | Sees devices and what needs attention | Changes devices | Writes to indices |
 | --- | --- | --- | --- | --- |
 | `reader` | yes | yes | no | no |
 | `owner` | yes | yes | yes | no |
@@ -498,6 +500,7 @@ The engine can keep a level for each host, from everything it reads. **It is log
 It says what it would have called for, and nothing is blocked because of it.**
 `tw-respond` does not know of it. It is off; to switch it on, uncomment `[reflex]` in
 `engine.toml` and name the networks of guests under `[devices]`.
+Who has a level now is on the page "Attention"; see "What needs attention".
 
 - **Watch** takes one strong sign, two different weak signs at the same time, or one vote.
 - **Act** needs votes of two different kinds within 24 hours, or a login at a decoy
@@ -558,6 +561,80 @@ Keep in mind:
 - `/data/reflex.json` has the addresses of hosts with a sign or vote, what stands, and salted
   hashes of accounts they failed to log in to. All of that goes after a day, when the
   file is written next. To delete it, stop the engine and remove the file.
+
+## What needs attention
+
+The page `http://127.0.0.1:5680/_ui/attention` shows who is at Watch or Act **now**: Act
+first, and then the newest change first. For each address it says which device it is, if
+that was the same one from the first sign until now, since when it has the level, every sign and vote with its times and its
+sources, and what to look at first. It needs `[reflex]` in `engine.toml`; switched off, the
+page says so. Nothing can be changed there, and nothing is blocked. `reader` and `owner`
+see it, and nobody else.
+
+| It says | Meaning |
+| --- | --- |
+| Nothing needs attention | nobody is at Watch or Act, as far as anything is looked at. What is not looked at stands below: detectors that are off or still learn, and every source with when it was last heard |
+| Nothing is known that needs attention | the same, but something may be missing, and the page says what: a source is silent, was never heard though it should have been, or was not heard for longer than usual when the engine was started; no packets arrive at the sensor, or it has not said lately whether they do; a file for connections was always empty; no records of connections or no signatures are read; older records are still being read; there was no room for all that was found in the last 24 hours; or the page gets no answer from its server |
+| Not known | the page has no answer yet, or none for over 30 seconds; or the engine has not called for 30 seconds, or not yet since the index was started, or is an older one. What stood last is shown as the past |
+| Switched off | `[reflex]` is not switched on |
+| could be made up | another device may have sent this in the name of this one, or it is only unusual. It never leads to Act |
+| answered | a vote: there was an exchange with answers. See "Reflex: Watch and Act" |
+| told by the machine that was tried | a vote: a machine reported failed logins that came from this address. It is not this host that said so |
+
+- **Whose an address was.** An address can go to another device while signs still stand. If the
+  record of devices does not have one and the same device for it from the first sign until now,
+  no device is named in the title, and each sign says who had the address then. The record
+  knows a period for each address: from when it was given or first seen until the lease ends,
+  or until a day after it was last seen. So it cannot tell that an address was given back
+  sooner, and then says that it may be either. It does not know what a deleted device had, nor
+  more than 16 addresses of a kind for each device. A device that had more IPv4 addresses than
+  that at the time may have had any, so then no other one is named in the title either. **For
+  IPv6 this is not so**: phones and computers change these all the time, and hardly any device
+  would keep its name here. So a wrong device can be named for an IPv6 address if another one
+  used it too, and has had more than 16. Nor is it so for what seems to pass on the traffic
+  of others, as a gateway does. A device that takes many addresses that nobody gave it looks
+  the same, so whoever does that on purpose can have the name of another one shown in the
+  title. A device in it is never proof of who did it.
+- **IPv6.** "Not in the networks of the home" only means: in none of the networks under
+  `internal` in `[rules]`. The public IPv6 network of your home belongs there; without it your
+  own devices are shown like strangers. The record of devices may have such an address, but
+  cannot tell your device from the router through which a stranger was reached, so the page
+  says with what it was seen and names nobody in the title.
+- **An input that you do not have** is "never heard" forever, so the page never says that
+  nothing needs attention. Take it out of `engine.toml`. The shipped file names Wazuh, flowlanes,
+  Zeek and Suricata. An input with `silent_secs = 0`, as those for the demo have, is never
+  missed, and does not count as one that looks at anything.
+- **A sensor that hears nothing.** If its cable is pulled or the switch no longer copies the
+  traffic, Zeek and Suricata go on writing, and only their statistics show it. "No packets
+  arrive" is said as soon as the latest ones show none: Zeek writes them every 5 minutes,
+  Suricata every 8 seconds. Until each has said something of use after its first start, and if
+  its latest word is older than its limit (`silent_secs`; 15 minutes for Zeek, 5 for
+  Suricata), the page says that it is not known. So both have to write them, as they do with
+  `deploy/sensor`: `policy/misc/stats` in Zeek with an input `zeek-stats`, and `stats` in the
+  `eve-log` of Suricata.
+- **Records of connections.** An input `zeek-conn` or `flowlanes` that never gave a line is
+  named, also if the rest of its source is heard. Not noticed here: that one stops which gave
+  some before, while the statistics go on and show packets, or that only a part of the
+  traffic is copied. `[absence]` can notice more, and is switched off as shipped. That Suricata
+  has no alert, nobody touches a decoy, or another file of Zeek is empty is normal and not said.
+- After a start the engine needs some minutes (`silence_grace_secs`) to report that a source is silent. Until
+  then the page says that it was not heard for longer than usual.
+- All times are by the clock of the engine. If your computer's differs by over 2 minutes, the
+  page says so.
+- What to look at first is a fixed text for each kind of sign. It does not know more about
+  your case than the sign does.
+- The engine hands over up to 200 hosts (`page_hosts` under `[reflex]`, at most 1000) and
+  512 KiB of them, those at Act first. What is left out is counted on the page.
+- A sign that ends goes from an open page by itself. Which detectors are on and learn is
+  looked at once a minute.
+- The index has all this only in memory. A device that is deleted loses its name here, too.
+  Its address stays until the signs have ended.
+- The number at the link "Attention" on the other pages is how many are at Watch or Act.
+  It is "not known" rather than old, "off" if reflex is, and "not sure" if nobody is there but
+  something may be missing. Nothing stands there only if nothing needs attention.
+- **Going back to a version before this page**: take `page_hosts` out of `engine.toml` if you
+  set it; an older engine does not start with it. Engine and index can be updated one after
+  the other: until both are new, the page says that it knows nothing.
 
 ## Lists of known bad marks
 
@@ -775,6 +852,12 @@ engine and prints the detections. It should report one canary, one spraying,
 one stuffing, one host sweep and one port sweep, and nothing for
 `demo-alice` or `10.99.0.6`.
 
+## Red tests
+
+If you test your own network, `deploy/scorecard.sh` tells for each step whether hushwatch reported
+it, how soon, and what it missed. A small script on the computer you test from keeps the
+journal. Start with [red/README.md](red/README.md).
+
 ## Retention and disk use
 
 Days older than `HW_KEEP_DAYS` (14) are deleted, and before that the oldest
@@ -856,6 +939,11 @@ see "After the engine was stopped".
 
 ## Known limits
 
+- **Cisco FTD firewalls.** Wazuh's decoder for them could take many seconds of processor
+  time for one line. `start.sh` takes that file from the manager's image and corrects its
+  patterns (`deploy/manager/cisco_ftd.sh`). Lines of more than 8192 characters are not read
+  as lines of such a firewall. A line made to be slow can still take some tenths of a second.
+  If a new version of Wazuh changes the file, `start.sh` stops and says so.
 - GeoIP: the pipeline's `geoip` step is accepted and does nothing, so alerts
   have no `GeoLocation` and the dashboard's maps are empty.
 - Flow records reach the engine only; they are not stored for searching.

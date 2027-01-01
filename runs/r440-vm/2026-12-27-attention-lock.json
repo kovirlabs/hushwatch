@@ -1,0 +1,28 @@
+{
+  "what": "how long the page about attention holds the lock that events need, with all places taken",
+  "machine": "r440-vm",
+  "os": "Linux 7.0.0-48-generic x86_64",
+  "rust": "rustc 1.95.0 (59807616e 2026-04-14)",
+  "command": "cargo run --release -p hushwatch-engine --example attention -- MACHINE",
+  "load_average": "5.67 6.32 5.21 1/3488 391558",
+  "places": {
+    "inside": 2000,
+    "outside": 2000
+  },
+  "hosts_above_quiet": 4000,
+  "hosts_handed_over": 200,
+  "page_hosts": 200,
+  "calls": 2000,
+  "microseconds_with_the_lock": {
+    "middle": 1736.0,
+    "one_in_a_hundred": 1926.0,
+    "longest": 2093.0
+  },
+  "microseconds_to_make_the_report_without_it": {
+    "middle": 3086.0,
+    "one_in_a_hundred": 3348.0,
+    "longest": 6554.0
+  },
+  "bytes_of_the_hosts_and_texts": 89246,
+  "every_seconds": 5
+}

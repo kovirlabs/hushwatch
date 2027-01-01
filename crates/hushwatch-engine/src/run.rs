@@ -1,5 +1,6 @@
 //! The stages.
 
+use crate::attention::{self, Owner};
 use crate::catalogue::{Catalogue, Due, Odd};
 use crate::config::Config;
 use crate::habits;
@@ -24,7 +25,7 @@ use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 use tw_device::Book;
 use tw_event::{Event, Source};
-use tw_ingest::{Counts, Format, Reject, Tally, capture, read_bytes};
+use tw_ingest::{Counts, Format, Reject, Tally, capture, capture_time, read_bytes};
 use tw_rules::{Detection, Rules};
 use tw_template::MASK_VERSION;
 use tw_template::alert::{self, Found};
@@ -313,9 +314,11 @@ impl Engine {
         let lists = lists::open(&cfg)?;
         let absence = series::absence(&cfg, series.as_ref())?;
         let habits = habits::open(&cfg, series.as_ref())?;
+        let names: Vec<String> = cfg.inputs.iter().map(name).collect();
         let shared = Arc::new(Shared {
             respond: asker.as_ref().map(Asker::counts),
-            names: cfg.inputs.iter().map(name).collect(),
+            captures: Mutex::new(Captures::from_before(&heard, &names)),
+            names,
             catalogue: catalogue.map(Mutex::new),
             devices,
             series,
@@ -476,7 +479,8 @@ impl Engine {
                                 .filter(|_| skipped)
                                 .and_then(|t| capture(formats[l.input], t))
                             {
-                                lock(&s.captures).add(l.input, now_micros(), x);
+                                let at = text.and_then(capture_time);
+                                lock(&s.captures).add(l.input, now_micros(), at, x);
                                 said = text.and_then(|t| Said::new(x, t));
                             }
                             None
@@ -676,6 +680,19 @@ impl Engine {
                 }
             }));
         }
+        {
+            let s = shared.clone();
+            // Of its own as well: also without a record of devices, and an index that does
+            // not know this page must not hold up the other one.
+            let client = Client::new(&cfg.index)?;
+            let set = attention::Set::new(&cfg);
+            threads.push(std::thread::spawn(move || {
+                let mut caught = CaughtUp::default();
+                let mut states: Option<(Instant, Vec<Value>)> = None;
+                let make = || s.attention(&set, &mut caught, &mut states);
+                attention::run(&client, make, &s.stop);
+            }));
+        }
         if shared.lists.is_some() {
             let s = shared.clone();
             // Of its own: to read a long list takes seconds, and no event waits for it.
@@ -754,6 +771,62 @@ impl Shared {
             new |= b.told(d, who, now_micros(), Instant::now());
         }
         new
+    }
+
+    /// What the page about attention gets. Without reflex nobody is asked anything.
+    fn attention(
+        &self,
+        set: &attention::Set,
+        caught: &mut CaughtUp,
+        states: &mut Option<(Instant, Vec<Value>)>,
+    ) -> Value {
+        let wall = now_micros();
+        let Some(b) = &self.reflex else {
+            return attention::off(wall);
+        };
+        if (states.as_ref()).is_none_or(|(t, _)| t.elapsed() >= attention::STATES) {
+            let all = [
+                self.devices.as_ref().map(Book::status),
+                self.absence.as_ref().map(tw_signal::Watcher::status),
+                self.rhythms.as_ref().map(rhythms::Book::status),
+                self.habits.as_ref().map(habits::Book::status),
+                self.lists.as_ref().map(|b| b.status(wall)),
+                self.profiles.as_ref().map(|b| b.state().into()),
+            ];
+            *states = Some((Instant::now(), attention::states(set, all)));
+        }
+        let looks = states.as_ref().map(|(_, v)| v.clone());
+        let reading = caught.check(&lock(&self.behind), Instant::now()).is_some();
+        let sources = lock(&self.sources).clone();
+        let packets = {
+            let c = lock(&self.captures);
+            set.packets(|input, limit| c.packets(input, limit, wall))
+        };
+        // The lock of reflex is free again before the record is asked and any text is made.
+        let a = b.attention(wall);
+        let more = json!({
+            "doubts": attention::doubts(set, &sources, &packets, reading, &a),
+            "sources": sources,
+            "looks": looks,
+            "reading": reading,
+            "guests_left_out": set.guests,
+            "networks_ignored": set.ignored,
+        });
+        let had = |who, from, to| {
+            let Some(d) = &self.devices else {
+                return vec![];
+            };
+            let r = d.register();
+            let all = r.had(who, from, to).into_iter();
+            let one = |(d, behind): (&tw_device::Device, bool)| Owner {
+                mac: d.mac.to_string(),
+                behind,
+                unsure: !d.used(who, from, to),
+            };
+            all.map(one).collect()
+        };
+        let more = more.as_object().cloned().unwrap_or_default();
+        attention::view(&a, &had, more, wall)
     }
 
     fn status(&self) -> Value {
@@ -988,7 +1061,7 @@ fn deliver(s: &Shared, cfg: &Config, client: &Client, mut watch: Watch) {
             sleep(SECOND * 2);
             continue;
         }
-        watch.save(&cfg.state, reported || ended);
+        watch.save(&cfg.state, reported || ended, &s.captures);
         if let (Some(c), Some(d)) = (&s.catalogue, due.take()) {
             // Without the lock: the disk may be slow.
             let dir = lock(c).dir();

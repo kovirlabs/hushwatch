@@ -12,6 +12,10 @@ DEPLOY = Path(__file__).resolve().parent
 # start.sh is read into a shell in which `docker` is this function.
 STAND_IN = 'docker() { "$HW_PYTHON" "$HW_STAND_IN" "$@"; }; . ./start.sh'
 failed = []
+IMAGE = """<decoder name="cisco-ftd"><prematch type="pcre2">[^%]*%FTD-[0-7]</prematch></decoder>
+<decoder name="one">
+  <regex type="pcre2">([^%]+)?%(FTD)-([0-7]) from (\\S+)/(\\S+) x</regex>
+</decoder>"""
 
 
 def check(what, good, more=""):
@@ -24,6 +28,10 @@ def stand_in(args):
     """Does what compose does with the manager, on paper."""
     state = Path(os.environ["HW_STATE"])
     s = json.loads(state.read_text())
+    if args[0] == "run":
+        # The decoder in the image. Not Wazuh's own text, which is not in this repo.
+        print(s["image"])
+        return 0
     s["args"] = args
     assert args[0] == "compose" and "up" in args, args
     if s["fail"] == "before":
@@ -41,7 +49,7 @@ def stand_in(args):
 
 
 def everything(deploy):
-    files = [deploy / "local/ossec.conf", *sorted((deploy / "manager").glob("*/*.xml")),
+    files = [deploy / "local/ossec.conf", deploy / "local/cisco_ftd.xml", *sorted((deploy / "manager").glob("*/*.xml")),
              *sorted((deploy.parent / "third_party").glob("*/*.xml"))]
     return "\0".join(f.read_text() for f in files)
 
@@ -59,7 +67,8 @@ def main():
         env = (DEPLOY / "env.example").read_text()
         extra = "\nHW_LISTEN_IP=192.0.2.1\nHW_SYSLOG_SENDERS=192.0.2.2\n"
         (deploy / ".env").write_text(env + extra)
-        state.write_text(json.dumps({"fail": "", "manager": "", "made": 0, "read": ""}))
+        state.write_text(json.dumps({"fail": "", "manager": "", "made": 0, "read": "",
+                                     "image": IMAGE}))
 
         def start(fail=""):
             """The number of managers made, and whether start.sh was content."""
@@ -109,6 +118,19 @@ def main():
             expect(f"{what} has changed, and it fails before the manager", start("before"), (0, False, False))
             expect(f"{what}: it fails again", start("before"), (0, False, False))
             expect(f"{what}: the next one makes up for it", start(), (1, True, True))
+        def image(text):
+            state.write_text(json.dumps({**json.loads(state.read_text()), "image": text}))
+
+        image(IMAGE + "\n<!-- newer -->")
+        expect("the decoder in the image has changed", start(), (1, True, True))
+        before = (deploy / "local/cisco_ftd.xml").read_text()
+        check("it is the corrected one", "newer" in before and "(?>" in before and ">[^%]*%" not in before)
+        for what, text in [("one that cannot be corrected", IMAGE.replace("%FTD", "%XYZ")), ("no decoder", "")]:
+            image(text)
+            expect(f"{what} in the image: start.sh stops", start("stops"), (0, False, True))
+            check(f"{what}: the last one stays", (deploy / "local/cisco_ftd.xml").read_text() == before)
+        image(IMAGE + "\n<!-- newer -->")
+        expect("and then all is as before", start(), (0, True, True))
         change("deploy/manager/rules/hushwatch_rules.xml")
         expect("it fails after the manager was made", start("after"), (1, False, True))
         expect("which is not made twice", start(), (0, True, True))

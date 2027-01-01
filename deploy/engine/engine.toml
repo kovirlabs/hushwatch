@@ -216,6 +216,7 @@ consume = true
 # holds = { canary = 240 }      # the same for single signs
 # strong = ["host_sweep", "port_sweep", "decoy_touched", "spraying", "canary",
 #   "device_returned", "device_conflict"]   # Watch alone; of others it takes two
+# page_hosts = 200              # hosts on the page about attention; more are only counted
 
 # Holds devices against what their kind is for, such as a camera that calls Telnet. LOG
 # ONLY, and nothing else hears of it. Off unless switched on. The owner sets the kind of a

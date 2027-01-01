@@ -28,7 +28,7 @@ const NAME: usize = 64;
 const OPEN: usize = 100;
 /// Without a call for this long the engine counts as stopped, and no order is
 /// taken: it could otherwise be carried out when nobody expects it.
-const AWAY: Duration = Duration::from_secs(30);
+pub const AWAY: Duration = Duration::from_secs(30);
 /// After this nobody waits for an order any more.
 const PATIENCE: Duration = Duration::from_secs(120);
 /// Outcomes that are kept, and for how long.
@@ -40,6 +40,8 @@ struct List {
     head: String,
     /// By hardware address.
     devices: HashMap<String, String>,
+    /// What each is called, for the page about attention.
+    names: HashMap<String, Value>,
 }
 
 struct Order {
@@ -81,7 +83,7 @@ fn address(s: &str) -> Result<&str> {
     }
 }
 
-fn refused(why: &str) -> Error {
+pub fn refused(why: &str) -> Error {
     Error::new(403, "security_exception", why)
 }
 
@@ -123,11 +125,21 @@ pub fn route(app: &App, c: &Call, path: &[&str]) -> Result<Reply> {
     }
 }
 
-fn desk(app: &App) -> MutexGuard<'_, Desk> {
+pub fn desk(app: &App) -> MutexGuard<'_, Desk> {
     app.desk.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Desk {
+    /// When the engine last called about devices.
+    pub fn called(&self) -> Option<Instant> {
+        self.called
+    }
+
+    /// What a device is called, if it is in the record. One that was deleted is not.
+    pub fn name(&self, mac: &str) -> Option<&Value> {
+        self.list.as_ref()?.names.get(mac)
+    }
+
     fn away(&self) -> bool {
         self.called.is_none_or(|t| t.elapsed() > AWAY)
     }
@@ -159,16 +171,20 @@ fn report(app: &App, c: &Call) -> Result<Reply> {
         None => None,
         Some(head) => {
             object(head)?;
-            let mut devices = HashMap::new();
+            let (mut devices, mut names) = (HashMap::new(), HashMap::new());
             for l in lines {
                 let v = object(l)?;
                 let mac = address(v["mac"].as_str().unwrap_or("")).map_err(|_| bad(()))?;
+                let name = json!({"mac": mac, "label": v["label"], "calls_itself": v["calls_itself"],
+                    "gateway_calls_it": v["gateway_calls_it"]});
+                names.insert(mac.to_string(), name);
                 devices.insert(mac.to_string(), l.to_string());
             }
             Some(List {
                 at: Instant::now(),
                 head: head.to_string(),
                 devices,
+                names,
             })
         }
     };

@@ -317,6 +317,64 @@ await victim.close();
   await p.close();
 }
 
+// A slow server, and one that does not answer at all.
+{
+  const p = await open('reader');
+  let delay = 0; let hang = false; let live = 0; let most = 0;
+  await p.route('**/_hushwatch/devices*', async (r) => {
+    live += 1; most = Math.max(most, live);
+    // Of a load that was given up nobody waits for the answer.
+    const gone = p.waitForEvent('requestfailed', { predicate: (q) => q === r.request(), timeout: 0 }).catch(() => {});
+    if (hang) { await gone; live -= 1; return; }
+    // The answer is as it was when it was asked for, and is long on its way.
+    const got = await r.fetch(); const json = await got.json();
+    json.about.list_ms_ago = 1000;
+    await Promise.race([wait(delay), gone]);
+    live -= 1;
+    await r.fulfill({ response: got, json }).catch(() => {});
+  });
+  // How old the record is, as the page says it. By the server it is always 1 second.
+  const state = () => p.textContent('#state');
+  const aged = async () => Number((await state()).match(/, (\d+) s ago/)?.[1] ?? NaN);
+  const error = () => p.textContent('#error');
+  await p.goto(`${base}/_ui/devices`); await ready(p, 'Not confirmed yet');
+  delay = 12000; most = 0;
+  await wait(12500);
+  const ages = [];
+  for (let i = 0; i < 40; i += 1) { ages.push(await aged()); await wait(1000); }
+  // No answer that is there by now was asked for less than 12 seconds ago.
+  check(ages.every((a) => a >= 11 && a < 45), 'with 12 seconds for each answer the page does not say that its data is newer than it is', ages.join(' '));
+  check(most === 1, 'and asks one question at a time', most);
+  // Something changes, and the slow answer about it is shown.
+  await settled((await change(mac(18), 'confirm', { name: 'seen in spite of it' }))[1].order);
+  await p.waitForFunction(() => document.getElementById('view').textContent.includes('seen in spite of it'), null, { timeout: 45000 }).then(() => check(true, 'and slow answers are shown'), () => check(false, 'and slow answers are shown'));
+  check(!(await p.isVisible('#error')), 'without an error', await error());
+  // What the person asks for does not wait for the timer's question.
+  await wait(3000); delay = 0;
+  await p.evaluate((x) => { location.hash = x; }, mac(17));
+  check(await p.waitForFunction((x) => document.querySelector('#view dd')?.textContent.startsWith(x), mac(17), { timeout: 5000 }).then(() => true, () => false), 'what the person asks for comes at once');
+  check(!(await p.isVisible('#error')), 'and the question that was given up for it is no error', await error());
+  await p.evaluate(() => { location.hash = ''; }); await ready(p, 'Not confirmed yet');
+  hang = true;
+  const since = Date.now();
+  await p.waitForSelector('#error:not([hidden])', { timeout: 60000 }).catch(() => {});
+  const took = Date.now() - since;
+  check(took < 30000 && /The devices could not be loaded: the server has not answered for 15 seconds/.test(await error()), 'a server that does not answer is an error soon', `${took} ms: ${await error()}`);
+  const first = await aged(); await wait(12000);
+  check(first >= 15 && await aged() >= first + 9, 'and the data goes on getting older', `${first} ${await aged()}`);
+  check((await p.textContent('#view')).includes('Not confirmed yet'), 'but stays');
+  hang = false;
+  check(await p.waitForSelector('#error', { state: 'hidden', timeout: 30000 }).then(() => true, () => false), 'and all is well when it answers again', await error());
+  // An order has no answer either.
+  await p.goto(`${base}/_ui/devices#${mac(17)}`); await device(p, mac(17));
+  await p.route('**/_hushwatch/devices/*/single', () => {});
+  // The first click asks for the password.
+  await p.click('#single'); await p.fill('#password', pass('owner')); await p.click('#single');
+  const told = await p.waitForFunction(() => /has not answered for 15 seconds. Look again later whether it was changed/.test(document.getElementById('error').textContent), null, { timeout: 25000 }).then(() => true, () => false);
+  check(told && await p.isEnabled('#single'), 'an order without an answer ends, and does not say that nothing was changed', await error());
+  await p.close();
+}
+
 // On a phone, and in the dark.
 const phone = await open('reader', { viewport: { width: 360, height: 740 }, colorScheme: 'dark', hasTouch: true });
 await phone.goto(`${base}/_ui/devices`); await ready(phone, 'Not confirmed yet');
